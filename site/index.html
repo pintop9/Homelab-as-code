@@ -51,11 +51,11 @@ nav.top{position:sticky;top:0;z-index:20;background:rgba(13,20,22,.82);backdrop-
 nav.top .wrap{display:flex;align-items:center;gap:16px;padding:10px max(5vw,16px);max-width:none}
 nav.top .brand{font:650 15px var(--mono);color:var(--text);text-decoration:none;white-space:nowrap;display:flex;gap:8px;align-items:center}
 nav.top .brand i{width:10px;height:10px;border-radius:3px;background:var(--accent);box-shadow:0 0 12px var(--accent2)}
-nav.top ul{display:flex;gap:2px;list-style:none;margin:0 0 0 auto;padding:0;overflow-x:auto;scrollbar-width:none}
+nav.top ul{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 4px;list-style:none;margin:0 0 0 auto;padding:0}
 nav.top ul a{display:block;padding:7px 11px;border-radius:8px;color:var(--muted);text-decoration:none;font-size:14px;white-space:nowrap}
 nav.top ul a:hover{color:var(--text)}
 nav.top ul a.on{color:var(--ink);background:var(--accent)}
-@media(max-width:760px){nav.top .brand span{display:none}}
+@media(max-width:760px){html{scroll-padding-top:104px}nav.top .wrap{padding:8px 10px;gap:8px}nav.top .brand{display:none}nav.top ul{margin:0 auto;justify-content:center}nav.top ul a{padding:6px 10px;font-size:13.5px}}
 
 .hero{padding-top:clamp(48px,9vw,110px);background:radial-gradient(900px 420px at 85% -10%,#1d3b35 0,transparent 70%),radial-gradient(700px 380px at -10% 10%,#1a2c3a 0,transparent 65%)}
 .hero .lead{font-size:clamp(17px,2vw,20px);margin-top:18px}
