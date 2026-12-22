@@ -1,0 +1,9 @@
+# Copy to save-backup.conf next to save-backup.sh on the handheld and fill in.
+# Never commit the real file: it holds the Pi's pc-remote token.
+
+# the Pi's pc-remote address (port 8790)
+PI_URL=http://192.168.1.3:8790
+# the token scripts/install-pc-remote.sh printed on the Pi
+PI_TOKEN=
+# this handheld's folder name on the Pi (a-z, 0-9, '-')
+DEVICE=rg40xxh

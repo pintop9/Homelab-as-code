@@ -1,0 +1,1222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🍓 Raspberry Pi — Recovery Setup Documentation</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.0/css/all.min.css" />
+  <style>
+    /* ── Reset & Variables ─────────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0d0f17;
+      --bg2:       #131622;
+      --bg3:       #1a1e2e;
+      --border:    #252840;
+      --accent:    #e94560;
+      --green:     #3ddc84;
+      --yellow:    #f5c542;
+      --blue:      #4e9af1;
+      --purple:    #b48eff;
+      --text:      #e2e8f0;
+      --muted:     #8892a4;
+      --code-bg:   #0a0c14;
+      --pi-red:    #c6002b;
+      --pi-green:  #3ddc84;
+      --radius:    12px;
+      --sidebar-w: 260px;
+    }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* ── Sidebar ────────────────────────────────────────────────────────────── */
+    aside#sidebar {
+      width: var(--sidebar-w);
+      min-height: 100vh;
+      background: var(--bg2);
+      border-right: 1px solid var(--border);
+      position: fixed;
+      top: 0; left: 0;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      z-index: 100;
+      transition: transform .3s ease;
+    }
+
+    .sidebar-logo {
+      padding: 24px 20px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-logo .pi-icon {
+      font-size: 2.4rem;
+      display: block;
+      text-align: center;
+      margin-bottom: 8px;
+    }
+    .sidebar-logo h2 {
+      font-size: .78rem;
+      text-transform: uppercase;
+      letter-spacing: .12em;
+      color: var(--muted);
+      text-align: center;
+    }
+    .sidebar-logo h1 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      text-align: center;
+      color: var(--text);
+    }
+
+    .sidebar-nav { padding: 16px 0; flex: 1; }
+    .nav-section-label {
+      font-size: .65rem;
+      text-transform: uppercase;
+      letter-spacing: .14em;
+      color: var(--muted);
+      padding: 8px 20px 4px;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 20px;
+      font-size: .85rem;
+      color: var(--muted);
+      text-decoration: none;
+      border-left: 3px solid transparent;
+      transition: all .2s;
+      cursor: pointer;
+    }
+    .nav-item:hover, .nav-item.active {
+      color: var(--text);
+      background: rgba(78,154,241,.08);
+      border-left-color: var(--blue);
+    }
+    .nav-item i { width: 16px; text-align: center; }
+    .nav-badge {
+      margin-left: auto;
+      font-size: .65rem;
+      background: var(--accent);
+      color: #fff;
+      padding: 1px 7px;
+      border-radius: 20px;
+    }
+    .nav-badge.green { background: var(--green); color: #000; }
+    .nav-badge.yellow { background: var(--yellow); color: #000; }
+
+    /* ── Main content ───────────────────────────────────────────────────────── */
+    main {
+      margin-left: var(--sidebar-w);
+      flex: 1;
+      padding: 0;
+    }
+
+    /* ── Hero ───────────────────────────────────────────────────────────────── */
+    .hero {
+      background: linear-gradient(135deg, #0d0f17 0%, #1a0a1e 50%, #0a1628 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 64px 56px;
+      position: relative;
+      overflow: hidden;
+    }
+    .hero::before {
+      content: '';
+      position: absolute;
+      top: -80px; right: -80px;
+      width: 420px; height: 420px;
+      background: radial-gradient(circle, rgba(196,0,43,.14) 0%, transparent 70%);
+      pointer-events: none;
+    }
+    .hero::after {
+      content: '';
+      position: absolute;
+      bottom: -60px; left: -40px;
+      width: 340px; height: 340px;
+      background: radial-gradient(circle, rgba(78,154,241,.10) 0%, transparent 70%);
+      pointer-events: none;
+    }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(196,0,43,.12);
+      border: 1px solid rgba(196,0,43,.3);
+      color: #ff6680;
+      font-size: .75rem;
+      font-weight: 600;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+      padding: 5px 14px;
+      border-radius: 20px;
+      margin-bottom: 20px;
+    }
+    .hero h1 {
+      font-size: clamp(1.8rem, 4vw, 2.8rem);
+      font-weight: 800;
+      line-height: 1.2;
+      margin-bottom: 16px;
+    }
+    .hero h1 span { color: var(--pi-red); }
+    .hero p {
+      font-size: 1.05rem;
+      color: var(--muted);
+      max-width: 640px;
+      margin-bottom: 28px;
+    }
+    .hero-pills { display: flex; flex-wrap: wrap; gap: 10px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-size: .8rem;
+      font-weight: 500;
+      border: 1px solid;
+    }
+    .pill-green  { background: rgba(61,220,132,.1); border-color: rgba(61,220,132,.3); color: var(--green); }
+    .pill-blue   { background: rgba(78,154,241,.1);  border-color: rgba(78,154,241,.3);  color: var(--blue); }
+    .pill-yellow { background: rgba(245,197,66,.1);  border-color: rgba(245,197,66,.3);  color: var(--yellow); }
+    .pill-purple { background: rgba(180,142,255,.1); border-color: rgba(180,142,255,.3); color: var(--purple); }
+
+    /* ── Content sections ───────────────────────────────────────────────────── */
+    .content-wrap { padding: 48px 56px; max-width: 1100px; }
+
+    section { margin-bottom: 64px; }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 28px;
+    }
+    .section-icon {
+      width: 44px; height: 44px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.1rem;
+      flex-shrink: 0;
+    }
+    .icon-red    { background: rgba(196,0,43,.15); color: var(--accent); }
+    .icon-green  { background: rgba(61,220,132,.15); color: var(--green); }
+    .icon-blue   { background: rgba(78,154,241,.15); color: var(--blue); }
+    .icon-yellow { background: rgba(245,197,66,.15); color: var(--yellow); }
+    .icon-purple { background: rgba(180,142,255,.15); color: var(--purple); }
+
+    .section-header h2 {
+      font-size: 1.4rem;
+      font-weight: 700;
+    }
+    .section-header p {
+      font-size: .85rem;
+      color: var(--muted);
+    }
+
+    /* ── Steps timeline ─────────────────────────────────────────────────────── */
+    .steps { display: flex; flex-direction: column; gap: 0; }
+    .step-item {
+      display: flex;
+      gap: 20px;
+      position: relative;
+    }
+    .step-item:not(:last-child)::after {
+      content: '';
+      position: absolute;
+      left: 19px;
+      top: 44px;
+      width: 2px;
+      bottom: 0;
+      background: var(--border);
+    }
+    .step-num {
+      width: 40px; height: 40px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: .8rem;
+      font-weight: 700;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 1;
+      border: 2px solid;
+    }
+    .step-num.done   { background: rgba(61,220,132,.15); border-color: var(--green); color: var(--green); }
+    .step-num.warn   { background: rgba(245,197,66,.15); border-color: var(--yellow); color: var(--yellow); }
+    .step-num.info   { background: rgba(78,154,241,.15); border-color: var(--blue); color: var(--blue); }
+    .step-body { padding: 8px 0 28px; flex: 1; }
+    .step-body h3 { font-size: 1rem; font-weight: 600; margin-bottom: 6px; }
+    .step-body p  { font-size: .88rem; color: var(--muted); margin-bottom: 8px; }
+    .step-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .step-tag {
+      font-size: .7rem;
+      padding: 2px 10px;
+      border-radius: 12px;
+      background: var(--bg3);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    /* ── Code blocks ────────────────────────────────────────────────────────── */
+    .code-block {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      margin: 16px 0;
+    }
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      background: var(--bg3);
+      border-bottom: 1px solid var(--border);
+    }
+    .code-lang {
+      font-size: .72rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: .08em;
+    }
+    .copy-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: .75rem;
+      color: var(--muted);
+      background: none;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 10px;
+      cursor: pointer;
+      transition: all .2s;
+      font-family: inherit;
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--blue); }
+    .copy-btn.copied { color: var(--green); border-color: var(--green); }
+    pre {
+      padding: 20px;
+      overflow-x: auto;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: .82rem;
+      line-height: 1.7;
+      color: #c9d1d9;
+    }
+    .hl-comment { color: #6e7681; }
+    .hl-key     { color: #ff7b72; }
+    .hl-string  { color: #a5d6ff; }
+    .hl-var     { color: #ffa657; }
+    .hl-num     { color: #79c0ff; }
+    .hl-func    { color: #d2a8ff; }
+    .hl-ok      { color: var(--green); }
+    .hl-warn    { color: var(--yellow); }
+    .hl-err     { color: var(--accent); }
+
+    /* ── Cards ──────────────────────────────────────────────────────────────── */
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px,1fr)); gap: 16px; }
+    .card {
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      transition: border-color .2s, transform .2s;
+    }
+    .card:hover { border-color: var(--blue); transform: translateY(-2px); }
+    .card-icon { font-size: 1.4rem; margin-bottom: 10px; }
+    .card h3 { font-size: .95rem; font-weight: 600; margin-bottom: 6px; }
+    .card p { font-size: .82rem; color: var(--muted); }
+    .card-port {
+      display: inline-block;
+      margin-top: 10px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: .75rem;
+      background: var(--bg3);
+      border: 1px solid var(--border);
+      padding: 2px 10px;
+      border-radius: 6px;
+      color: var(--blue);
+    }
+
+    /* ── Table ──────────────────────────────────────────────────────────────── */
+    .table-wrap { overflow-x: auto; border-radius: var(--radius); border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+    thead th {
+      background: var(--bg3);
+      padding: 12px 16px;
+      text-align: left;
+      font-size: .75rem;
+      text-transform: uppercase;
+      letter-spacing: .08em;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+    }
+    tbody tr { border-bottom: 1px solid var(--border); transition: background .15s; }
+    tbody tr:hover { background: rgba(78,154,241,.04); }
+    tbody tr:last-child { border-bottom: none; }
+    tbody td { padding: 11px 16px; color: var(--text); }
+    tbody td code {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: .78rem;
+      background: var(--bg3);
+      padding: 2px 8px;
+      border-radius: 5px;
+      color: var(--blue);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: .7rem;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 10px;
+    }
+    .badge-green { background: rgba(61,220,132,.15); color: var(--green); }
+    .badge-blue  { background: rgba(78,154,241,.15); color: var(--blue); }
+    .badge-yellow{ background: rgba(245,197,66,.15); color: var(--yellow); }
+
+    /* ── Alert boxes ────────────────────────────────────────────────────────── */
+    .alert {
+      display: flex;
+      gap: 14px;
+      padding: 16px 20px;
+      border-radius: var(--radius);
+      margin: 16px 0;
+      border: 1px solid;
+    }
+    .alert-icon { font-size: 1.1rem; flex-shrink: 0; margin-top: 2px; }
+    .alert-body h4 { font-size: .9rem; font-weight: 600; margin-bottom: 4px; }
+    .alert-body p  { font-size: .85rem; }
+    .alert-warn { background: rgba(245,197,66,.07); border-color: rgba(245,197,66,.3); }
+    .alert-warn .alert-icon { color: var(--yellow); }
+    .alert-info { background: rgba(78,154,241,.07); border-color: rgba(78,154,241,.3); }
+    .alert-info .alert-icon { color: var(--blue); }
+    .alert-success { background: rgba(61,220,132,.07); border-color: rgba(61,220,132,.3); }
+    .alert-success .alert-icon { color: var(--green); }
+
+    /* ── Checklist ──────────────────────────────────────────────────────────── */
+    .checklist { display: flex; flex-direction: column; gap: 10px; }
+    .check-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 18px;
+      cursor: pointer;
+      transition: border-color .2s;
+      user-select: none;
+    }
+    .check-item:hover { border-color: var(--blue); }
+    .check-item.checked { border-color: var(--green); background: rgba(61,220,132,.04); }
+    .check-box {
+      width: 22px; height: 22px;
+      border: 2px solid var(--border);
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+      transition: all .2s;
+    }
+    .check-item.checked .check-box {
+      background: var(--green);
+      border-color: var(--green);
+      color: #000;
+    }
+    .check-label h4 { font-size: .9rem; font-weight: 600; }
+    .check-label p  { font-size: .82rem; color: var(--muted); margin-top: 2px; }
+
+    /* ── Progress ───────────────────────────────────────────────────────────── */
+    .progress-bar-wrap {
+      height: 8px;
+      background: var(--bg3);
+      border-radius: 4px;
+      overflow: hidden;
+      margin: 10px 0 6px;
+    }
+    .progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, var(--green), var(--blue));
+      border-radius: 4px;
+      transition: width .4s ease;
+    }
+    .progress-label { font-size: .78rem; color: var(--muted); text-align: right; }
+
+    /* ── Tabs ───────────────────────────────────────────────────────────────── */
+    .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
+    .tab-btn {
+      padding: 10px 18px;
+      font-size: .85rem;
+      font-weight: 500;
+      color: var(--muted);
+      background: none;
+      border: none;
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+      transition: all .2s;
+      font-family: inherit;
+      margin-bottom: -1px;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { color: var(--blue); border-bottom-color: var(--blue); }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* ── Cron visualizer ────────────────────────────────────────────────────── */
+    .cron-vis {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 16px 0;
+    }
+    .cron-field {
+      background: var(--bg3);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      text-align: center;
+      min-width: 90px;
+    }
+    .cron-field .val {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 1.4rem;
+      font-weight: 700;
+      color: var(--blue);
+      display: block;
+    }
+    .cron-field .lbl {
+      font-size: .7rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: .08em;
+    }
+
+    /* ── Top bar (mobile) ───────────────────────────────────────────────────── */
+    .topbar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 20px;
+      background: var(--bg2);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 99;
+    }
+    .menu-btn {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: .9rem;
+    }
+
+    /* ── Footer ─────────────────────────────────────────────────────────────── */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 24px 56px;
+      font-size: .8rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* ── Responsive ─────────────────────────────────────────────────────────── */
+    @media (max-width: 860px) {
+      aside#sidebar { transform: translateX(-100%); }
+      aside#sidebar.open { transform: translateX(0); }
+      main { margin-left: 0; }
+      .topbar { display: flex; }
+      .hero { padding: 40px 24px; }
+      .content-wrap { padding: 32px 24px; }
+      footer { padding: 20px 24px; }
+    }
+    @media (max-width: 520px) {
+      .cards { grid-template-columns: 1fr; }
+      .cron-vis { gap: 6px; }
+      .cron-field { min-width: 70px; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ── Sidebar ─────────────────────────────────────────────────────────────── -->
+<aside id="sidebar">
+  <div class="sidebar-logo">
+    <span class="pi-icon">🍓</span>
+    <h2>Pi Recovery Tool</h2>
+    <h1>v2.0 Documentation</h1>
+  </div>
+  <nav class="sidebar-nav">
+    <div class="nav-section-label">Getting Started</div>
+    <a class="nav-item active" href="#overview"><i class="fa fa-home"></i> Overview</a>
+    <a class="nav-item" href="#before-running"><i class="fa fa-triangle-exclamation"></i> Before Running <span class="nav-badge yellow">Required</span></a>
+    <a class="nav-item" href="#quickstart"><i class="fa fa-bolt"></i> Quick Start</a>
+
+    <div class="nav-section-label">Scripts</div>
+    <a class="nav-item" href="#recovery-script"><i class="fa fa-terminal"></i> Recovery Script</a>
+    <a class="nav-item" href="#maintenance-script"><i class="fa fa-rotate"></i> Weekly Maintenance</a>
+    <a class="nav-item" href="#cron"><i class="fa fa-clock"></i> Cron Schedule</a>
+
+    <div class="nav-section-label">Configuration</div>
+    <a class="nav-item" href="#drives"><i class="fa fa-hard-drive"></i> Drive UUIDs / fstab</a>
+    <a class="nav-item" href="#docker"><i class="fab fa-docker"></i> Docker / Compose</a>
+    <a class="nav-item" href="#checklist"><i class="fa fa-list-check"></i> Post-Install Checklist <span class="nav-badge green">New</span></a>
+
+    <div class="nav-section-label">Reference</div>
+    <a class="nav-item" href="#packages"><i class="fa fa-box-open"></i> Packages</a>
+    <a class="nav-item" href="#services"><i class="fa fa-server"></i> Services & Ports</a>
+    <a class="nav-item" href="#troubleshoot"><i class="fa fa-bug"></i> Troubleshooting</a>
+  </nav>
+</aside>
+
+<!-- ── Mobile topbar ───────────────────────────────────────────────────────── -->
+<div class="topbar">
+  <span style="font-weight:700;font-size:.95rem;">🍓 Pi Recovery</span>
+  <button class="menu-btn" onclick="toggleSidebar()"><i class="fa fa-bars"></i></button>
+</div>
+
+<!-- ── Main ───────────────────────────────────────────────────────────────── -->
+<main>
+  <!-- Hero -->
+  <header class="hero">
+    <div class="hero-eyebrow"><i class="fa fa-shield-halved"></i> Disaster Recovery · Automation</div>
+    <h1>Raspberry Pi <span>Recovery</span> &<br>Setup Toolkit</h1>
+    <p>A full provisioning system to rebuild your Raspberry Pi from a fresh SD card flash in one command — including drives, Docker containers, cron jobs, and hardening.</p>
+    <div class="hero-pills">
+      <span class="pill pill-green"><i class="fa fa-check"></i> Bash 5+</span>
+      <span class="pill pill-blue"><i class="fab fa-docker"></i> Docker Compose v2</span>
+      <span class="pill pill-yellow"><i class="fa fa-clock"></i> Weekly Cron</span>
+      <span class="pill pill-purple"><i class="fa fa-lock"></i> UFW + fail2ban</span>
+    </div>
+  </header>
+
+  <div class="content-wrap">
+
+    <!-- ── Overview ──────────────────────────────────────────────────────── -->
+    <section id="overview">
+      <div class="section-header">
+        <div class="section-icon icon-blue"><i class="fa fa-home"></i></div>
+        <div><h2>Overview</h2><p>What the toolkit does and how the two scripts relate</p></div>
+      </div>
+
+      <p style="color:var(--muted);margin-bottom:24px;">The toolkit consists of <strong style="color:var(--text)">two bash scripts</strong> and an optional <code style="background:var(--bg3);padding:2px 8px;border-radius:5px;font-family:JetBrains Mono,monospace;font-size:.8rem;">docker-compose.yml</code> that is generated automatically on first run.</p>
+
+      <div class="cards">
+        <div class="card">
+          <div class="card-icon">🛠️</div>
+          <h3>pi-recovery-setup.sh</h3>
+          <p>First-boot provisioner. Runs once after flashing a new SD card. Sets up everything from scratch.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🔄</div>
+          <h3>pi-weekly-maintenance.sh</h3>
+          <p>Keeps the system healthy. Installed by the recovery script and run weekly via cron.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🐳</div>
+          <h3>docker-compose.yml</h3>
+          <p>Generated on first run if absent. Defines all containerised services for your Pi stack.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">📋</div>
+          <h3>Cron Job</h3>
+          <p>Installed automatically. Runs maintenance every Sunday at 03:00 and logs results.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Before Running ─────────────────────────────────────────────────── -->
+    <section id="before-running">
+      <div class="section-header">
+        <div class="section-icon icon-yellow"><i class="fa fa-triangle-exclamation"></i></div>
+        <div><h2>Before Running</h2><p>Required preparation steps</p></div>
+      </div>
+
+      <div class="alert alert-warn">
+        <i class="fa fa-triangle-exclamation alert-icon"></i>
+        <div class="alert-body">
+          <h4>Edit the Configuration Section First!</h4>
+          <p>Open <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">pi-recovery-setup.sh</code> and update <strong>Section 3</strong> with your real UUIDs, username, and desired containers before running.</p>
+        </div>
+      </div>
+
+      <div class="steps">
+        <div class="step-item">
+          <div class="step-num info">1</div>
+          <div class="step-body">
+            <h3>Flash a fresh SD card</h3>
+            <p>Use Raspberry Pi Imager with Raspberry Pi OS Lite (64-bit recommended). Enable SSH and set a username/password in the imager's advanced options.</p>
+            <div class="step-tags"><span class="step-tag">Raspberry Pi Imager</span><span class="step-tag">SSH enabled</span></div>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num info">2</div>
+          <div class="step-body">
+            <h3>Connect your drives &amp; find their UUIDs</h3>
+            <p>Plug in all USB / SATA drives, then SSH in and run the command below to list UUIDs.</p>
+            <div class="code-block">
+              <div class="code-header"><span class="code-lang">bash</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+              <pre>lsblk -f
+<span class="hl-comment"># or for more detail:</span>
+<span class="hl-func">sudo</span> blkid</pre>
+            </div>
+            <div class="step-tags"><span class="step-tag">lsblk -f</span><span class="step-tag">blkid</span></div>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num info">3</div>
+          <div class="step-body">
+            <h3>Edit DRIVE_ENTRIES in the script</h3>
+            <p>Replace the placeholder UUIDs with your real ones. Keep the pipe-delimited format.</p>
+            <div class="code-block">
+              <div class="code-header"><span class="code-lang">bash – pi-recovery-setup.sh</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+              <pre><span class="hl-key">declare</span> -a DRIVE_ENTRIES=(
+  <span class="hl-string">"YOUR-UUID-DRIVE1|/mnt/data|ext4|defaults,noatime,nofail"</span>
+  <span class="hl-string">"YOUR-UUID-DRIVE2|/mnt/media|ext4|defaults,noatime,nofail"</span>
+  <span class="hl-string">"YOUR-UUID-DRIVE3|/mnt/backup|ext4|defaults,noatime,nofail"</span>
+)</pre>
+            </div>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num info">4</div>
+          <div class="step-body">
+            <h3>Set DATA_USER to your username</h3>
+            <p>By default this is <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">pi</code>. Change it if you created a different user.</p>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num done">5</div>
+          <div class="step-body">
+            <h3>Copy both scripts to the Pi &amp; run</h3>
+            <p>Both scripts must be in the same directory so the recovery script can install the maintenance script.</p>
+            <div class="code-block">
+              <div class="code-header"><span class="code-lang">bash</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+              <pre><span class="hl-comment"># From your local machine:</span>
+scp pi-recovery-setup.sh pi-weekly-maintenance.sh pi@raspberrypi.local:~
+
+<span class="hl-comment"># On the Pi:</span>
+chmod +x pi-recovery-setup.sh pi-weekly-maintenance.sh
+sudo bash pi-recovery-setup.sh</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Quick Start ────────────────────────────────────────────────────── -->
+    <section id="quickstart">
+      <div class="section-header">
+        <div class="section-icon icon-green"><i class="fa fa-bolt"></i></div>
+        <div><h2>Quick Start</h2><p>One-liner command reference</p></div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab-btn active" onclick="switchTab(event,'tab-full')">Full Setup</button>
+        <button class="tab-btn" onclick="switchTab(event,'tab-dryrun')">Dry Run</button>
+        <button class="tab-btn" onclick="switchTab(event,'tab-nodock')">No Docker</button>
+        <button class="tab-btn" onclick="switchTab(event,'tab-noupd')">No Updates</button>
+      </div>
+
+      <div id="tab-full" class="tab-panel active">
+        <div class="code-block">
+          <div class="code-header"><span class="code-lang">bash — Full setup (recommended)</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+          <pre><span class="hl-func">sudo</span> bash pi-recovery-setup.sh</pre>
+        </div>
+        <p style="color:var(--muted);font-size:.85rem;">Runs all 12 steps: updates, packages, directories, fstab, mounts, Docker, Compose, containers, hardening, and cron.</p>
+      </div>
+      <div id="tab-dryrun" class="tab-panel">
+        <div class="code-block">
+          <div class="code-header"><span class="code-lang">bash — Preview without changing anything</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+          <pre><span class="hl-func">sudo</span> bash pi-recovery-setup.sh <span class="hl-var">--dry-run</span></pre>
+        </div>
+        <p style="color:var(--muted);font-size:.85rem;">Prints every command that would run — nothing is modified on the system.</p>
+      </div>
+      <div id="tab-nodock" class="tab-panel">
+        <div class="code-block">
+          <div class="code-header"><span class="code-lang">bash — Skip Docker completely</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+          <pre><span class="hl-func">sudo</span> bash pi-recovery-setup.sh <span class="hl-var">--skip-docker</span></pre>
+        </div>
+        <p style="color:var(--muted);font-size:.85rem;">Runs everything except Docker installation, image pulls, and container deployment.</p>
+      </div>
+      <div id="tab-noupd" class="tab-panel">
+        <div class="code-block">
+          <div class="code-header"><span class="code-lang">bash — Skip apt update/upgrade</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+          <pre><span class="hl-func">sudo</span> bash pi-recovery-setup.sh <span class="hl-var">--skip-updates</span></pre>
+        </div>
+        <p style="color:var(--muted);font-size:.85rem;">Skips <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">apt update && apt upgrade</code> — useful on metered connections.</p>
+      </div>
+    </section>
+
+    <!-- ── Recovery Script Steps ─────────────────────────────────────────── -->
+    <section id="recovery-script">
+      <div class="section-header">
+        <div class="section-icon icon-red"><i class="fa fa-terminal"></i></div>
+        <div><h2>Recovery Script — Step by Step</h2><p>What pi-recovery-setup.sh does in order</p></div>
+      </div>
+
+      <div class="steps">
+        <div class="step-item"><div class="step-num done">1</div><div class="step-body"><h3>System Update &amp; Upgrade</h3><p><code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">apt-get update && apt-get upgrade && autoremove</code> — ensures a clean, up-to-date base.</p><div class="step-tags"><span class="step-tag">apt</span><span class="step-tag">--skip-updates</span></div></div></div>
+        <div class="step-item"><div class="step-num done">2</div><div class="step-body"><h3>Install APT Packages</h3><p>Installs all packages in the <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">APT_PACKAGES</code> array. Skips any already installed.</p><div class="step-tags"><span class="step-tag">curl</span><span class="step-tag">git</span><span class="step-tag">docker</span><span class="step-tag">ufw</span><span class="step-tag">fail2ban</span><span class="step-tag">samba</span></div></div></div>
+        <div class="step-item"><div class="step-num done">3</div><div class="step-body"><h3>Create Directory Structure</h3><p>Creates all paths in <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">APP_DIRS</code>, sets ownership to <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">DATA_USER</code>. Idempotent.</p></div></div>
+        <div class="step-item"><div class="step-num done">4</div><div class="step-body"><h3>Configure /etc/fstab</h3><p>Backs up existing fstab, injects UUID-based mount entries between managed markers. Safe to re-run.</p><div class="step-tags"><span class="step-tag">UUID</span><span class="step-tag">noatime</span><span class="step-tag">nofail</span></div></div></div>
+        <div class="step-item"><div class="step-num done">5</div><div class="step-body"><h3>Mount / Remount Drives</h3><p>Checks each UUID against <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">blkid</code>. Unmounts if already mounted, then remounts with correct options.</p></div></div>
+        <div class="step-item"><div class="step-num done">6</div><div class="step-body"><h3>Install Docker Engine</h3><p>Uses Docker's official convenience script. Detects architecture (arm64/armv7/x86_64). Adds user to <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">docker</code> group.</p></div></div>
+        <div class="step-item"><div class="step-num done">7</div><div class="step-body"><h3>Create docker-compose.yml</h3><p>Restores your real 7-service compose stack (FlareSolverr, Jackett, Plex, Bazarr, Sonarr, Radarr, Kometa). Never overwrites an existing file.</p></div></div>
+        <div class="step-item"><div class="step-num done">8</div><div class="step-body"><h3>Pull Docker Images</h3><p>Pulls all images in the <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">DOCKER_IMAGES</code> array in parallel.</p></div></div>
+        <div class="step-item"><div class="step-num done">9</div><div class="step-body"><h3>Deploy Containers</h3><p>Runs <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">docker compose pull && docker compose up -d --remove-orphans</code>.</p></div></div>
+        <div class="step-item"><div class="step-num done">10</div><div class="step-body"><h3>System Hardening</h3><p>Configures UFW firewall rules, enables fail2ban, and optionally disables SSH password auth.</p><div class="step-tags"><span class="step-tag">UFW</span><span class="step-tag">fail2ban</span><span class="step-tag">SSH</span></div></div></div>
+        <div class="step-item"><div class="step-num done">10b</div><div class="step-body"><h3>Python Prerequisites &amp; Virtual Environment</h3><p>Installs all system-level build deps (<code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">libssl-dev</code>, <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">libffi-dev</code>, <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">build-essential</code>), creates the venv, upgrades pip, then runs <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">python -m pip install -U python-telegram-bot</code>. Adds <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">activate-venv</code> alias to <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">~/.bashrc</code>.</p><div class="step-tags"><span class="step-tag">python3.11</span><span class="step-tag">venv</span><span class="step-tag">pip</span><span class="step-tag">python-telegram-bot</span><span class="step-tag">deadsnakes PPA fallback</span></div></div></div>
+        <div class="step-item"><div class="step-num done">10c</div><div class="step-body"><h3>Install Ollama</h3><p>Installs Ollama via the official install script, enables the <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">ollama</code> systemd service, adds <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">pi</code> to the ollama group, and verifies the API responds at <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">http://localhost:11434</code>.</p><div class="step-tags"><span class="step-tag">ollama</span><span class="step-tag">systemd</span><span class="step-tag">:11434</span><span class="step-tag">llama3 / tinyllama</span></div></div></div>
+        <div class="step-item"><div class="step-num done">11b</div><div class="step-body"><h3>Configure Samba (smb.conf)</h3><p>Backs up existing config, writes full <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">smb.conf</code> with 6 authenticated shares, validates with <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">testparm</code>, restarts smbd/nmbd. <strong style="color:var(--yellow)">⚠ Run <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">sudo smbpasswd -a pi</code> after setup to set your Samba password.</strong></p><div class="step-tags"><span class="step-tag">WORKGROUP</span><span class="step-tag">PISERVER</span><span class="step-tag">SMB2/3</span><span class="step-tag">macOS fruit</span><span class="step-tag">HDD</span><span class="step-tag">DualSSD</span><span class="step-tag">Samsung_SSD</span><span class="step-tag">Crucial_SSD</span><span class="step-tag">Movies</span><span class="step-tag">Shows</span></div></div></div>
+        <div class="step-item"><div class="step-num done">11</div><div class="step-body"><h3>Install Weekly Cron</h3><p>Registers a root cron entry that runs the maintenance script straight from the repo checkout (<code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">scripts/install-weekly-maintenance.sh</code>).</p></div></div>
+        <div class="step-item"><div class="step-num done">12</div><div class="step-body"><h3>Enable System Services</h3><p>Enables and starts: <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">ssh</code>, <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">avahi-daemon</code>, <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">smbd</code>, <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">nmbd</code>.</p></div></div>
+      </div>
+    </section>
+
+    <!-- ── Maintenance Script ─────────────────────────────────────────────── -->
+    <section id="maintenance-script">
+      <div class="section-header">
+        <div class="section-icon icon-purple"><i class="fa fa-rotate"></i></div>
+        <div><h2>Weekly Maintenance Script</h2><p>What runs every Sunday at 03:00</p></div>
+      </div>
+
+      <div class="steps">
+        <div class="step-item"><div class="step-num info">1</div><div class="step-body"><h3>APT Update + Upgrade + Autoremove</h3><p>Full system update. Counts upgradable packages, runs dist-upgrade, cleans up old packages.</p></div></div>
+        <div class="step-item"><div class="step-num info">2</div><div class="step-body"><h3>Pull Docker Images</h3><p>Pulls images from Compose file, extra list, and any running containers not in compose. Reports counts.</p></div></div>
+        <div class="step-item"><div class="step-num info">3</div><div class="step-body"><h3>Redeploy via docker compose</h3><p>Runs <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">docker compose pull</code> then <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">docker compose up -d --remove-orphans</code> for a zero-downtime rolling update.</p></div></div>
+        <div class="step-item"><div class="step-num info">4</div><div class="step-body"><h3>Docker Prune</h3><p>Removes stopped containers, dangling images, and unused networks. Volume pruning is disabled by default.</p><div class="step-tags"><span class="step-tag">container prune</span><span class="step-tag">image prune</span><span class="step-tag">network prune</span></div></div></div>
+        <div class="step-item"><div class="step-num info">5</div><div class="step-body"><h3>Check &amp; Remount Drives</h3><p>Verifies every UUID-based fstab entry is mounted. Attempts automatic remount if any are missing.</p></div></div>
+        <div class="step-item"><div class="step-num info">6</div><div class="step-body"><h3>Disk Space Report</h3><p>Warns if any mount point exceeds 85% usage threshold (configurable).</p></div></div>
+        <div class="step-item"><div class="step-num info">7</div><div class="step-body"><h3>Log Rotation</h3><p>Archives the log if it exceeds 2 000 lines. Keeps last 5 gzipped archives.</p></div></div>
+        <div class="step-item"><div class="step-num info">8</div><div class="step-body"><h3>Summary Report</h3><p>Prints full report to <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">/opt/logs/last-maintenance-report.txt</code> with system info, container status, and disk usage.</p></div></div>
+        <div class="step-item"><div class="step-num info">9</div><div class="step-body"><h3>Optional Notifications</h3><p>Send the summary via <strong>email</strong> (mailutils) or <strong>Telegram bot</strong>. Both disabled by default — enable in script config.</p><div class="step-tags"><span class="step-tag">email</span><span class="step-tag">Telegram</span></div></div></div>
+      </div>
+    </section>
+
+    <!-- ── Cron ───────────────────────────────────────────────────────────── -->
+    <section id="cron">
+      <div class="section-header">
+        <div class="section-icon icon-yellow"><i class="fa fa-clock"></i></div>
+        <div><h2>Cron Schedule</h2><p>When and how the maintenance runs</p></div>
+      </div>
+
+      <div class="cron-vis">
+        <div class="cron-field"><span class="val">0</span><span class="lbl">Minute</span></div>
+        <div class="cron-field"><span class="val">3</span><span class="lbl">Hour</span></div>
+        <div class="cron-field"><span class="val">*</span><span class="lbl">Day</span></div>
+        <div class="cron-field"><span class="val">*</span><span class="lbl">Month</span></div>
+        <div class="cron-field"><span class="val">0</span><span class="lbl">Weekday</span></div>
+        <div class="cron-field" style="flex:1;min-width:200px;text-align:left;">
+          <span class="val" style="font-size:.9rem;color:var(--green);">Every Sunday</span>
+          <span class="lbl">at 03:00 AM</span>
+        </div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-header"><span class="code-lang">crontab (root)</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+        <pre><span class="hl-num">0 3 * * 0</span>    /bin/bash &lt;repo&gt;/scripts/pi-weekly-maintenance.sh >> /opt/logs/weekly-maintenance.log 2>&1</pre>
+      </div>
+
+      <div class="alert alert-info">
+        <i class="fa fa-circle-info alert-icon"></i>
+        <div class="alert-body">
+          <h4>To change the schedule</h4>
+          <p>Edit the <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">CRON_SCHEDULE</code> variable in <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">pi-recovery-setup.sh</code> before first run, or run <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">sudo crontab -e</code> to edit manually afterward.</p>
+        </div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-header"><span class="code-lang">bash — View current crontab</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+        <pre><span class="hl-comment"># Check it was installed:</span>
+sudo crontab -l
+
+<span class="hl-comment"># View the live log:</span>
+tail -f /opt/logs/weekly-maintenance.log
+
+<span class="hl-comment"># View last report:</span>
+cat /opt/logs/last-maintenance-report.txt
+
+<span class="hl-comment"># Run manually right now:</span>
+sudo bash scripts/pi-weekly-maintenance.sh   # from the repo</pre>
+      </div>
+    </section>
+
+    <!-- ── Drives ─────────────────────────────────────────────────────────── -->
+    <section id="drives">
+      <div class="section-header">
+        <div class="section-icon icon-blue"><i class="fa fa-hard-drive"></i></div>
+        <div><h2>Drive UUIDs &amp; fstab</h2><p>How to find UUIDs and what gets written to fstab</p></div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-header"><span class="code-lang">bash — Find UUID for each drive</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+        <pre><span class="hl-comment"># Quick view — NAME, FSTYPE, UUID, MOUNTPOINT</span>
+lsblk -f
+
+<span class="hl-comment"># Full detail for a specific device:</span>
+sudo blkid /dev/sda1
+
+<span class="hl-comment"># List all UUIDs nicely:</span>
+ls -la /dev/disk/by-uuid/</pre>
+      </div>
+
+      <p style="color:var(--muted);font-size:.88rem;margin:16px 0 12px;">The script inserts the following block into <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">/etc/fstab</code> between safety markers:</p>
+
+      <div class="code-block">
+        <div class="code-header"><span class="code-lang">/etc/fstab — Generated Block</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+        <pre><span class="hl-comment"># ── Pi Recovery Script Managed Entries ──</span>
+<span class="hl-comment"># Generated: Mon Jun  5 03:00:00 UTC 2026</span>
+<span class="hl-comment"># WARNING: Do not manually edit between these markers.</span>
+<span class="hl-comment">#</span>
+<span class="hl-comment"># UUID                     mount         type      options                                              0  2</span>
+<span class="hl-var">UUID</span>=BA4874F04874ACAF        /mnt/hdd      ntfs-3g   defaults,noatime,nofail,uid=1000,gid=1000,umask=0022  0  2
+<span class="hl-var">UUID</span>=98363F94363F727C        /mnt/ssd      ntfs-3g   defaults,noatime,nofail,uid=1000,gid=1000,umask=0022  0  2
+<span class="hl-var">UUID</span>=590272EC6A07A099        /mnt/extra1   ntfs-3g   defaults,noatime,nofail,uid=1000,gid=1000,umask=0022  0  2
+<span class="hl-var">UUID</span>=BCF466EAF466A5FC        /mnt/extra2   ntfs-3g   defaults,noatime,nofail,uid=1000,gid=1000,umask=0022  0  2
+<span class="hl-comment"># ── End Managed Entries ──</span></pre>
+      </div>
+
+      <div class="table-wrap" style="margin-top:20px;">
+        <table>
+          <thead><tr><th>Mount Option</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>noatime</code></td><td>Don't update access timestamps — reduces SD card writes significantly</td></tr>
+            <tr><td><code>nofail</code></td><td>Boot normally even if this drive is missing or fails to mount</td></tr>
+            <tr><td><code>defaults</code></td><td>Standard mount options (rw, suid, dev, exec, auto, nouser, async)</td></tr>
+            <tr><td><code>0  2</code></td><td>Skip dump (0); fsck order 2 (check after root partition)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ── Docker ─────────────────────────────────────────────────────────── -->
+    <section id="docker">
+      <div class="section-header">
+        <div class="section-icon icon-blue"><i class="fab fa-docker"></i></div>
+        <div><h2>Docker Stack</h2><p>Default services deployed by docker-compose.yml</p></div>
+      </div>
+
+      <div class="cards">
+        <div class="card"><div class="card-icon">☁️</div><h3>FlareSolverr</h3><p>Cloudflare bypass proxy — used by Jackett to access protected indexers.</p><span class="card-port">:8191</span></div>
+        <div class="card"><div class="card-icon">🔍</div><h3>Jackett</h3><p>Torrent indexer proxy — bridges Sonarr/Radarr with torrent sites.</p><span class="card-port">:9117</span></div>
+        <div class="card"><div class="card-icon">🎬</div><h3>Plex</h3><p>Media server with host networking for full local discovery.</p><span class="card-port">:32400 (host)</span></div>
+        <div class="card"><div class="card-icon">💬</div><h3>Bazarr</h3><p>Automatic subtitle downloader for movies and TV shows.</p><span class="card-port">:6767</span></div>
+        <div class="card"><div class="card-icon">📺</div><h3>Sonarr</h3><p>Automated TV show download management.</p><span class="card-port">:8989</span></div>
+        <div class="card"><div class="card-icon">🎥</div><h3>Radarr</h3><p>Automated movie download management.</p><span class="card-port">:7878</span></div>
+        <div class="card"><div class="card-icon">🗂️</div><h3>Kometa</h3><p>Plex metadata & collection manager. Runs daily at 03:00.</p><span class="card-port">no port</span></div>
+      </div>
+
+      <div class="alert alert-info" style="margin-top:24px;">
+        <i class="fa fa-circle-info alert-icon"></i>
+        <div class="alert-body">
+          <h4>Volume paths use your real drive mounts</h4>
+          <p>All container configs are stored under <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">/mnt/HDD/appdata/</code>. Media is served from <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">/mnt/HDD</code>, <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">/mnt/DualSSD</code>, <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">/mnt/Samsung_SSD</code>, <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">/mnt/Crucial_SSD</code>. Timezone is set to <code style="background:rgba(0,0,0,.3);padding:1px 6px;border-radius:4px;">Etc/UTC</code>.</p>
+        </div>
+      </div>
+
+      <div class="code-block" style="margin-top:20px;">
+        <div class="code-header"><span class="code-lang">bash — Container management commands</span><button class="copy-btn" onclick="copyCode(this)"><i class="fa fa-copy"></i> Copy</button></div>
+        <pre><span class="hl-comment"># Check status of all containers:</span>
+docker compose -f ~/docker/docker-compose.yml ps
+
+<span class="hl-comment"># View logs for a specific container:</span>
+docker logs -f plex
+
+<span class="hl-comment"># Restart a single container:</span>
+docker compose -f ~/docker/docker-compose.yml restart sonarr
+
+<span class="hl-comment"># Stop everything:</span>
+docker compose -f ~/docker/docker-compose.yml down
+
+<span class="hl-comment"># Update one image and redeploy:</span>
+docker compose -f ~/docker/docker-compose.yml pull radarr
+docker compose -f ~/docker/docker-compose.yml up -d radarr
+
+<span class="hl-comment"># Run Kometa manually right now:</span>
+docker compose -f ~/docker/docker-compose.yml run --rm kometa</pre>
+      </div>
+    </section>
+
+    <!-- ── Post-Install Checklist ─────────────────────────────────────────── -->
+    <section id="checklist">
+      <div class="section-header">
+        <div class="section-icon icon-green"><i class="fa fa-list-check"></i></div>
+        <div><h2>Post-Install Checklist</h2><p>Click each item to mark it done — state is saved in your browser</p></div>
+      </div>
+
+      <div class="progress-bar-wrap"><div class="progress-bar" id="progress-bar" style="width:0%"></div></div>
+      <div class="progress-label"><span id="progress-text">0 / 10 completed</span></div>
+
+      <div class="checklist" style="margin-top:16px;" id="checklist-items">
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c1">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Edit DRIVE_ENTRIES with real UUIDs</h4><p>Run <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">lsblk -f</code> and replace placeholder UUIDs in the script</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c2">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Set DATA_USER to your Pi username</h4><p>Default is <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">pi</code> — change if different</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c3">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Change Pi-hole web password</h4><p>Edit <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">WEBPASSWORD=changeme</code> in docker-compose.yml</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c4">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Set correct timezone in Compose file</h4><p>Update <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">TZ=Europe/London</code> to your region</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c5">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Verify all drives mounted correctly</h4><p>Run <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">df -h</code> and check all expected mounts appear</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c6">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Confirm all containers are running</h4><p>Run <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">docker ps</code> — all should show "Up"</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c7">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Test Portainer at http://[pi-ip]:9000</h4><p>Create your admin account on first access</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c8">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Verify cron job is installed</h4><p>Run <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">sudo crontab -l</code> and confirm the weekly entry</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c9">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Reboot and verify everything comes back up</h4><p><code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">sudo reboot</code> — the ultimate test of your fstab config</p></div>
+        </div>
+        <div class="check-item" onclick="toggleCheck(this)" data-id="c10">
+          <div class="check-box"><i class="fa fa-check" style="font-size:.7rem;display:none;"></i></div>
+          <div class="check-label"><h4>Optional: Enable Telegram/email notifications</h4><p>Edit <code style="background:var(--bg3);padding:1px 5px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.75rem;">ENABLE_TELEGRAM=true</code> in /etc/default/pi-weekly-maintenance (root-only)</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Packages ───────────────────────────────────────────────────────── -->
+    <section id="packages">
+      <div class="section-header">
+        <div class="section-icon icon-green"><i class="fa fa-box-open"></i></div>
+        <div><h2>Installed Packages</h2><p>Default APT_PACKAGES list and their purpose</p></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Package</th><th>Purpose</th><th>Category</th></tr></thead>
+          <tbody>
+            <tr><td><code>curl / wget</code></td><td>HTTP downloads, API calls</td><td><span class="badge badge-blue">Core</span></td></tr>
+            <tr><td><code>git</code></td><td>Clone repos, version control</td><td><span class="badge badge-blue">Core</span></td></tr>
+            <tr><td><code>vim / htop / tmux</code></td><td>Terminal editing & monitoring</td><td><span class="badge badge-blue">Core</span></td></tr>
+            <tr><td><code>net-tools</code></td><td>ifconfig, netstat, etc.</td><td><span class="badge badge-blue">Core</span></td></tr>
+            <tr><td><code>nfs-common</code></td><td>NFS network share client</td><td><span class="badge badge-green">Storage</span></td></tr>
+            <tr><td><code>ntfs-3g</code></td><td>Read/write NTFS drives (Windows)</td><td><span class="badge badge-green">Storage</span></td></tr>
+            <tr><td><code>exfat-progs</code></td><td>exFAT drive support — replaces <code>exfat-utils</code> &amp; <code>exfat-fuse</code> on Raspberry Pi OS Bullseye+</td><td><span class="badge badge-green">Storage</span></td></tr>
+            <tr><td><code>python3 / python3-pip</code></td><td>Python runtime & package manager</td><td><span class="badge badge-blue">Core</span></td></tr>
+            <tr><td><code>avahi-daemon</code></td><td>mDNS — enables .local hostname</td><td><span class="badge badge-yellow">Network</span></td></tr>
+            <tr><td><code>samba / samba-common-bin</code></td><td>Windows file sharing (SMB)</td><td><span class="badge badge-yellow">Network</span></td></tr>
+            <tr><td><code>fail2ban</code></td><td>Bans IPs with too many failed logins</td><td><span class="badge badge-green">Security</span></td></tr>
+            <tr><td><code>ufw</code></td><td>Uncomplicated firewall</td><td><span class="badge badge-green">Security</span></td></tr>
+            <tr><td><code>rsync / unzip / jq</code></td><td>File sync, extraction, JSON parsing</td><td><span class="badge badge-blue">Utility</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ── Troubleshooting ────────────────────────────────────────────────── -->
+    <section id="troubleshoot">
+      <div class="section-header">
+        <div class="section-icon icon-red"><i class="fa fa-bug"></i></div>
+        <div><h2>Troubleshooting</h2><p>Common issues and how to fix them</p></div>
+      </div>
+
+      <div class="steps">
+        <div class="step-item">
+          <div class="step-num warn">!</div>
+          <div class="step-body">
+            <h3>Drive not mounting — "No device found for UUID"</h3>
+            <p>The UUID in DRIVE_ENTRIES doesn't match any connected drive. Run <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">lsblk -f</code> to get the correct UUID and update the script.</p>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num warn">!</div>
+          <div class="step-body">
+            <h3>Docker pull fails during setup</h3>
+            <p>Usually a network issue. Re-run with <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">--skip-updates</code> to skip apt and retry faster. Check DNS with <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">ping 8.8.8.8</code>.</p>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num warn">!</div>
+          <div class="step-body">
+            <h3>Port 53 conflict with Pi-hole</h3>
+            <p>If systemd-resolved is running on port 53, disable it: <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">sudo systemctl disable systemd-resolved && sudo systemctl stop systemd-resolved</code></p>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num warn">!</div>
+          <div class="step-body">
+            <h3>Home Assistant can't discover devices</h3>
+            <p>HA uses <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">network_mode: host</code> in the compose file. If it's not discovering devices, ensure the Pi is on the same subnet as your smart home devices.</p>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num warn">!</div>
+          <div class="step-body">
+            <h3>Cron job not running</h3>
+            <p>Check with <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">sudo crontab -l</code>. Repair the entry with <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">sudo bash scripts/install-weekly-maintenance.sh</code></p>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num warn">!</div>
+          <div class="step-body">
+            <h3>Script exits with "command failed"</h3>
+            <p>Check the log at <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;font-family:JetBrains Mono,monospace;font-size:.8rem;">/var/log/pi-recovery-setup.log</code> — every command output is captured there.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div><!-- /.content-wrap -->
+
+  <footer>
+    <span>🍓 Raspberry Pi Recovery Toolkit · v2.0.0</span>
+    <span>Scripts: <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;">scripts/</code> · Log: <code style="background:var(--bg3);padding:1px 6px;border-radius:4px;">/var/log/pi-recovery-setup.log</code></span>
+  </footer>
+</main>
+
+<script>
+  // ── Sidebar toggle (mobile) ─────────────────────────────────────────────
+  function toggleSidebar() {
+    document.getElementById('sidebar').classList.toggle('open');
+  }
+  document.addEventListener('click', e => {
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar.classList.contains('open')
+        && !sidebar.contains(e.target)
+        && !e.target.closest('.menu-btn')) {
+      sidebar.classList.remove('open');
+    }
+  });
+
+  // ── Active nav item on scroll ───────────────────────────────────────────
+  const sections = document.querySelectorAll('section[id]');
+  const navItems = document.querySelectorAll('.nav-item[href^="#"]');
+
+  function updateActiveNav() {
+    let current = '';
+    sections.forEach(sec => {
+      if (window.scrollY + 120 >= sec.offsetTop) current = sec.id;
+    });
+    navItems.forEach(item => {
+      item.classList.toggle('active', item.getAttribute('href') === '#' + current);
+    });
+  }
+  window.addEventListener('scroll', updateActiveNav, { passive: true });
+  updateActiveNav();
+
+  // ── Smooth scroll for nav links ─────────────────────────────────────────
+  navItems.forEach(item => {
+    item.addEventListener('click', e => {
+      e.preventDefault();
+      const target = document.querySelector(item.getAttribute('href'));
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      document.getElementById('sidebar').classList.remove('open');
+    });
+  });
+
+  // ── Copy code buttons ───────────────────────────────────────────────────
+  function copyCode(btn) {
+    const pre = btn.closest('.code-block').querySelector('pre');
+    const text = pre.innerText || pre.textContent;
+    navigator.clipboard.writeText(text).then(() => {
+      btn.innerHTML = '<i class="fa fa-check"></i> Copied!';
+      btn.classList.add('copied');
+      setTimeout(() => {
+        btn.innerHTML = '<i class="fa fa-copy"></i> Copy';
+        btn.classList.remove('copied');
+      }, 2000);
+    }).catch(() => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    });
+  }
+
+  // ── Tabs ────────────────────────────────────────────────────────────────
+  function switchTab(e, panelId) {
+    const container = e.target.closest('section');
+    container.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    container.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    e.target.classList.add('active');
+    document.getElementById(panelId).classList.add('active');
+  }
+
+  // ── Checklist with localStorage ─────────────────────────────────────────
+  const STORAGE_KEY = 'pi_recovery_checklist';
+
+  function loadChecklist() {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    document.querySelectorAll('.check-item').forEach(item => {
+      if (saved[item.dataset.id]) applyCheck(item, true);
+    });
+    updateProgress();
+  }
+
+  function toggleCheck(item) {
+    const isChecked = item.classList.contains('checked');
+    applyCheck(item, !isChecked);
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    saved[item.dataset.id] = !isChecked;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+    updateProgress();
+  }
+
+  function applyCheck(item, checked) {
+    const icon = item.querySelector('.check-box i');
+    if (checked) {
+      item.classList.add('checked');
+      icon.style.display = 'block';
+    } else {
+      item.classList.remove('checked');
+      icon.style.display = 'none';
+    }
+  }
+
+  function updateProgress() {
+    const total = document.querySelectorAll('.check-item').length;
+    const done  = document.querySelectorAll('.check-item.checked').length;
+    const pct   = Math.round((done / total) * 100);
+    document.getElementById('progress-bar').style.width = pct + '%';
+    document.getElementById('progress-text').textContent = `${done} / ${total} completed`;
+  }
+
+  loadChecklist();
+</script>
+</body>
+</html>

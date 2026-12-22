@@ -1,0 +1,94 @@
+# Windows PowerShell 5.1 (the one Windows ships) reads a .ps1 without a BOM as ANSI, so a UTF-8
+# character such as a check mark can turn into a closing quote and break the whole script.
+# Parse every .ps1 with 5.1 itself, and keep them ASCII-only.
+name: PowerShell scripts parse
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request:
+#    paths:
+#      - "**.ps1"
+#      - .github/workflows/ps1-check.yml
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+jobs:
+  parse:
+    # Windows on GitHub's runners, or the PC's Linux runners (PowerShell 7) while GitHub refuses jobs for
+    # billing (repo variable HOSTED_CI=off, set by scripts/ci_switch.py on the Pi). There it checks ASCII,
+    # parses with PowerShell 7, flags syntax only PowerShell 7 reads and runs the firmware tests and the
+    # parse test with PowerShell 7; only the parse by Windows PowerShell 5.1 itself waits, and the switch
+    # runs it again once GitHub's runners are back.
+    runs-on: ${{ vars.HOSTED_CI != 'off' && 'windows-latest' || (github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]')) }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: ASCII only, and parse with Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $bytes = [IO.File]::ReadAllBytes($_.FullName)
+            if ($bytes | Where-Object { $_ -gt 127 }) { Write-Host "non-ASCII: $($_.FullName)"; $bad = 1 }
+            $errs = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs)
+            if ($errs) { $errs | ForEach-Object { Write-Host "$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" }; $bad = 1 }
+            else { Write-Host "ok $($_.FullName)" }
+          }
+          exit $bad
+      - name: Firmware entry behavior
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\pc\tests\firmware.tests.ps1
+      - name: Changed PowerShell syntax
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\pc\tests\parse.ps1
+
+      - name: ASCII only, parse with PowerShell 7, no 7-only syntax (the PC's runner)
+        if: runner.os != 'Windows'
+        shell: pwsh
+        run: |
+          $L = 'System.Management.Automation.Language'
+          $bad = 0
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $file = $_.FullName
+            $bytes = [IO.File]::ReadAllBytes($file)
+            if ($bytes | Where-Object { $_ -gt 127 }) { Write-Host "non-ASCII: $file"; $bad = 1 }
+            $errs = $null
+            $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$errs)
+            if ($errs) {
+              $errs | ForEach-Object { Write-Host "$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" }
+              $bad = 1; return
+            }
+            # syntax PowerShell 7 reads but Windows PowerShell 5.1 can't: && ||, a ? b : c, ??, ??=, ?. ?[]
+            $new = $ast.FindAll({ param($n)
+              $n.GetType().FullName -in "$L.PipelineChainAst", "$L.TernaryExpressionAst" -or
+              ($n -is [Management.Automation.Language.BinaryExpressionAst] -and "$($n.Operator)" -eq 'QuestionQuestion') -or
+              ($n -is [Management.Automation.Language.AssignmentStatementAst] -and "$($n.Operator)" -eq 'QuestionQuestionEquals') -or
+              (($n -is [Management.Automation.Language.MemberExpressionAst] -or $n -is [Management.Automation.Language.IndexExpressionAst]) -and $n.NullConditional)
+            }, $true)
+            foreach ($n in $new) { Write-Host "${file}:$($n.Extent.StartLineNumber) PowerShell 7 only (Windows PowerShell 5.1 can't read it): $($n.Extent.Text)"; $bad = 1 }
+            if (-not $new) { Write-Host "ok $file" }
+          }
+          exit $bad
+
+      # pure PowerShell (no Windows commands), so PowerShell 7 on Linux runs them as they are
+      - name: Firmware entry behavior (PowerShell 7, the PC's runner)
+        if: runner.os != 'Windows'
+        shell: pwsh
+        run: ./pc/tests/firmware.tests.ps1
+      - name: Changed PowerShell syntax (PowerShell 7, the PC's runner)
+        if: runner.os != 'Windows'
+        shell: pwsh
+        run: ./pc/tests/parse.ps1
+
+      - name: Waiting for GitHub's runners (no Windows on the PC)
+        if: runner.os != 'Windows'
+        run: |
+          msg="GitHub refuses jobs for billing, so only the parse by Windows PowerShell 5.1 itself didn't run (ASCII, the PowerShell 7 parse, the 7-only syntax check and the firmware tests passed). This run starts again on GitHub's runners once they take jobs (scripts/ci_switch.py)."
+          echo "::warning title=Waiting for GitHub's runners::$msg"
+          echo "**Waiting for GitHub's runners:** $msg" >> "$GITHUB_STEP_SUMMARY"

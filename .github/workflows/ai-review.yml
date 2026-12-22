@@ -1,0 +1,137 @@
+# AI code review on every PR, then notify or merge.
+#  1. review: PR-Agent (open source, github.com/the-pr-agent/pr-agent) reviews the diff
+#     and posts its "PR Reviewer Guide" comment. Model: repo variable PR_AGENT_MODEL
+#     (default: gemini-3.1-flash-lite on Gemini's free tier, key in secret GEMINI_API_KEY).
+#  2. gate:   reads the review as JSON.
+#     - Found issues, or the review failed -> PR comment + Telegram message to the owner.
+#     - Zero issues and no security concerns -> waits for every other check (and, on a Codex-risky
+#       PR, for a finished Codex review of its commit), holds on any unresolved Codex comment, then merges,
+#       but only for the owner's own PRs that are small enough to be reviewed whole and
+#       don't touch workflows, deploy scripts or secrets handling (see .github/scripts/ai-review-gate.sh).
+# Telegram is optional: secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (same bot as gsbot).
+# Opt a PR out of auto-merge with the label "no-automerge".
+# Runs on the Pi's gate runner (scripts/ci/install-pi-gate-runner.sh, label pi-gate), which is always on,
+# so PRs still get reviewed and merged while the PC is off. Event pull_request_target: the workflow always
+# comes from main, so a PR can't change what runs on the Pi (the runner's hook takes nothing else), and
+# no job here checks out or runs the PR's code. Dependabot's PRs use the pull_request event on the PC's
+# throwaway runners (label pc-ci-dep), as before.
+# Repo variables: CODEX_REVIEW=risky (default; wait for Codex only on risky PRs), required (every PR) or
+# off (never); CODEX_MAX_REQUESTS (default 2) caps "@codex review" asks per PR before the owner takes over;
+# CODEX_TRIAGE=off stops the gate answering Codex's comments itself (it resolves the ones a free-tier Gemini
+# model finds false, with the reason as a reply; on the owner's own PRs only).
+# CODEX_REASK=off stops the gate commenting "@codex review" itself when a risky PR gets a new commit after
+# Codex's last review (once per commit, within CODEX_MAX_REQUESTS, never while Codex is at its limit).
+# CODEX_SILENT_MINUTES (default 15): when the checks wait ends with only Codex missing and Codex hasn't started
+# on the commit for that long (no limit notice either), the review on the Pi stands in for it.
+name: ai-review
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request_target:
+#    types: [opened, reopened, ready_for_review, synchronize]
+#  pull_request:   # Dependabot's PRs only (see the jobs' if)
+#    types: [opened, reopened, ready_for_review, synchronize]
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# uv's own Python, never the PC's system Python and its packages.
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  review:
+    name: ai-review
+    # Same-repo, non-draft PRs only (never a fork's). Dependabot's on the pull_request event, everyone
+    # else's on pull_request_target.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      ((github.event_name == 'pull_request') == (github.event.pull_request.user.login == 'dependabot[bot]'))
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pi-gate"]') }}   # Dependabot's PRs: a fresh PC runner per job
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    outputs:
+      review: ${{ steps.pragent.outputs.review }}
+    steps:
+      - name: PR-Agent review
+        id: pragent
+        continue-on-error: true   # a failed review must block the merge, not crash the gate
+        # The same pinned release from PyPI, through uv (no Docker on the runners).
+        run: uv run --no-project --python 3.12 --with 'pr-agent[github]==0.50.0' python -m pr_agent.servers.github_action_runner
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Free-tier Gemini models (ai.google.dev/gemini-api/docs/pricing). gemini-3.1-flash doesn't exist.
+          config.model: ${{ vars.PR_AGENT_MODEL || 'gemini/gemini-3.1-flash-lite' }}
+          config.fallback_models: '["gemini/gemini-3.5-flash"]'
+          config.custom_model_max_tokens: '1048576'   # these ids aren't in PR-Agent's built-in table
+          config.max_model_tokens: '64000'            # stay well inside free-tier tokens/minute
+          config.num_retries: '2'
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          github_action_config.auto_review: 'true'
+          github_action_config.auto_describe: 'false'
+          github_action_config.auto_improve: 'false'
+          github_action_config.enable_output: 'true'
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'
+          pr_reviewer.require_security_review: 'true'
+
+  gate:
+    name: ai-review-gate
+    needs: review
+    if: >-
+      always() &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      ((github.event_name == 'pull_request') == (github.event.pull_request.user.login == 'dependabot[bot]'))
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pi-gate"]') }}   # Dependabot's PRs: a fresh PC runner per job
+    timeout-minutes: 45
+    permissions:
+      contents: write        # merge
+      pull-requests: write   # merge + comment
+      issues: write          # comment
+      checks: read           # wait for the other checks
+      statuses: read
+      actions: write         # re-run push-only workflows after a bot merge
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          ref: ${{ github.event.repository.default_branch }}   # run the gate script from main, never from the PR
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Notify or merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          REVIEW_RESULT: ${{ needs.review.result }}
+          REVIEW_JSON: ${{ needs.review.outputs.review }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CODEX_REVIEW: ${{ vars.CODEX_REVIEW }}   # empty = risky; "required" = every PR; "off" = never
+          CODEX_MAX_REQUESTS: ${{ vars.CODEX_MAX_REQUESTS }}
+          CODEX_REASK: ${{ vars.CODEX_REASK }}                 # empty = on: ask Codex again after new pushes
+          CODEX_GITHUB: ${{ vars.CODEX_GITHUB }}               # empty = on; "off" (scripts/ci_switch.py, Codex at its limit): straight to the Pi review
+          CODEX_SILENT_MINUTES: ${{ vars.CODEX_SILENT_MINUTES }} # empty = 15: Codex quiet that long at the checks deadline -> the Pi review
+          CODEX_BACKUP: ${{ vars.CODEX_BACKUP }}               # empty = on: Codex on the Pi when its GitHub review is out
+          CODEX_BACKUP_MODEL: ${{ vars.CODEX_BACKUP_MODEL }}   # empty = Codex's default model
+          CLAUDE_BACKUP: ${{ vars.CLAUDE_BACKUP }}             # empty = on: Claude Code on the Pi when Codex can't, anywhere
+          CLAUDE_BACKUP_MODEL: ${{ vars.CLAUDE_BACKUP_MODEL }} # empty = sonnet
+          # answer Codex's comments, resolve the false ones (.github/scripts/codex-triage.py): free-tier Gemini
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CODEX_TRIAGE: ${{ vars.CODEX_TRIAGE }}               # empty = on; "off" = never answer
+          CODEX_TRIAGE_MODEL: ${{ vars.CODEX_TRIAGE_MODEL }}   # empty = gemini-3.5-flash
+        run: bash .github/scripts/ai-review-gate.sh

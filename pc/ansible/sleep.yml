@@ -1,0 +1,30 @@
+# Sleep. Starts a few seconds after the answer, so the SSH session ends cleanly first.
+- name: Sleep (Windows)
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Sleep in 5 seconds (one-off task as SYSTEM, so it outlives the SSH session)
+      ansible.windows.win_shell: |
+        $name = 'pc-remote sleep'
+        $cmd = "Start-Sleep 5; Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.Application]::SetSuspendState('Suspend', `$false, `$false)"
+        $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -Command $cmd"
+        $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $name -Action $a -Principal $p -Force | Out-Null
+        Start-ScheduledTask -TaskName $name
+        'Going to sleep in 5 seconds'
+      register: out
+    - name: Result
+      ansible.builtin.include_tasks: result.yml
+      vars:
+        pc_remote_msg: "{{ out.stdout | trim }}"
+
+- name: Sleep (Pop!_OS)
+  hosts: linux
+  gather_facts: false
+  tasks:
+    - name: Suspend in 5 seconds
+      ansible.builtin.command: systemd-run --on-active=5 --timer-property=AccuracySec=1s systemctl suspend
+    - name: Result
+      ansible.builtin.include_tasks: result.yml
+      vars:
+        pc_remote_msg: Going to sleep in 5 seconds

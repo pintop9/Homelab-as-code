@@ -1,0 +1,57 @@
+# A first look at each issue you open: one comment with a short summary, the likely cause with file:line
+# pointers, and a next step (.github/scripts/issue-first-look.py).
+#  - Only issues opened by the repo owner's account, so nobody else can spend the API budget. The bot's
+#    /fix → Report files its issues as you, so those get one too.
+#  - Model: Gemini on the same free key as the AI review (secret GEMINI_API_KEY). gemini-3.5-flash first,
+#    gemini-3.1-flash-lite if it's busy; both are free-tier models, so this costs nothing. Override with the
+#    repo variable ISSUE_LOOK_MODELS (comma list). Without the key the job does nothing.
+#  - The issue's text is untrusted: it goes to the model as data, the model gets no tools (one request,
+#    nothing it says is run), and this job can only read the code and comment on issues.
+#  - Skip one: label it no-first-look. One first look per issue; re-run by hand for an open issue with
+#    Actions → issue-first-look → Run workflow → the issue number.
+# Runs on the Pi's gate runner (scripts/ci/install-pi-gate-runner.sh, label pi-gate): the Pi is always on,
+# and the runner's hook lets only main's copy of this file run there. It checks out main, never a PR.
+name: issue-first-look
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  issues:
+#    types: [opened]
+#  workflow_dispatch:
+#    inputs:
+#      issue:
+#        description: "Number of an open issue you opened"
+#        required: true
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions: {}
+
+concurrency:
+  group: issue-first-look-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  look:
+    # A convenience only: the script checks the author again, and the runner's hook refuses anything else.
+    if: github.event_name == 'workflow_dispatch' || github.event.issue.user.login == github.repository_owner
+    runs-on: [self-hosted, linux, pi-gate]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: First look
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODELS: ${{ vars.ISSUE_LOOK_MODELS }}
+          ISSUE: ${{ inputs.issue }}
+        run: nice -n 10 uv run --no-project --python 3.12 python -I .github/scripts/issue-first-look.py

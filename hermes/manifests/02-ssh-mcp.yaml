@@ -1,0 +1,94 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hermes-ssh-hosts
+  namespace: hermes-tools
+data:
+  hosts.yaml: |
+    hosts:
+      pi:
+        address: 192.168.1.3
+        port: 22
+        user: pi
+        role: "Raspberry Pi media center (Docker Compose, repo your-github-user/homelab-as-code)"
+        notes: "Containers: plex, jellyfin, sonarr, radarr, bazarr, kometa, pihole, cloudflared, watchtower; qbittorrent, jackett, flaresolverr run inside gluetun's VPN network. Media on USB NTFS drives pooled with mergerfs at /storage (/storage/shows, /storage/movies), appdata in /mnt/HDD/appdata. gsbot Telegram bot runs as a service. Never reboot. Never read .env, vpn.env or config.yml."
+      # The media PC (README → "Media on a second machine"): uncomment once it runs the media roles,
+      # put its address in, and give Hermes's key access there (same steps as for the Pi).
+      # media:
+      #   address: 192.168.1.4
+      #   port: 22
+      #   user: pi
+      #   role: "Media PC: Plex, Jellyfin, downloads behind the VPN (Docker Compose, same repo)"
+      #   notes: "Containers: plex, jellyfin, kometa, cloudflared, gluetun (qbittorrent, jackett, flaresolverr in its network), sonarr, radarr, bazarr, watchtower. Media drives in a 2-bay enclosure, pooled with mergerfs at /storage; appdata in /mnt/HDD/appdata. Never reboot. Never read .env, vpn.env or config.yml."
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hermes-ssh
+  namespace: hermes-tools
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: hermes-ssh}
+  template:
+    metadata:
+      labels: {app: hermes-ssh}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: server
+          # built from hermes/ssh-mcp by .github/workflows/hermes-image.yml; after each build on main the
+          # workflow rewrites this line to the immutable sha-<short> tag, which is what Argo CD deploys
+          image: docker.io/your-github-user/hermes-ssh-mcp:sha-1af8a47
+          env:
+            - {name: PORT, value: "8000"}
+            # recall's meaning search: embedding model in Ollama on the PC ("" = match words only)
+            - {name: EMBED_MODEL, value: "nomic-embed-text"}
+            - {name: OLLAMA_URL, value: "http://ollama.ollama.svc.cluster.local:11434"}
+            # The GitHub MCP's own token (Secret github-mcp, copied from the kagent namespace, see
+            # hermes/README.md). Optional: file_issue only drafts until it exists.
+            - name: GITHUB_ISSUES_TOKEN
+              valueFrom: {secretKeyRef: {name: github-mcp, key: authorization, optional: true}}
+          ports:
+            - {containerPort: 8000, name: mcp}
+          readinessProbe:
+            tcpSocket: {port: 8000}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: hosts, mountPath: /config, readOnly: true}
+            - {name: key, mountPath: /secrets, readOnly: true}
+      volumes:
+        - name: hosts
+          configMap: {name: hermes-ssh-hosts}
+        - name: key
+          secret:
+            secretName: hermes-ssh-key
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hermes-ssh
+  namespace: hermes-tools
+spec:
+  selector: {app: hermes-ssh}
+  ports:
+    - {name: mcp, port: 8000, targetPort: 8000}
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: hermes-ssh
+  namespace: kagent
+spec:
+  description: SSH diagnostics and fixes for the servers listed in hermes-ssh-hosts.
+  url: http://hermes-ssh.hermes-tools.svc.cluster.local:8000/mcp
+  protocol: STREAMABLE_HTTP
+  timeout: 300s

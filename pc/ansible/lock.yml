@@ -1,0 +1,31 @@
+# Lock the screen of whoever is signed in.
+- name: Lock (Windows)
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Lock the signed-in user's screen (runs in their session through a one-off task)
+      ansible.windows.win_shell: |
+        $who = (Get-CimInstance Win32_ComputerSystem).UserName
+        if (-not $who) { 'Nobody is signed in, so there is nothing to lock'; exit 0 }
+        $name = 'pc-remote lock'
+        $a = New-ScheduledTaskAction -Execute 'rundll32.exe' -Argument 'user32.dll,LockWorkStation'
+        $p = New-ScheduledTaskPrincipal -UserId $who -LogonType Interactive
+        Register-ScheduledTask -TaskName $name -Action $a -Principal $p -Force | Out-Null
+        Start-ScheduledTask -TaskName $name
+        "Locked the screen ($who)"
+      register: out
+    - name: Result
+      ansible.builtin.include_tasks: result.yml
+      vars:
+        pc_remote_msg: "{{ out.stdout | trim }}"
+
+- name: Lock (Pop!_OS)
+  hosts: linux
+  gather_facts: false
+  tasks:
+    - name: Lock every session
+      ansible.builtin.command: loginctl lock-sessions
+    - name: Result
+      ansible.builtin.include_tasks: result.yml
+      vars:
+        pc_remote_msg: Locked the screen

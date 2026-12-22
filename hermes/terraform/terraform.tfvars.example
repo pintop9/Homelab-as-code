@@ -1,0 +1,4 @@
+# cp terraform.tfvars.example terraform.tfvars   (git-ignored)
+# kube_context   = "minikube"
+# ollama_host  = "host.minikube.internal"   # the minikube host (Linux and WSL)
+# kagent_chart_version = "1.0.0"

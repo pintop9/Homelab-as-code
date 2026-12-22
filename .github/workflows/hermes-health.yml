@@ -1,0 +1,67 @@
+# Is Hermes really up? Runs on the PC's own runner (hermes/ci/install-pc-runner.sh, label hermes-pc),
+# the only machine that can see minikube. The Pi's runner can't: its firewall blocks the LAN on purpose.
+#  - after a merge that changes what Argo CD deploys (hermes/manifests, or a new tool-server image
+#    pinned by hermes-image): waits for the sync, checks Hermes is Ready, times one question
+#  - every hour: quiet while healthy; one daily timed question; Telegram when it goes down / comes back
+#  - fixes a broken model link itself (start Ollama, restart the relay or the redirect) through the
+#    root helper hermes-heal (hermes/ci/hermes-heal.sh); Telegram only if the fix didn't work
+# Only main's copy of this file may run there: no pull_request trigger, the job checks the ref, and the
+# runner's own hook (outside the repo) refuses any other workflow or ref. PR code never runs on the PC.
+# Telegram: repo secrets TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID (same bot as gsbot).
+# PC off: the run waits for the runner; a newer one replaces a waiting one, so it never piles up.
+name: hermes-health
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  push:
+#    branches: [main]
+#    paths: ["hermes/manifests/**"]
+#  workflow_run:
+#    workflows: [hermes-image]
+#    types: [completed]
+#    branches: [main]
+#  schedule:
+#    - cron: "17 * * * *"
+#  workflow_dispatch:
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermes-health-${{ github.event_name == 'schedule' && 'schedule' || 'deploy' }}
+  cancel-in-progress: false
+
+jobs:
+  health:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
+    runs-on: [self-hosted, linux, hermes-pc]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the PC
+        with:
+          persist-credentials: false
+          # only what the check runs; a new local import needs its file here
+          # (hermes/ci/tests/test_hermes_health.py checks this list)
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /hermes/ci/
+            /hermes/evals/
+            /scripts/gsbot/hermes_quick.py
+      - name: Hermes health
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          if [ "$EVENT" = schedule ]; then
+            exec nice -n 10 python3 hermes/ci/hermes-health.py
+          fi
+          # push / workflow_run / manual: main's newest commit; Argo CD must reach it (or later)
+          exec nice -n 10 python3 hermes/ci/hermes-health.py --deploy "$GITHUB_SHA"

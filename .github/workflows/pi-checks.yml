@@ -1,0 +1,112 @@
+# The crucial everyday checks, on the Pi's own runner (scripts/ci/install-pi-runner.sh, label pi),
+# because the Pi is always on and the PC isn't (the scripts job moves to NpuLaptop while it's online, below): deploy webhook and Hermes health check tests, every
+# installer parses, the role installer's dry run. The merge gate waits for these
+# (.github/scripts/required-checks.tsv: "crucial"). The PowerShell syntax check runs on the PC
+# (checks.yml → pwsh) and on Windows (ps1-check.yml).
+# Dependabot's PRs bring outside code, so they never run on the Pi: they use the PC's throwaway
+# runners (label pc-ci-dep), with the same commands.
+name: Pi checks
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request:
+#  workflow_dispatch:
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+# one group per PR: a new push replaces that PR's older run, other PRs' runs are never dropped.
+# The Pi has one test runner, so jobs still run one at a time.
+concurrency:
+  group: pi-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# uv's own Python, never the system's Python and its packages.
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+  # the Pi runner may reach 127.0.0.1 only on these ports (tests' own servers, scripts/tests/ci_ports.py)
+  CI_LOOPBACK_PORTS: 47800-47899
+
+jobs:
+  scripts:
+    # never run code from a fork on the Pi. This line is a convenience only: the real gate is the
+    # runner's root-owned hook (/etc/gsbot-ci/job-started.sh), which a PR can't edit.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    # PAD_CI=on (set by scripts/ci_switch.py on the Pi while NpuLaptop's runner is online): on NpuLaptop's
+    # locked-down runners (hermes/ci/install-ci-runner.sh --pad, label pad-ci), so the Pi's one runner
+    # is free for the bot and Pi-hole tests. Off or unset: on the Pi, as before. When NpuLaptop goes
+    # offline, the switch sets it off and starts a check still waiting for NpuLaptop again, on the Pi.
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || (vars.PAD_CI == 'on' && fromJSON('["self-hosted","linux","pad-ci"]') || fromJSON('["self-hosted","linux","pi"]')) }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          persist-credentials: false
+      - name: deploy webhook receiver tests
+        run: nice -n 10 uv run --no-project --python 3.12 python -m unittest discover -s scripts/tests -v
+      - name: Hermes health check tests
+        run: nice -n 10 uv run --no-project --python 3.12 python -m unittest discover -s hermes/ci/tests -v
+      - name: bash syntax
+        run: for f in install.sh scripts/*.sh scripts/ci/*.sh scripts/gsbot/*.sh scripts/post-merge/*.sh pc/auto-update.sh pc/install-auto-update.sh hermes/install.sh hermes/ci/install-pc-runner.sh hermes/ci/hermes-heal.sh hermes/ci/install-ci-runner.sh hermes/wsl/setup.sh hermes/wsl/ollama-relay.sh hermes/host-dns.sh hermes/npu-agent/shared-db.sh hermes/npu-agent/rename-on-pc.sh watchsync/setup.sh; do bash -n "$f" && echo "ok $f"; done
+      - name: role installer (dry run)
+        run: |
+          ./install.sh --list
+          ./install.sh --roles media-server,dns --remote no --yes --dry-run
+
+  secrets:
+    # No passwords, tokens or keys in git (gitleaks, rules in .gitleaks.toml; scripts/ci/secret-scan.sh).
+    # Every commit in the PR is scanned, so a key added in one commit and deleted in the next is
+    # still caught: the gate merges with a merge commit, so each of the PR's commits lands in main.
+    # Then the files as they would be merged. Found values are never printed (--redact).
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pi"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          persist-credentials: false
+          fetch-depth: 60   # the merge commit, the base, and the PR's own commits (HEAD^1..HEAD^2)
+      - name: the PR's commits
+        if: github.event_name == 'pull_request'
+        env:
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          seen=$(git rev-list --count HEAD^1..HEAD^2)
+          if [ "$seen" -lt "$PR_COMMITS" ]; then
+            echo "::warning::This PR has $PR_COMMITS commits; only the newest $seen were fetched and scanned."
+          fi
+          # the PR's commit count caps the range: see --pr in secret-scan.sh
+          nice -n 10 bash scripts/ci/secret-scan.sh --pr HEAD^1 HEAD^2 "$PR_COMMITS"
+      - name: the files after the merge
+        run: nice -n 10 bash scripts/ci/secret-scan.sh --tree
+
+  lists:
+    # Pi-hole blocklists checked before scripts/pihole-adlists.sh adds them to the live Pi-hole: every list
+    # in config/pihole/adlists.txt must download as a real list and must not block a domain in
+    # config/pihole/never-block.txt (scripts/pihole_list_vet.py; needs no Pi-hole, changes nothing).
+    # It lives here because the Pi runner only runs this repo's allowed workflows. It downloads the
+    # lists only when the PR changes them or the scripts it uses; otherwise it passes at once.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pi"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # the PR's merge commit and its base, to see what the PR changes
+      - name: every list downloads and blocks no never-block domain
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+            if ! grep -qE '^config/pihole/|^scripts/(pihole_list_vet|pihole_list_health|pihole_check)\.py$' <<<"$changed"; then
+              echo "No blocklist change in this PR, nothing to check." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          rc=0
+          nice -n 10 uv run --no-project --python 3.12 python scripts/pihole_list_vet.py > "$RUNNER_TEMP/vet.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/vet.txt"
+          { echo '```'; cat "$RUNNER_TEMP/vet.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc

@@ -1,0 +1,13 @@
+config:
+  server:
+    grpcReflection: true
+  # No bash in the agents' sandbox (Hermes and the Coder). The agent runtime and its sandbox tools run in
+  # the same gVisor sandbox, and on 2026-12-13 a wget there reached the tool server
+  # (hermes-ssh.hermes-tools:8000) directly. The tool server has no login, and requireApproval is applied
+  # by the agent runtime, so bash could call ssh_run, restart_container or http_send without the owner's tap.
+  # A token wouldn't help: whatever the runtime sends, bash in the same sandbox can read. Without bash the
+  # model can only reach the network through the tool server's web tools, whose address filter blocks
+  # cluster addresses. read_file, write_file and edit_file stay (no network).
+  runtimeDefaults:
+    builtinTools:
+      disableBash: true

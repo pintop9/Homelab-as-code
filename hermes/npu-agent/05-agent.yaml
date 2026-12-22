@@ -1,0 +1,15 @@
+# The NPU agent: Hermes's standby on the laptop, with the main one's harness and the small template from
+# 04-agenttemplate.yaml. Its own name, so in the shared kagent-db on the Pi it has its own agent row and
+# chats and never overwrites the main Hermes's. Notes (recall/remember) are shared: they live on the Pi.
+# No Coder agent here.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: npu-agent
+  namespace: kagent
+spec:
+  template:
+    ref:
+      name: npu-agent
+  harnessRef:
+    name: hermes-harness

@@ -1,0 +1,85 @@
+# Runs on the PC's own runners (hermes/ci/install-ci-runner.sh, label pc-ci), not GitHub's paid minutes.
+# PC off: the request waits for it, and the Pi's own 5-minute check deploys anyway.
+name: Deploy Raspberry Pi on main push
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  push:
+#    branches: [main]
+#  # Merges and commits made with GITHUB_TOKEN (the AI review gate's auto-merge, hermes-image's
+#  # tag pin) don't fire push workflows, so those start this one directly.
+#  workflow_dispatch:
+#    inputs:
+#      test_alert:
+#        description: "Only send a test Telegram alert (no deploy request to the Pi)"
+#        type: boolean
+#        default: false
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-main-deploy
+  cancel-in-progress: false
+
+jobs:
+  notify-pi:
+    runs-on: [self-hosted, linux, pc-ci]
+    timeout-minutes: 2
+    steps:
+      - name: Send authenticated deployment event to the Pi
+        if: ${{ !inputs.test_alert }}
+        env:
+          PI_WEBHOOK_URL: ${{ secrets.PI_WEBHOOK_URL }}
+          PI_WEBHOOK_SECRET: ${{ secrets.PI_WEBHOOK_SECRET }}
+          REPOSITORY: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          DELIVERY: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PI_WEBHOOK_URL" || -z "$PI_WEBHOOK_SECRET" ]]; then
+            echo "::error::Set PI_WEBHOOK_URL and PI_WEBHOOK_SECRET in repository Actions secrets."
+            exit 1
+          fi
+          payload="$(python3 -c 'import json,os; print(json.dumps({"repository":{"full_name":os.environ["REPOSITORY"]},"ref":os.environ["REF"],"after":os.environ["SHA"],"deleted":False},separators=(",",":")))' )"
+          signature="$(printf '%s' "$payload" | openssl dgst -sha256 -hmac "$PI_WEBHOOK_SECRET" | awk '{print $2}')"
+          curl --fail --silent --show-error --max-time 20 --retry 3 --retry-all-errors \
+            -X POST "${PI_WEBHOOK_URL%/}/github" \
+            -H 'Content-Type: application/json' \
+            -H 'X-GitHub-Event: push' \
+            -H "X-GitHub-Delivery: $DELIVERY" \
+            -H "X-Hub-Signature-256: sha256=$signature" \
+            --data-binary "$payload"
+      # The Pi didn't get the request (tunnel down, Pi off, secrets missing): say so, so a deploy
+      # never fails in silence. The Pi's own 5-minute check still deploys once it can reach GitHub.
+      - name: Tell the owner on Telegram that the Pi didn't get the deploy request
+        if: ${{ failure() || inputs.test_alert }}
+        env:
+          TEST_ALERT: ${{ inputs.test_alert && '1' || '' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # a test run (Run workflow → test_alert) fails loudly, so a missing secret shows in its result
+          if [[ -z "${TELEGRAM_BOT_TOKEN:-}" || -z "${TELEGRAM_CHAT_ID:-}" ]]; then
+            [[ -n "$TEST_ALERT" ]] && { echo "::error::Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in repository Actions secrets."; exit 1; }
+            echo "::warning::Telegram secrets not set; can't tell the owner."; exit 0
+          fi
+          if [[ -n "$TEST_ALERT" ]]; then
+            text="🧪 Test: deploy alerts reach you. If a deploy request ever fails to reach the Pi, you'll get a message like this one.
+          ${RUN_URL}"
+          else
+            text="🚀⚠️ The deploy request for ${SHA:0:7} didn't reach the Pi.
+          If the Pi is on and online, its own 5-minute check still deploys it.
+          ${RUN_URL}"
+          fi
+          if ! curl --fail -s -m 15 -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=${text}"; then
+            [[ -n "$TEST_ALERT" ]] && { echo "::error::Telegram refused the test message (check the token and chat id)."; exit 1; }
+            echo "::warning::Telegram message failed"
+          fi

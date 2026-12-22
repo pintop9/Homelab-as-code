@@ -1,0 +1,7 @@
+# the NPU agent's kagent stays in standby: no controller, so nothing reads or writes the Pi's
+# kagent-db while the main Hermes is the writer. A Helm value, not only `kubectl scale`: Helm 3's
+# upgrade (use-shared-db.sh runs one) would put a hand-scaled controller back to the chart's 1.
+# Applied by shared-db.sh with helm upgrade --reuse-values. To serve as Hermes for a while:
+# shared-db.sh test (scales to 1 after checking pg_stat_activity, and back to 0 when it ends).
+controller:
+  replicas: 0

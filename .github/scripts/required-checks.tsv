@@ -1,0 +1,25 @@
+# Mandatory checks for the AI review gate (.github/scripts/ai-review-gate.sh).
+# The gate auto-merges a PR only when every check listed for its changed files has run on the
+# PR's commit and passed (success; skipped or neutral does not count). A missing, failed or
+# unfinished mandatory check means no auto-merge: you get a PR comment and a Telegram message.
+# The gate reads this file from the default branch, so a PR cannot loosen its own rules.
+#
+# Format: one rule per line, <path regex><TAB><check name><TAB><crucial|optional>. The rule applies
+# when any changed file matches the extended regex. The check name is the job name GitHub shows on the PR.
+#   crucial (the default): runs on the Pi, which is always on. The gate waits for it, and it must pass.
+#   optional: runs on the PC (or GitHub's runners), which isn't always on. If it hasn't started
+#     OPTIONAL_START_MINUTES (15) after the gate began, the gate skips it and says so; if it ran, it
+#     must pass. ci-alert.yml tells you on Telegram if a skipped one fails later.
+# Workflow files themselves are not listed: a PR that touches .github/ is never auto-merged.
+.	helm	optional
+.	terraform	optional
+.	scripts	crucial
+.	secrets	crucial
+^hermes/ssh-mcp/	build	optional
+^scripts/gsbot/|^scripts/[^/]+\.sh$	compile	optional
+^scripts/gsbot/|^scripts/pi-deploy\.sh$|^scripts/ci/pi-bot-test\.sh$	pi	crucial
+^docker-compose\.yml$|^qbittorrent/|^cloudflared/|^config/kometa/|^kagentdb/|^watchsync/|^scripts/ci/	smoke	optional
+^docker-compose\.yml$|^scripts/ci/pihole-test\.sh$|^scripts/pi-deploy\.sh$	pihole	crucial
+^picc/	test	crucial
+\.ps1$	parse	optional
+^config/pihole/|^scripts/pihole_list_vet\.py$	lists	crucial

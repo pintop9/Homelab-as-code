@@ -1,0 +1,24 @@
+# Domains this repo makes sure are on Pi-hole's allowlist (scripts/pihole-allowlist.sh, run by
+# scripts/pi-deploy.sh on every deploy where one is missing). An allow entry wins over every
+# blocklist, so a list update can never cut these off. One exact domain per line, in lower case;
+# text after it is a note. It covers that name only, not its subdomains.
+# Entries are only ever added: one you switch off or remove in the admin page stays that way
+# until it's missing again (removed: the next deploy adds it back, so take it out of this file
+# first), entries you add there yourself are left alone, and a domain on your own exact deny
+# list is left alone too. Taking a line out of this file doesn't remove it from the Pi.
+#
+# config/pihole/never-block.txt is the wider list the weekly check reports on; this file is only the
+# few names the house's devices must always reach, so a bad blocklist can't cut off the services you
+# use every day or lock you out of fixing it from your PC. (The Pi itself uses an outside DNS.)
+
+# Media: Jellyfin from anywhere and Plex sign-in, from the TVs and phones at home
+jellyfin.example.com   Jellyfin from anywhere
+plex.tv                      Plex sign-in
+
+# The Telegram bot: how the Pi tells you what happened, and how you reach it
+api.telegram.org             the Telegram bot
+
+# Fixing things: GitHub, where every change to the Pi goes through a pull request
+github.com                   pull requests
+api.github.com               pull requests
+codeload.github.com          downloads

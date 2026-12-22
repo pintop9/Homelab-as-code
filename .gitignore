@@ -1,0 +1,134 @@
+# Everything here is local to one machine and must never be committed (CLAUDE.md →
+# "Secrets and local files"). Files that git stops tracking are deleted on `git pull`,
+# so add a pattern here before a file shows up, not after.
+
+# ── Python / tools ───────────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+
+# ── Secrets and settings (templates: *.env.example) ─────────────────────────
+.env
+*.env
+!*.env.example
+.env.bak*
+# VPN private key / password
+qbittorrent/vpn.env
+qbittorrent/vpn.env.tmp
+# seedbox qBittorrent password
+scripts/seedbox/seedbox.env
+picc/pihole.env
+config/kometa/config.yml
+scripts/gsbot/keys_local.json
+
+# ── Terraform (hermes/terraform): the state holds the SSH key Secret ─────────
+hermes/terraform/.terraform/
+hermes/terraform/*.tfstate
+hermes/terraform/*.tfstate.*
+hermes/terraform/terraform.tfvars
+
+# ── Per-machine files ────────────────────────────────────────────────────────
+# e.g. media/docker-compose.quicksync.yml on the media PC
+docker-compose.override.yml
+# VPN server list cache
+qbittorrent/gluetun/
+
+# ── Plex / Kometa runtime data (lives in /mnt/HDD/appdata, not in git) ──────
+config/Library/
+config/kometa/logs/
+config/kometa/overlays/
+config/kometa/config.cache
+config/kometa/UUID
+
+# ── gsbot runtime state ──────────────────────────────────────────────────────
+scripts/gsbot/*_state.json
+scripts/gsbot/*_snapshot.json
+scripts/gsbot/recent_alerts.json
+scripts/gsbot/subscribers.json
+scripts/gsbot/snooze.json
+scripts/gsbot/video_pending.json
+scripts/gsbot/av_profile.json
+scripts/gsbot/claude_sessions.json
+scripts/gsbot/codex_sessions.json
+scripts/gsbot/ai_usage.json
+scripts/gsbot/alert_history.json
+scripts/gsbot/features.json
+scripts/gsbot/watch_list.json
+scripts/gsbot/watch_list_seen.json
+scripts/gsbot/ai_dl_monitor.json
+scripts/gsbot/discover_history.json
+scripts/gsbot/api_log.json
+scripts/gsbot/.fix_backup/
+scripts/gsbot/.fix_restarted
+scripts/gsbot/bug_reports/
+scripts/gsbot/hermes_jobs/
+scripts/gsbot/copilot/
+rename_settings.json
+rename_log.json
+# older bot versions wrote these to the repo root
+/alert_state.json
+/mount_snapshot.json
+/recent_alerts.json
+/snooze.json
+/video_snapshot.json
+
+# ── Scratch, backups, editor and OS junk ─────────────────────────────────────
+*.bak
+*.bak-*
+*.old
+*-copy.yml
+*.swp
+code-sandbox-*/
+.DS_Store
+scripts/gsbot/copilot/
+scripts/gsbot/autodiag_state.json
+scripts/gsbot/ai_dl_monitor.json
+scripts/gsbot/discover_history.json
+
+# VPN (qbittorrent/vpn.env holds the VPN private key / password)
+qbittorrent/vpn.env
+qbittorrent/vpn.env.tmp
+qbittorrent/gluetun/
+scripts/gsbot/vpn_state.json
+
+# Terraform (hermes/terraform): the state holds the SSH key Secret, never commit it
+hermes/terraform/.terraform/
+hermes/terraform/*.tfstate
+hermes/terraform/*.tfstate.*
+hermes/terraform/terraform.tfvars
+
+# Watch sync Jellyfin <-> Plex (Plex token + Jellyfin API key)
+watchsync/watchsync.env
+
+# Seedbox sync settings (qBittorrent password)
+scripts/seedbox/seedbox.env
+
+# per-machine compose additions (media/docker-compose.quicksync.yml on the media PC)
+docker-compose.override.yml
+scripts/gsbot/api_log.json
+scripts/gsbot/keys_local.json
+
+# Hermes job files (hermes_jobs.py)
+scripts/gsbot/hermes_jobs/
+
+# picc local Pi-hole settings
+picc/pihole.env
+
+# WhatsApp translator bot: login session (like a password) and npm packages
+whatsapp-bot/session/
+whatsapp-bot/.wwebjs_cache/
+whatsapp-bot/node_modules/
+whatsapp-bot/health.json*
+whatsapp-bot/last-exit.json*
+# the response log holds people's chat text: never committed
+whatsapp-bot/logs/
+
+# Handheld save backups: the real config holds the pc-remote token; the sent-list is per device
+handheld/save-backup.conf
+handheld/.save-backup.sent*

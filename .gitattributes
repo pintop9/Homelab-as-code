@@ -1,0 +1,5 @@
+# Auto detect text files and perform LF normalization.
+# eol=lf: check out with LF on Windows too. The scripts here run in Linux (the Pi, WSL, Pop!_OS),
+# often straight from a Windows checkout through /mnt/c, and bash reads a CRLF line as
+# "set: pipefail\r: invalid option". PowerShell reads LF files fine.
+* text=auto eol=lf

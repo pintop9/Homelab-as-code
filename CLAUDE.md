@@ -1,0 +1,112 @@
+# CLAUDE.md
+
+## What this repo is
+
+A Raspberry Pi home media server kept as code:
+- `docker-compose.yml`: the whole stack in one file, grouped network / media / misc. Gluetun (VPN)
+  starts first; qBittorrent, Jackett and FlareSolverr use its network (`network_mode: service:gluetun`,
+  `depends_on` healthy). Every service has a `healthcheck` and `no-new-privileges`, or a reason in
+  `scripts/tests/test_compose_hardening.py`; mirror it in the chart (`probe:`, `allowPrivilegeEscalation`). `qbittorrent/` only holds `vpn.env`, its template and qBittorrent's start-up script. App data lives in
+  `/mnt/HDD/appdata/*`; media is on mergerfs pools under `/storage`.
+- `scripts/`: rebuild (`pi-recovery-setup.sh`) and weekly maintenance scripts. `pi/scripts/` only
+  holds `fix-plex-mergerfs.sh`.
+  `scripts/safe-update.sh` updates containers one at a time with checks and rollback (state in
+  `/opt/logs/safe-update/*.json`); the weekly script asks to use it when run by hand.
+- Roles: each machine runs one or more roles (`scripts/roles.sh`, chosen with `./install.sh`, stored as
+  `PI_ROLES` + `COMPOSE_PROFILES` in the repo's `.env`). Every compose service has `profiles: [<role>]`.
+- `helm/pi-stack/`: the same stack as a Helm chart. When you change a service in `docker-compose.yml`,
+  change `helm/pi-stack/values.yaml` too: `python3 helm/pi-stack/ci/check-compose-sync.py` must pass (CI runs it).
+- `hermes/`: the Hermes AI agent. Setup: `hermes/install.sh` (Linux), `hermes/wsl/install.ps1` (Windows, WSL 2),
+  `hermes/terraform/` (cluster part as code).
+- `scripts/gsbot/`: the Telegram bot (python-telegram-bot). `gsbot2.py` is the entry point.
+- Health check-up: `scripts/health_sweep.py` (read-only: every container's state and grouped log errors,
+  failed services, bot tracebacks, journal errors, pools, disks; `--json` for tools). Known-harmless lines go
+  in `scripts/health-sweep.ignore`, each with a reason. The `pi-doctor` skill (`.claude/skills/pi-doctor/`)
+  runs it, fixes causes on a `doctor/*` branch, tests, then merges to `main`. Nothing reaches `main` untested.
+- `picc/`: Pi Command Center, a Textual terminal dashboard (`picc/install.sh`, then `picc`; `picc --demo` anywhere;
+  on the PC: `picc/install.sh --pi user@host`, then every read runs over SSH via `remote.py`'s `SSHRunner`).
+  Reads go through `source.py`'s Runner as shell strings; parsing lives in `parsers.py` (pure, tested).
+  Actions (`actions.py`) always confirm first; anything that can take down DNS, SSH or Docker belongs in
+  `IMPACT` / `DANGEROUS_STOP` there. Pi-hole's allowlist is read-only in picc: never widen
+  `_WRITE_OK` in `picc/pihole.py` to allow-type domains or lists.
+  Tests: `python3 -m unittest discover -s picc/tests -t .` (CI: `.github/workflows/picc-check.yml`).
+
+- Skills live in the repo-root `.claude/skills/` only (`pi-doctor`, `run-gsbot`, `run-picc`): a skill in a
+  subfolder's `.claude/` is not listed in sessions started at the repo root.
+
+## Secrets and local files (never commit)
+
+These exist only on the Pi and are git-ignored. Never add them back to git,
+and never print their contents:
+- `scripts/gsbot/.env` (template: `scripts/gsbot/.env.example`)
+- `config/kometa/config.yml`
+- `qbittorrent/vpn.env` (VPN private key / password; template `qbittorrent/vpn.env.example`)
+- `cloudflared/tunnel.env` (Cloudflare Tunnel token for Jellyfin from anywhere; template `cloudflared/tunnel.env.example`)
+- `watchsync/watchsync.env` (Plex token + Jellyfin API key for watch sync; written by `watchsync/setup.sh`, template `watchsync/watchsync.env.example`)
+- `scripts/seedbox/seedbox.env` (seedbox qBittorrent password + SSH details; template `seedbox.env.example`)
+- bot state: `scripts/gsbot/*.json` (subscribers, alerts, snapshots, `claude_sessions.json`, `codex_sessions.json`, `ai_usage.json`, `alert_history.json`)
+- Plex/Kometa cache under `config/`
+
+New setting → add it to `.env.example` with an empty value, never a real one.
+Every PR's commits are scanned for secrets (Pi check `secrets`, `scripts/ci/secret-scan.sh`, rules in `.gitleaks.toml`);
+a fake token a test needs goes in that file's allowlist.
+
+## Adding a gsbot feature
+
+- One feature = one module in `scripts/gsbot/` with a `register(app)` function that adds
+  its `CommandHandler`s and a `CallbackQueryHandler` with its own prefix (e.g. `^wx:`).
+  Pick a prefix no other module uses (`grep -n 'pattern=r"\^' scripts/gsbot/*.py`).
+- Load it in `main()` in `gsbot2.py` next to the other `register(app)` calls, before the
+  generic `on_button` handler, and add a line to `HELP_TEXT`, inside the folded quote of its menu section.
+- Add the command to `SECTIONS` in `scripts/gsbot/menu.py` (one line), so it gets a button and an entry in Telegram's "/" list.
+- Read settings from env vars with safe defaults; owner-only actions check
+  `TELEGRAM_ALLOWED_USER_ID`.
+- Before finishing: `cd scripts/gsbot && python -m py_compile *.py` must pass.
+  A syntax error kills the bot, and with it Telegram access.
+- Try the feature in a chat before finishing: `python3 tgsim.py /yourcommand "tap:Button" "expect:text"`
+  runs the real bot against a fake Telegram (no token, nothing sent) and fails on replies Telegram would
+  refuse. Demo mode is on unless `--real`; a feature with screens should get demo data in `demo.py` too.
+- Commit the change in git (small commits, clear message). Uncommitted edits block
+  `/fix` → Update.
+- Do NOT restart the bot yourself (`systemctl restart gsbot` etc.). When running via
+  `/claude`, that kills your own session. Tell the owner to use `/fix` → Restart.
+- Document the new command in `scripts/gsbot/README.md`.
+- Need AI inside a feature (summarize, pick, rename)? Use `text, source = await local_ai.ask(prompt)`:
+  free on the LAN PC (Ollama), falls back to Claude when it's off. Don't call an API directly.
+
+## Updating the Pi safely
+
+Merges to `main` deploy automatically: a GitHub webhook runs `scripts/pi-deploy.sh` on the Pi within seconds, with a 5-minute check as backup
+(`scripts/install-auto-update.sh`, README → "Auto-update the Pi on merge"). After the update `scripts/deploy_health.py` checks
+that what ran before still runs; if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`). Then `scripts/pihole_check.py` checks Pi-hole still
+answers, blocks an ad domain and has every list in `config/pihole/adlists.txt` loaded (`PI_DEPLOY_PIHOLE_CHECK=on|report|off`). Each deploy also adds any domain in `config/pihole/allowlist.txt`
+missing from Pi-hole's allowlist (`scripts/pihole-allowlist.sh`; only adds, never removes). Keep changes deployable: bot code must compile,
+compose files must be valid, and never commit secrets. The PC's own copies of the repo (Pop!_OS, WSL) fast-forward to `main` every 5 minutes
+(`pc/auto-update.sh`, timer from `pc/install-auto-update.sh`); steps that need sudo are listed for the owner, never run. Pi-hole goes live only after `scripts/ci/pihole-test.sh` passes
+(keep its image pinned, `FTLCONF_*` values must read back exactly); a manual `docker compose up -d` skips that gate. For a manual update:
+
+Before `git pull` or `/fix` → Update on the Pi: stop the bot, back up the repo folder
+(`tar czf ~/homelab-as-code-backup-$(date +%F).tgz --exclude=.git -C <parent> <repo>`),
+pull, then restore missing local files with `tar xzf <backup> --skip-old-files -C <parent>`.
+Files that git stops tracking are deleted on pull, so always back up first.
+
+## Pull requests and Codex reviews
+
+Codex reviews are scarce: the plan's limit can run out in a few hours. The `ai-review` gate
+(`.github/scripts/ai-review-gate.sh`) waits for Codex only on a risky PR, and its PR comments say
+"Codex: needed here" or "Codex: not needed here". So:
+- Ask Codex (`@codex review` comment) only on a risky PR: protected paths, `hermes/ssh-mcp/`,
+  `hermes/ci/`, `scripts/ci/`, `install*.sh`/`install*.ps1`, `scripts/github_webhook.py`, over 600
+  changed lines, or secrets-handling lines. Never on Dependabot, docs-only or other plain PRs.
+- Fix every Codex finding in one push. The gate then comments `@codex review` itself once that commit's
+  other checks are green (or at once on a PR that needs the owner); ask by hand only if it didn't.
+  Two asks per PR at most; after that, or when
+  Codex is at its usage limit, the gate has Codex review on the Pi, and Claude Code on the Pi when that
+  can't run either; if that finds issues or can't run, review the last changes yourself and leave the merge to the owner.
+  The same review on the Pi stands in when Codex just stays quiet (no review started, no limit notice) by the
+  end of the gate's checks wait (`CODEX_SILENT_MINUTES`, default 15).
+- Never write `@codex` in a PR's title or description: Codex answers it with a setup message.
+- `scripts/ci_switch.py` (timer on the Pi) flips repo variables `CODEX_GITHUB` (off while Codex is at its limit:
+  the gate goes straight to the Pi review) and `HOSTED_CI` (off while GitHub refuses jobs for billing: the
+  GitHub-runner workflows run on the PC) and `PAD_CI` (on while NpuLaptop's `pad-ci` runner is online: pi-checks'
+  `scripts` job runs there, else on the Pi). `python3 scripts/ci_switch.py --status` shows all three.

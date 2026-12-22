@@ -1,0 +1,8 @@
+# Findings the secret scan skips (scripts/ci/secret-scan.sh, gitleaks). Format: commit:file:rule:line.
+# Keys committed in July 2026, untracked in Nov 2026 (9b25151) and replaced at their providers on
+# 17 Dec 2026, so the copies left in old history no longer work. Never add a key that still works.
+69b0d73f348340cac4522b60ea1d721cdf7328e4:scripts/gsbot/.env:generic-api-key:11
+69b0d73f348340cac4522b60ea1d721cdf7328e4:scripts/gsbot/.env:telegram-bot-api-token:6
+d24fbcf7fca7fd6c488ff9265aa9552d48d39a53:config/kometa/config.yml:generic-api-key:14
+d24fbcf7fca7fd6c488ff9265aa9552d48d39a53:config/kometa/config.yml:generic-api-key:20
+d24fbcf7fca7fd6c488ff9265aa9552d48d39a53:config/kometa/config.yml:generic-api-key:6

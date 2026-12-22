@@ -1,0 +1,16 @@
+# Game night: make sure Apollo (the Moonlight host) is running on Windows.
+- name: Apollo (Windows)
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Start the Apollo service if it is stopped
+      ansible.windows.win_shell: |
+        $s = Get-Service | Where-Object { $_.Name -match 'Apollo|Sunshine' -or $_.DisplayName -match 'Apollo|Sunshine' } | Select-Object -First 1
+        if (-not $s) { throw 'No Apollo (or Sunshine) service on this PC' }
+        if ($s.Status -ne 'Running') { Start-Service $s.Name; $s.WaitForStatus('Running', '00:00:30') }
+        "Apollo is running ($($s.DisplayName))"
+      register: out
+    - name: Result
+      ansible.builtin.include_tasks: result.yml
+      vars:
+        pc_remote_msg: "{{ out.stdout | trim }}"

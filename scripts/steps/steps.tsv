@@ -1,0 +1,25 @@
+# Root steps the bot may run after your tap (scripts/steps/README.md). Only these, only from main.
+# This file, the runner and every script a row runs are owner-merge only (ai-review gate PROTECTED):
+# a new row's script goes into PROTECTED in the same PR (scripts/tests/test_pi_steps.py checks it).
+# A changed scripts/install-*.sh or scripts/ci/install-*.sh with no row here is asked about anyway, run with no flags.
+#
+# Columns, TAB-separated:
+#   id        a-z 0-9 - (the button and the log use it)
+#   host      pi   (wsl and windows come with the PC side)
+#             env  not run: the card shows what to add to .env, that part stays yours
+#   when      regex of changed files that ask for it after a deploy; - = only from /steps
+#   minutes   time limit
+#   command   pi: a repo script (.sh runs with bash, .py with python3) and fixed flags, or
+#             "systemctl restart <unit>" / "systemctl daemon-reload". env: the setting name
+#   title     what it does, in plain words
+#   undo      how to undo it
+pi-webhook-restart	pi	^scripts/github_webhook\.py$	5	systemctl restart pi-github-webhook	Restart the deploy webhook so it runs its new code	Nothing to undo: it only restarts the service
+pi-auto-update	pi	^scripts/install-auto-update\.sh$	10	scripts/install-auto-update.sh	Re-install the deploy webhook (keeps its secret)	sudo bash scripts/install-auto-update.sh --remove
+pi-runner-refresh	pi	-	50	scripts/ci/install-pi-runner.sh --refresh	Re-apply the Pi CI runner's lockdown (normally automatic after a merge)	Run it again on an older commit
+pi-gate-refresh	pi	^scripts/ci/install-pi-gate-runner\.sh$	50	scripts/ci/install-pi-gate-runner.sh --refresh	Re-apply the merge gate runner's lockdown	Run it again on an older commit
+pi-ci-switch	pi	^scripts/install-ci-switch\.sh$	10	scripts/install-ci-switch.sh	Re-install the CI switch timer (Codex and GitHub runner switches)	sudo bash scripts/install-ci-switch.sh --remove
+pi-pihole-list-health	pi	^scripts/install-pihole-list-health\.sh$	15	scripts/install-pihole-list-health.sh	Re-install the weekly Pi-hole list check and run it once	sudo bash scripts/install-pihole-list-health.sh --remove
+pi-pihole-backup	pi	^scripts/install-pihole-backup\.sh$	15	scripts/install-pihole-backup.sh	Re-install the weekly Pi-hole backup and run it once	sudo bash scripts/install-pihole-backup.sh --remove
+pi-weekly-maintenance	pi	^scripts/install-weekly-maintenance\.sh$	15	scripts/install-weekly-maintenance.sh	Re-install the weekly maintenance timer	Run it again on an older commit
+pi-steps-refresh	pi	^scripts/install-pi-steps\.sh$|^scripts/steps/pi_step_run\.py$	5	scripts/install-pi-steps.sh	Update this root step runner itself	sudo bash scripts/install-pi-steps.sh --remove
+env-ghr-token	env	-	1	GHR_GITHUB_TOKEN	/ghr needs a GitHub token (Administration and Actions: read) in scripts/gsbot/.env	Remove the line

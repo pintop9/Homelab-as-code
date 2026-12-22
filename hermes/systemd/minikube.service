@@ -1,0 +1,17 @@
+[Unit]
+Description=minikube for Hermes
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c "until docker info >/dev/null 2>&1; do sleep 3; done"
+ExecStart=%h/.local/bin/minikube start
+# Docker may have restarted the minikube container on a new API port before this ran: point
+# kubectl at it again (issue #112: "kubectl is pointing to stale minikube-vm")
+ExecStartPost=-%h/.local/bin/minikube update-context
+ExecStop=%h/.local/bin/minikube stop
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

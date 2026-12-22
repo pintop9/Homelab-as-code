@@ -1,0 +1,162 @@
+# CI for the public copy, on GitHub-hosted runners only.
+#
+# The private repo runs these checks on self-hosted runners at home (the Pi, the PCs). Here
+# they run on GitHub's own ubuntu-24.04 machines, so anyone can open a PR and watch them work.
+# Never point a job in this file at a self-hosted runner: this repo is public, and a PR
+# from anyone could then run code on a machine at home.
+#
+# Safe for outside PRs: plain pull_request (never pull_request_target), read-only token,
+# no secrets, checkout without saved credentials.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per PR or branch: a new push cancels the older run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  lint:
+    name: Lint · shell + workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Every shell script parses
+        run: |
+          n=0
+          while IFS= read -r f; do bash -n "$f"; n=$((n+1)); done < <(git ls-files '*.sh')
+          echo "✔ $n shell scripts parse" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: ShellCheck (errors only)
+        run: |
+          shellcheck --version | head -2
+          git ls-files -z '*.sh' | xargs -0 shellcheck -S error
+          echo "✔ ShellCheck: no errors" >> "$GITHUB_STEP_SUMMARY"
+      - name: actionlint (this repo's GitHub-hosted workflows)
+        run: |
+          pipx install actionlint-py
+          actionlint .github/workflows/ci.yml .github/workflows/pages.yml
+          echo "✔ actionlint: ci.yml and pages.yml are valid" >> "$GITHUB_STEP_SUMMARY"
+
+  helm:
+    name: Helm chart · lint + render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: pipx install uv
+      - name: Chart matches docker-compose.yml
+        run: uv run --no-project --python 3.12 --with pyyaml python helm/pi-stack/ci/check-compose-sync.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Hermes manifests fit together
+        run: uv run --no-project --python 3.12 --with pyyaml python hermes/ci/check-templates.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.16.4
+      - name: helm lint
+        run: helm lint helm/pi-stack --set roles.mediaServer=true,roles.remote=true,roles.watchSync=true,roles.downloader=true,roles.dns=true,roles.aiMemory=true
+      - name: Render every role combination
+        run: |
+          i=0
+          for set in "" "roles.dns=true" "roles.mediaServer=true" \
+                     "roles.mediaServer=true,roles.remote=true,apps.jellyfin.gpu=true" \
+                     "roles.mediaServer=true,roles.watchSync=true" \
+                     "roles.vpn=true" "roles.downloader=true" "roles.aiMemory=true" \
+                     "roles.mediaServer=true,roles.remote=true,roles.watchSync=true,roles.downloader=true,roles.dns=true,roles.aiMemory=true"; do
+            i=$((i+1))
+            helm template t helm/pi-stack ${set:+--set "$set"} > /dev/null
+            echo "ok --set '${set:-defaults}'"
+          done
+          echo "✔ chart renders for all $i role combinations" >> "$GITHUB_STEP_SUMMARY"
+
+  tests:
+    name: Tests · Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: pipx install uv
+      - name: Deploy, CI and Pi-hole script tests
+        run: uv run --no-project --python ${{ matrix.python }} python -m unittest discover -s scripts/tests
+      - name: picc dashboard tests
+        run: uv run --no-project --python ${{ matrix.python }} python -m unittest discover -s picc/tests -t .
+      - name: Hermes health check tests
+        run: uv run --no-project --python ${{ matrix.python }} python -m unittest discover -s hermes/ci/tests
+      - name: Summary
+        run: echo "✔ scripts, picc and Hermes tests pass on Python ${{ matrix.python }}" >> "$GITHUB_STEP_SUMMARY"
+
+  bot:
+    name: Telegram bot · compiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: pipx install uv
+      - name: Every bot module compiles
+        working-directory: scripts/gsbot
+        run: |
+          uv run --no-project --python 3.11 python -m py_compile ./*.py
+          echo "✔ all $(find . -maxdepth 1 -name '*.py' | wc -l) bot modules compile" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  secrets:
+    name: Secret scan · gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 60   # the merge commit, the base and the PR's own commits (HEAD^1..HEAD^2)
+      - name: The PR's commits
+        if: github.event_name == 'pull_request'
+        env:
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: bash scripts/ci/secret-scan.sh --pr HEAD^1 HEAD^2 "$PR_COMMITS"
+      - name: The files as they would be merged
+        run: |
+          bash scripts/ci/secret-scan.sh --tree
+          echo "✔ gitleaks: no passwords, tokens or keys" >> "$GITHUB_STEP_SUMMARY"
+
+  all:
+    name: All checks passed
+    if: always()
+    needs: [lint, helm, tests, bot, secrets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Result and runner
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          {
+            echo "### Ran on GitHub-hosted runners"
+            echo "Image: \`${ImageOS:-ubuntu} ${ImageVersion:-}\` · $(nproc) CPUs · $(free -g | awk '/Mem:/{print $2}') GB RAM"
+            echo "Job results: $RESULTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if grep -qE 'failure|cancelled' <<<"$RESULTS"; then
+            echo "::error::A check failed: open its job for the log."
+            exit 1
+          fi

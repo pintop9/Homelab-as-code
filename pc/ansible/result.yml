@@ -1,0 +1,13 @@
+# Hands one line back to scripts/pc_remote.py (it passes pc_remote_result, a file on the Pi).
+- name: Hand the result to pc-remote
+  ansible.builtin.copy:
+    content: "{{ pc_remote_msg }}\n"
+    dest: "{{ pc_remote_result }}"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_shell_type: sh
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  when: pc_remote_result is defined

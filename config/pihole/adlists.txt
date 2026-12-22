@@ -1,0 +1,14 @@
+# Pi-hole blocklists this repo makes sure are on the Pi (scripts/pihole-adlists.sh, run by
+# scripts/pi-deploy.sh when this file changes). One address per line; text after it is a note.
+# Lists are only ever added: a list you remove or switch off in the admin page or picc stays
+# that way, and lists you add there yourself are left alone. Taking a line out of this file
+# doesn't remove the list from the Pi either.
+# A PR that changes this file runs scripts/pihole_list_vet.py: each list must download and must not
+# block a domain in never-block.txt. Try one before adding it: python3 scripts/pihole_list_vet.py <address>
+#
+# StevenBlack's unified hosts list is Pi-hole's own default and is already on the Pi.
+
+# HaGeZi Multi NORMAL: ads, trackers, metrics, telemetry, phishing, malware, scams.
+# Its author says it "mostly won't cause restrictions". Adblock format, which Pi-hole reads.
+# From https://github.com/hagezi/dns-blocklists#normal
+https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/multi.txt  HaGeZi Multi NORMAL

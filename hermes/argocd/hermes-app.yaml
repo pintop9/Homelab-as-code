@@ -1,0 +1,29 @@
+# Argo CD Application for Hermes (kagent manifests in hermes/manifests on main).
+# Automated sync with selfHeal: changes to hermes/manifests on main go live by themselves, and any
+# hand edit in the cluster is reverted to git. prune is off, so nothing is ever deleted automatically.
+# prune: false, and Secrets made by hand (hermes-ssh-key, github-mcp, repo-homelab-as-code) are not
+# in git, so Argo never creates, changes or deletes them.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: hermes
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:your-github-user/homelab-as-code.git
+    targetRevision: main
+    path: hermes/manifests
+    directory:
+      recurse: false
+      exclude: "{04a-agenttemplate-k8s-only.yaml,*.bak-*,*.rejected*}"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kagent
+  syncPolicy:
+    automated: {prune: false, selfHeal: true}
+    syncOptions:
+      - CreateNamespace=false
+      - PruneLast=true
+      - ApplyOutOfSyncOnly=true
+      - ServerSideApply=true

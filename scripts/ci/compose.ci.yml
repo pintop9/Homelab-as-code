@@ -1,0 +1,34 @@
+# CI override for docker-compose.yml (used by .github/workflows/compose-smoke.yml).
+# A GitHub runner has no VPN account, no tun device and port 53 is taken, so:
+#  - gluetun becomes a stand-in that only holds the network namespace and reports
+#    healthy, so qBittorrent / Jackett / FlareSolverr start exactly as on the Pi
+#    (network_mode service:gluetun, ports published on gluetun);
+#  - Pi-hole answers DNS on 5353 instead of 53.
+# Nothing here is used on the Pi.
+services:
+  gluetun:
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    cap_add: !reset []
+    devices: !reset []
+    env_file: !reset []
+    volumes: !reset []
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 2s
+      retries: 3
+  pihole:
+    ports: !override
+      - 5353:53/udp
+      - 5353:53/tcp
+      - 8053:8053
+  # GitHub's runner has 2 CPUs and Docker refuses a cap above that (the Pi has 4).
+  jellyfin:
+    cpus: 2.0
+  # Watch sync never gets real tokens here, even on a machine that has watchsync.env:
+  # dummy tokens and a dry run, so it starts, finds nothing to sync and changes nothing.
+  watchsync:
+    env_file: !reset []
+    environment:
+      JPW_SERVER_TOKENS: '{"plex-pi": "ci-only-dummy", "jellyfin-pi": "ci-only-dummy"}'
+      JPW_DRYRUN: "true"

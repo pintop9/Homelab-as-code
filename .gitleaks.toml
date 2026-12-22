@@ -1,0 +1,14 @@
+# Secret scanner settings (gitleaks, https://github.com/gitleaks/gitleaks).
+# scripts/ci/secret-scan.sh runs it: on every PR (the Pi's "secrets" check), and by hand.
+# Gitleaks' own rules, plus a short list of fake values that tests use on purpose.
+title = "homelab-as-code secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake tokens in tests (they test that the bot and Hermes hide real ones)"
+regexes = [
+  '''^123456789:A{35}$''',   # scripts/gsbot/tests/test_ghrunners.py: fake Telegram bot token
+  '''^abcdef123456$''',      # hermes/ssh-mcp/tests/test_http.py: fake api_key in a test server reply
+]

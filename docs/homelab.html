@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homelab architecture</title>
+<style>
+:root{color-scheme:dark;--bg:#101719;--panel:#192427;--line:#354749;--text:#f0f6f4;--muted:#b3c6c3;--accent:#a9e8ce;--orange:#ffc592}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:clamp(20px,5vw,65px)}
+header{border-bottom:1px solid var(--line);padding-bottom:26px}
+h1{font-size:clamp(2.5rem,7vw,5.2rem);letter-spacing:-.065em;line-height:1;margin:0}
+h2{font-size:clamp(1.5rem,4vw,2.15rem);letter-spacing:-.035em;margin:0 0 12px}
+h3,p{margin:0 0 10px}
+p,small{color:var(--muted)}
+section{margin-top:32px}
+button,select,input{font:inherit}
+button,select,input[type=search]{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:9px 13px}
+button,select,summary{cursor:pointer}
+button[aria-pressed=true]{background:var(--accent);color:#102622;border-color:var(--accent)}
+a{color:var(--accent)}
+:focus-visible{outline:3px solid var(--orange);outline-offset:3px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.flow{display:flex;flex-wrap:wrap;gap:14px;list-style:none;padding:0;margin:0}
+.flow li{position:relative;flex:1 1 125px;min-width:0;background:var(--panel);padding:13px;border:1px solid var(--line);border-radius:10px}
+.flow li:not(:first-child)::before{content:"→";position:absolute;left:-13px;top:12px;color:var(--accent)}
+.flow small{display:block;margin-top:5px}
+.route-note{margin:12px 0 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px}
+.panel,details{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:15px}
+.controls label{display:grid;gap:4px}
+summary{font-weight:650}
+details p{margin:8px 0 0}
+.tag{display:block;color:var(--accent);font-size:.82rem;font-weight:500}
+.cloudflare{border-top:3px solid var(--orange)}
+.cloudflare .tag{color:var(--orange)}
+code{overflow-wrap:anywhere;color:var(--text)}
+footer{border-top:1px solid var(--line);margin-top:32px;padding-top:14px}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Homelab architecture</h1>
+<p style="margin:14px 0 0">Explore how the Raspberry Pi, gaming PC, and cloud services work together.</p>
+</header>
+
+<section aria-labelledby="route-title">
+<h2 id="route-title">Follow a request</h2>
+<div class="controls" id="routes" aria-label="Request paths"></div>
+<div id="route" aria-live="polite"></div>
+<noscript><p>Enable JavaScript to explore request paths and filter services. The computer overview below is available without JavaScript.</p></noscript>
+</section>
+
+<section aria-labelledby="hosts-title">
+<h2 id="hosts-title">Computers and external services</h2>
+<div class="grid" id="hosts">
+<article class="panel"><span class="tag">Home LAN · 192.168.1.3</span><h3>Raspberry Pi</h3><p>The always-on media server. It mounts the media disks, runs Docker Compose, and hosts the Telegram bot and Hermes’s shared database.</p><button type="button" data-host="Pi">Explore Pi services</button></article>
+<article class="panel"><span class="tag">Home LAN · 192.168.1.2</span><h3>Gaming PC</h3><p>The GPU machine. Ollama serves the models and minikube runs Hermes. Pop!_OS runs the cluster directly. On Windows the cluster runs in WSL and reaches Ollama through a relay.</p><button type="button" data-host="PC">Explore PC services</button></article>
+<article class="panel cloudflare"><span class="tag">Internet edge</span><h3>Cloudflare</h3><p>The repo documents a Jellyfin hostname routed through a tunnel the Pi opens outbound. The home router needs no inbound port forward for this route.</p><button type="button" data-route="Cloudflare Tunnel">Trace the tunnel</button></article>
+<article class="panel"><span class="tag">Hosted services</span><h3>Seedbox, GitHub and APIs</h3><p>The seedbox downloads and seeds off-site. GitHub supplies deployment configuration. Telegram and the AI providers connect users and agent commands to the homelab.</p><button type="button" data-host="External">Explore external services</button></article>
+</div>
+</section>
+
+<section aria-labelledby="cloudflare-title">
+<h2 id="cloudflare-title">Cloudflare Tunnel</h2>
+<div class="grid">
+<details class="cloudflare" open><summary>Public hostname and origin</summary><p><code>https://jellyfin.example.com</code> is the hostname in the repo’s Cloudflare setup. That setup routes requests over HTTPS to Cloudflare and then to <code>http://localhost:8096</code> on the Pi through the host-networked <code>cloudflared</code> container.</p></details>
+<details><summary>Connector and credentials</summary><p>The Compose <code>remote</code> profile includes <code>cloudflared</code>. Its git-ignored <code>cloudflared/tunnel.env</code> stores the tunnel token. The connector establishes outbound connections to Cloudflare and carries requests back to Jellyfin.</p></details>
+<details><summary>DNS, caching and login</summary><p>The repo documents bypassing Cloudflare’s cache for the Jellyfin hostname and rate-limiting the login endpoint. Jellyfin handles user login and trusts <code>127.0.0.1</code> as its local proxy. Pi-hole’s upstream DNS is a separate use of Cloudflare alongside Quad9.</p></details>
+<details><summary>What happens if it goes down?</summary><p>Compare remote playback on mobile data with Jellyfin on the LAN at <code>http://192.168.1.3:8096</code>. If LAN access works, check the tunnel status and <code>docker logs cloudflared --tail 20</code>. Remote playback also depends on your home upload bandwidth.</p></details>
+</div>
+</section>
+
+<section aria-labelledby="services-title">
+<h2 id="services-title">Service directory</h2>
+<div class="controls">
+<label>Computer or location<select id="host-filter"><option value="">All locations</option><option value="Pi">Raspberry Pi</option><option value="PC">Gaming PC</option><option>External</option></select></label>
+<label>Search services<input id="search" type="search" placeholder="Try DNS, VPN or memory"></label>
+</div>
+<p id="results" role="status"></p>
+<div id="services" class="grid"></div>
+</section>
+
+<footer><small>Based on the repo configuration. Deployment and service health can vary. <a href="ARCHITECTURE.md">Architecture notes</a> · <a href="../docker-compose.yml">Compose stack</a> · <a href="../hermes/README.md">Hermes setup</a> · <a href="../README.md">Pi and Cloudflare setup</a></small></footer>
+</main>
+<script>
+const paths = {
+  "Cloudflare Tunnel": [
+    "The tunnel is established outbound from the Pi. The request follows the established connection back to Jellyfin.",
+    ["Remote viewer", "HTTPS public hostname"], ["Cloudflare", "Internet edge and hostname route"],
+    ["cloudflared · Pi", "Outbound tunnel connector"], ["Jellyfin · Pi", "HTTP localhost:8096"], ["Media disks · Pi", "Reads the selected movie or episode"]
+  ],
+  "Local playback": [
+    "A home client connects to the Pi directly over the LAN.",
+    ["TV or browser", "Home network"], ["Plex or Jellyfin · Pi", "Ports 32400 and 8096"], ["Media disks · Pi", "Mounted library"]
+  ],
+  "Ask Hermes": [
+    "Ollama supplies the model. When Hermes needs live Pi facts, kagent invokes the SSH MCP tools. Changes require approval in Telegram.",
+    ["Telegram", "/hermes"], ["gsbot · Pi", "A2A JSON-RPC"], ["kagent · PC", "Port 8083"], ["Ollama · PC", "Model on port 11434"], ["SSH MCP · PC", "Tool call when needed"], ["Pi", "Checks over SSH"]
+  ],
+  "Download media": [
+    "Sonarr and Radarr manage the TV and movie libraries. The download client shares Gluetun’s network so its internet traffic follows the VPN.",
+    ["Sonarr / Radarr · Pi", "Find and queue media"], ["qBittorrent · Pi", "Download client on port 8080"], ["Gluetun · Pi", "VPN network for peer traffic"], ["Media disks · Pi", "Completed files imported by Sonarr or Radarr"]
+  ],
+  "Seedbox sync": [
+    "The Pi pulls selected completed files and places them into the appropriate destination after transfer. The hosted client continues seeding.",
+    ["Trackers", "BookTracker and PrivTracker"], ["Hosted seedbox", "Downloads and seeds"], ["Seedbox sync · Pi", "Timer and SSH transfer"], ["Pi storage", "Category determines destination"]
+  ],
+  "Deploy changes": [
+    "The Pi deploy script and the PC’s Argo CD watch the same repo. Hermes runs on whichever OS is booted.",
+    ["GitHub main", "Configuration and code"], ["Pi and gaming PC", "The Pi deploy script updates the bot. Argo CD independently syncs Hermes manifests."]
+  ],
+  "Hermes memory": [
+    "Both PC operating systems can use the same database when configured. Long-term recall needs an embedding model in the agent’s memory settings.",
+    ["kagent · PC", "Sessions and tasks"], ["Postgres · Pi", "Shared kagent-db on port 5432"]
+  ],
+  "Resolve a name": [
+    "Clients use Pi-hole when the router hands out the Pi as their DNS server.",
+    ["Home device", "DNS lookup"], ["Pi-hole · Pi", "Port 53, filtering and cache"], ["Upstream DNS", "Cloudflare or Quad9"]
+  ]
+};
+const catalog = [
+  ["Pi","Plex",":32400 · host","Streams the local media library and handles Plex clients."],
+  ["Pi","Jellyfin",":8096 · host","Streams the library on the LAN and is the origin behind Cloudflare Tunnel."],
+  ["Pi","cloudflared","remote profile · host","Maintains the outbound Cloudflare Tunnel and forwards Jellyfin requests."],
+  ["Pi","Kometa","Scheduled job","Maintains Plex collections and metadata."],
+  ["Pi","Sonarr",":8989 · bridge","Tracks TV episodes, queues downloads and imports completed files."],
+  ["Pi","Radarr",":7878 · bridge","Tracks movies, queues downloads and imports completed files."],
+  ["Pi","Bazarr",":6767 · bridge","Finds subtitles for the media library."],
+  ["Pi","Jackett",":9117 · VPN","Exposes tracker searches through a common interface."],
+  ["Pi","FlareSolverr",":8191 · VPN","Helps supported indexer requests handle browser challenges."],
+  ["Pi","qBittorrent",":8080 · VPN","Downloads and seeds torrents using Gluetun’s network."],
+  ["Pi","Gluetun","Docker VPN gateway","Supplies the shared VPN network for qBittorrent, Jackett and FlareSolverr."],
+  ["Pi","Pi-hole",":53 DNS · :8053 admin","Filters DNS for home devices and forwards upstream queries outside the download VPN."],
+  ["Pi","Watchtower","Container maintenance","Watches Docker images for updates according to the Compose configuration."],
+  ["Pi","kagent-db",":5432 · hermes profile","Postgres with pgvector for shared Hermes sessions and tasks. Long-term recall also needs agent memory configuration."],
+  ["Pi","gsbot","systemd · Telegram","Handles downloads, alerts, diagnostics and commands such as /ai, /hermes, /claude and /codex."],
+  ["Pi","Storage and Samba","Mounted disks · local file shares","Media services read the mounted library. Mergerfs combines storage branches and Samba shares files on the LAN."],
+  ["Pi","Seedbox sync","systemd timer","Pulls selected completed items from the hosted seedbox and verifies copies."],
+  ["Pi","Deployment and maintenance","Shell scripts","The deploy script polls GitHub, while provisioning and weekly maintenance handle the Pi’s base setup."],
+  ["PC","Ollama",":11434 · GPU","Serves local models to the Pi bot and kagent. Windows runs Ollama outside WSL."],
+  ["PC","minikube","Kubernetes","Runs the kagent and Hermes tool workloads."],
+  ["PC","kagent / Hermes",":8083 · A2A port forward","Receives requests from gsbot, calls Ollama and uses tools when needed."],
+  ["PC","MCP tool servers","minikube","Hermes uses the SSH tool server to inspect the Pi, Playwright to read interfaces, and GitHub MCP for repo queries when configured."],
+  ["PC","Argo CD","GitOps","Syncs Hermes manifests from the repo’s main branch to the cluster."],
+  ["External","Cloudflare","DNS and Tunnel edge","The repo’s tunnel setup carries Jellyfin requests through the connector on the Pi."],
+  ["External","Hosted seedbox","Remote qBittorrent","Downloads and seeds selected private tracker items off-site."],
+  ["External","GitHub","your-github-user/homelab-as-code","Hosts the repo and automation that builds the Hermes SSH MCP image."],
+  ["External","Telegram","Bot API","Carries commands, alerts and approval buttons between you and gsbot."],
+  ["External","Anthropic and OpenAI","Cloud AI","Claude Code and Codex run as clients on the Pi. Model requests go to their providers."]
+];
+const routeButtons = document.querySelector("#routes");
+const routeView = document.querySelector("#route");
+const hostFilter = document.querySelector("#host-filter");
+const search = document.querySelector("#search");
+const directory = document.querySelector("#services");
+const results = document.querySelector("#results");
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function showRoute(name) {
+  const [note, ...steps] = paths[name];
+  for (const button of routeButtons.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.textContent === name));
+  }
+  const list = element("ol", "", "flow");
+  for (const [title, description] of steps) {
+    const item = element("li", "");
+    item.append(element("strong", title), element("small", description));
+    list.append(item);
+  }
+  routeView.replaceChildren(list, element("p", note, "route-note"));
+}
+
+function showServices() {
+  const query = search.value.trim().toLowerCase();
+  const matches = catalog.filter(row =>
+    (!hostFilter.value || row[0] === hostFilter.value) && row.join(" ").toLowerCase().includes(query)
+  );
+  directory.replaceChildren(...matches.map(([host, name, endpoint, description]) => {
+    const card = element("details", "");
+    const title = element("summary", name);
+    title.append(element("span", host + " · " + endpoint, "tag"));
+    card.append(title, element("p", description));
+    return card;
+  }));
+  results.textContent = matches.length === 0 ? "No matching services." :
+    matches.length + (matches.length === 1 ? " service" : " services");
+}
+
+for (const name of Object.keys(paths)) {
+  const button = element("button", name);
+  button.type = "button";
+  button.addEventListener("click", () => showRoute(name));
+  routeButtons.append(button);
+}
+for (const button of document.querySelectorAll("[data-host]")) {
+  button.addEventListener("click", () => {
+    hostFilter.value = button.dataset.host;
+    search.value = "";
+    showServices();
+    hostFilter.focus();
+  });
+}
+for (const button of document.querySelectorAll("[data-route]")) {
+  button.addEventListener("click", () => {
+    showRoute(button.dataset.route);
+    routeButtons.querySelector('button[aria-pressed="true"]').focus();
+  });
+}
+hostFilter.addEventListener("change", showServices);
+search.addEventListener("input", showServices);
+showRoute("Cloudflare Tunnel");
+showServices();
+</script>
+</body>
+</html>

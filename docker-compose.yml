@@ -1,0 +1,662 @@
+---
+# Logs: Docker keeps container logs forever by default; cap each at 3 × 10 MB.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Resources (Pi 4, 4 GB): each container gets
+#   mem_reservation  what it normally needs; the kernel reclaims down to this under pressure
+#   mem_limit        hard cap, well above its measured peak, so one runaway can't freeze the Pi
+#   cpus             max CPU cores it may use (4 total); Plex is never capped
+#   cpu_shares       priority when the CPU is busy (1024 = normal, Plex 2048, background 512)
+# Limits only work with the memory cgroup on: see README → "Resource limits".
+
+# Services at a glance. Each one belongs to a ROLE (a compose profile); a machine runs
+# only the roles it was given. Choose them with  ./install.sh  (it writes PI_ROLES and
+# COMPOSE_PROFILES into .env next to this file). Labels pi.group / pi.network on each service.
+#
+#   role (profile)        service        network  how it's reached
+#   media-server (media)  plex           host     the machine's IP :32400
+#                         jellyfin       host     :8096, and https://jellyfin.<domain> via cloudflared
+#                         kometa         bridge   no port (runs at 03:00)
+#     + watch sync        watchsync      host     no port: every 30 min copies watched / resume
+#       (watchsync)                               position between Jellyfin and Plex
+#     + remote (remote)   cloudflared    host     no port: dials out to Cloudflare
+#   downloader            sonarr         bridge   :8989
+#     (downloader)        radarr         bridge   :7878
+#                         bazarr         bridge   :6767
+#                         jackett        vpn      :9117 (published by gluetun)
+#                         flaresolverr   vpn      :8191 (published by gluetun)
+#                         qbittorrent    vpn      :8080 (published by gluetun)
+#   vpn (vpn)             gluetun        bridge   the VPN itself; starts FIRST, the vpn ones wait for it.
+#                                                 Needed by downloader (install.sh adds it).
+#   dns (dns)             pihole         bridge   :53 DNS + :8053 admin, NOT behind the VPN
+#   ai-memory (hermes)    kagent-db      bridge   :5432 Hermes's memory (Postgres + pgvector)
+#   (every machine)       watchtower     bridge   no port: nightly image updates
+#
+#   Not containers: the "agent" role (Telegram bot + auto-update, systemd) and "ai-agent"
+#   (Hermes on kagent/minikube, hermes/). Kubernetes instead of compose: helm/pi-stack.
+#
+#   host   = shares the machine's network directly (needed for Plex/Jellyfin discovery on the LAN)
+#   bridge = Docker's own network, ports published below
+#   vpn    = uses the gluetun VPN container's network: no internet if the VPN is down
+#
+#   List by group:  docker ps --filter label=pi.group=media
+#   List by network: docker ps --filter label=pi.network=vpn
+#
+# `docker compose up -d` here starts this machine's roles, in the right order.
+# Files kept in qbittorrent/: vpn.env (your VPN key, git-ignored; template vpn.env.example),
+# gluetun/ (VPN server list cache), custom-cont-init.d/ (qBittorrent start-up script).
+
+services:
+  # ════════════════════════════════════════════════════════════════════════════
+  # 🛡 NETWORK: the VPN (gluetun) — starts first
+  # Surfshark or ~30 other providers, or any WireGuard/OpenVPN config. qBittorrent,
+  # Jackett and FlareSolverr use its network (network_mode service:gluetun): all
+  # their traffic goes through the VPN, and with the VPN down they have no
+  # internet at all, so your home IP can't leak. They only start once gluetun is
+  # healthy (depends_on), and compose restarts them when gluetun is restarted.
+  # Settings: qbittorrent/vpn.env. Manage it from Telegram with /vpn.
+  # ════════════════════════════════════════════════════════════════════════════
+  gluetun:
+    # Latest release: :latest is the unreleased main build, which crash-looped on the Pi in
+    # Nov 2026 (docs/upstream/gluetun-default-route-not-found.md). Dependabot bumps the tag.
+    image: qmcgaw/gluetun:v3.41.3
+    container_name: gluetun
+    profiles: ["vpn"]          # role: see the table at the top / install.sh
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    env_file:
+      - ./qbittorrent/vpn.env  # required on purpose: without it nothing starts (fails before touching containers)
+    environment:
+      - TZ=Etc/UTC
+    volumes:
+      - ./qbittorrent/gluetun:/gluetun
+    ports:
+      - 8080:8080              # qBittorrent Web UI (LAN, Sonarr/Radarr, the bot)
+      - 9117:9117              # Jackett
+      - 8191:8191              # FlareSolverr
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=network
+      - pi.network=bridge
+      # Not auto-updated by Watchtower: recreating gluetun must restart the vpn
+      # containers too, which compose does (depends_on restart) and Watchtower doesn't.
+      # Update with:  docker compose pull gluetun && docker compose up -d
+      - com.centurylinklabs.watchtower.enable=false
+    mem_limit: 256m
+    mem_reservation: 64m
+    cpus: 1.0
+    cpu_shares: 768
+    logging: *logging
+    restart: unless-stopped
+
+  # Pi-hole: blocks ads and trackers for every device that uses the Pi as its DNS
+  # (router → LAN/DHCP → DNS server = the Pi, 192.168.1.3).
+  # NOT behind the VPN on purpose: the whole house's DNS must keep working when the
+  # VPN is down or restarting. It has its own network and its own ports, and asks
+  # Cloudflare + Quad9 directly. The VPN is only for downloads and searches.
+  # Admin page: http://<pi>:8053/admin · password: docker exec pihole pihole setpassword
+  # Keep the Pi itself on a fixed outside DNS (e.g. 1.1.1.1), not on itself, so a
+  # Pi-hole problem can never stop the Pi from fixing itself.
+  pihole:
+    # Pinned: version bumps come as Dependabot PRs (.github/dependabot.yml), tested on the Pi
+    # (.github/workflows/pihole-pi-test.yml) and again by pi-deploy.sh before it swaps the live one.
+    image: pihole/pihole:2026.11.0
+    container_name: pihole
+    profiles: ["dns"]          # role: see the table at the top / install.sh
+    environment:
+      - TZ=Etc/UTC
+      - FTLCONF_dns_upstreams=1.1.1.1;9.9.9.9;1.0.0.1;149.112.112.112
+      - FTLCONF_dns_listeningMode=ALL      # answer the LAN (queries arrive via Docker's port mapping)
+      - FTLCONF_webserver_port=8053
+      - FTLCONF_dns_dnssec=true
+      # Names under the router's local domain (.home) and reverse lookups for the LAN go
+      # to the router, not to Cloudflare/Quad9. Otherwise DNSSEC can't prove .home is
+      # unsigned, logs "insecure DS reply received for home" and fails those lookups.
+      # Format: enabled,LAN subnet,router IP,local domain
+      - FTLCONF_dns_revServers=true,192.168.1.0/24,192.168.1.1,home
+      - FTLCONF_dhcp_active=false          # the router hands out addresses, not Pi-hole
+      - FTLCONF_dns_cache_size=10000       # DNS answers kept in memory (the default)
+      - FTLCONF_database_maxDBdays=30      # keep 30 days of query history on disk (default 91)
+      - FTLCONF_database_DBinterval=300    # write the query log to disk every 5 min, not every minute
+    ports:
+      - 53:53/udp              # DNS for the whole house
+      - 53:53/tcp
+      - 8053:8053              # admin page
+    volumes:
+      - /mnt/HDD/appdata/pihole/etc-pihole:/etc/pihole
+    labels:
+      - pi.group=network
+      - pi.network=bridge
+      # not Watchtower: updates come as Dependabot PRs, tested on the Pi before they go live
+      - com.centurylinklabs.watchtower.enable=false
+    mem_limit: 256m
+    mem_reservation: 64m
+    cpus: 1.0
+    cpu_shares: 1024                       # DNS answers should never wait behind downloads
+    logging: *logging
+    restart: unless-stopped
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # 🎬 MEDIA: what you watch
+  # plex, jellyfin (host network) · kometa (bridge)
+  # ════════════════════════════════════════════════════════════════════════════
+  plex:
+    image: linuxserver/plex:1.43.6
+    container_name: plex
+    profiles: ["media"]          # role: see the table at the top / install.sh
+    network_mode: host
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      # Plex updates itself at start, on purpose: the image tag (Dependabot) doesn't hold it back,
+      # and pinning Plex to the image's version could mean a downgrade of its database.
+      - VERSION=latest
+    volumes:
+      - /mnt/HDD/appdata/plex:/config
+      # Bind the PARENT of the mergerfs pools with rslave propagation, so Plex
+      # always sees what is mounted at /storage/shows and /storage/movies right
+      # now, even if the pools are mounted after Plex starts or mergerfs is
+      # remounted. In-container paths stay /media/shows and /media/movies, so
+      # the Plex libraries don't change. (Binding each pool folder directly
+      # froze Plex on an old/empty copy; that's why new files never showed up.)
+      - /storage:/media:rslave
+      # Docker mounts this inside the /storage bind above, so it creates an empty
+      # /storage/Giant folder on the host to mount it on. rslave so a late or
+      # remounted drive still shows up.
+      - /mnt/Giant:/media/Giant:rslave
+      # - /mnt/HDD:/media/HDD
+      # - /mnt/Samsung_SSD:/media/Samsung_SSD
+      # - /mnt/Crucial_SSD:/media/Crucial_SSD
+    healthcheck:                 # Plex answers /identity once it's up
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "8", "http://127.0.0.1:32400/identity"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+      start_interval: 5s
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=media
+      - pi.network=host
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 1536m
+    mem_reservation: 512m
+    cpu_shares: 2048
+    logging: *logging
+    restart: unless-stopped
+
+  jellyfin:
+    # Stays :latest (Watchtower updates it): its version tags (e.g. 12.4ubu2604) aren't a
+    # format Dependabot can compare, so a pinned tag would never get bumped.
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    profiles: ["media"]          # role: see the table at the top / install.sh
+    network_mode: host
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      # what the apps are told to use
+      - JELLYFIN_PublishedServerUrl=https://jellyfin.example.com
+    volumes:
+      - /mnt/HDD/appdata/jellyfin:/config
+      - /storage/shows:/media/shows
+      - /storage/movies:/media/movies
+      - /mnt/Giant:/media/Giant
+      # - /mnt/HDD:/media/HDD
+      # - /mnt/Samsung_SSD:/media/Samsung_SSD
+      # - /mnt/Crucial_SSD:/media/Crucial_SSD
+    healthcheck:                 # Jellyfin's /health is 200 only when it's ready
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "8", "http://127.0.0.1:8096/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+      start_interval: 5s
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=media
+      - pi.network=host
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 1536m
+    mem_reservation: 512m
+    cpus: 3.0
+    cpu_shares: 1024
+    logging: *logging
+    restart: unless-stopped
+
+  # Jellyfin from anywhere: Cloudflare Tunnel. The Pi dials OUT to Cloudflare, so it
+  # works behind the ISP's CGNAT with no open port; you open https://jellyfin.<domain>
+  # and Cloudflare's nearest city carries it to the Pi. Not behind the VPN (it would
+  # only add a hop). Token: cloudflared/tunnel.env (git-ignored, template .example).
+  # Profile "remote": starts once the token is there. Turn it on for good with
+  #   echo COMPOSE_PROFILES=remote >> .env        (in the repo folder)
+  # so auto-deploy keeps it running. Setup: README → "Jellyfin from anywhere".
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    container_name: cloudflared
+    command: tunnel --no-autoupdate run
+    env_file:
+      - ./cloudflared/tunnel.env   # TUNNEL_TOKEN=…
+    network_mode: host             # reaches Jellyfin at http://localhost:8096
+    cap_drop: [ALL]                # runs as a plain user and needs no Linux capabilities
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=media
+      - pi.network=host
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 192m
+    mem_reservation: 48m
+    cpus: 1.0
+    cpu_shares: 1024
+    logging: *logging
+    profiles: ["remote"]
+    restart: unless-stopped
+
+  kometa:
+    image: lscr.io/linuxserver/kometa:2.5.5
+    container_name: kometa
+    profiles: ["media"]          # role: see the table at the top / install.sh
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      - KOMETA_CONFIG=/config/config.yml  #optional
+      - KOMETA_RUN=False #optional
+      - KOMETA_TIMES=03:00
+      - KOMETA_TESTS=False #optional
+      - KOMETA_NO_MISSING=False #optional
+    volumes:
+      - /mnt/HDD/appdata/kometa:/config
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=media
+      - pi.network=bridge
+      - com.centurylinklabs.watchtower.enable=false
+    mem_limit: 1g
+    mem_reservation: 256m
+    cpus: 1.0
+    cpu_shares: 512
+    logging: *logging
+    restart: unless-stopped
+
+  # Watch sync: where you stopped (resume position) and what you finished (watched)
+  # on Jellyfin shows up on Plex, and the other way round. JellyPlex-Watched
+  # (github.com/luigi311/JellyPlex-Watched) wakes up every 30 minutes, compares the
+  # two servers over their local APIs, copies what changed and sleeps again: no
+  # polling in between, capped at half a core and lowest priority, so playback never
+  # waits for it. Matches items by their IDs (IMDb/TMDB/TVDB) and file paths
+  # (both servers see the same /media/shows and /media/movies).
+  # Profile "watchsync": starts once watchsync/watchsync.env exists and
+  # COMPOSE_PROFILES has it. One command does both:  watchsync/setup.sh
+  # (README → "Sync watch progress between Jellyfin and Plex").
+  # Tokens: watchsync/watchsync.env (git-ignored, template .example).
+  watchsync:
+    image: luigi311/jellyplex-watched:9.1.0
+    container_name: watchsync
+    profiles: ["watchsync"]        # optional add-on to media-server, like "remote"
+    network_mode: host             # reaches Plex at :32400 and Jellyfin at :8096 on this machine
+    # Start only once both answer: started first (an update recreating all three), its first pass
+    # failed with "connection refused" on Jellyfin's /Users and the next came 30 min later.
+    # required: false = a machine without them (another profile) still starts it.
+    depends_on:
+      plex:
+        condition: service_healthy
+        required: false
+      jellyfin:
+        condition: service_healthy
+        required: false
+    env_file:
+      - ./watchsync/watchsync.env  # JPW_SERVER_TOKENS={…} (+ JPW_USER_MAPPINGS when names differ)
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      # Everything except the tokens and user names (those are in watchsync.env).
+      # Both servers push to each other = two-way sync of watched and resume position.
+      - 'JPW_PLEX=[{"name": "plex-pi", "baseurl": "http://127.0.0.1:32400", "sync_to": ["jellyfin-pi"]}]'
+      - 'JPW_JELLYFIN=[{"name": "jellyfin-pi", "baseurl": "http://127.0.0.1:8096", "sync_to": ["plex-pi"]}]'
+      - JPW_DRYRUN=false
+      - JPW_SLEEP_DURATION=${WATCHSYNC_EVERY:-1800}   # seconds between passes; change it with WATCHSYNC_EVERY= in .env
+      - JPW_MAX_THREADS=1            # one request at a time: gentle on the Pi
+      - 'JPW_WHITELIST_LIBRARY_TYPES=["movie", "show", "movies", "tvshows"]'
+      - JPW_LOG_FILE=/config/log.log     # rewritten on every pass, never grows
+      - JPW_MARK_FILE=/config/mark.log   # one line per item it changed
+    volumes:
+      - /mnt/HDD/appdata/watchsync:/config
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=media
+      - pi.network=host
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 256m
+    mem_reservation: 64m
+    cpus: 0.5
+    cpu_shares: 256                # lowest priority: everything else goes first
+    logging: *logging
+    restart: unless-stopped
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # 🧰 MISC: everything around it (find, download, subtitles, updates)
+  # sonarr, radarr, bazarr, watchtower (bridge)
+  # jackett, flaresolverr, qbittorrent (behind the VPN: network_mode service:gluetun)
+  # ════════════════════════════════════════════════════════════════════════════
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:4.0.20
+    container_name: sonarr
+    profiles: ["downloader"]          # role: see the table at the top / install.sh
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+    volumes:
+      - /storage/shows:/shows_downloads
+      - /storage/shows:/shows
+      # Sonarr's downloads stay hidden in /storage/shows/.tv-sonarr: Plex and Jellyfin
+      # skip any folder whose name starts with a dot. /storage itself is on the SD card
+      # here, so nothing is saved there directly; this mount only lets Sonarr follow a
+      # download folder one level up where /storage is the big drive. rslave like qBittorrent.
+      - /storage:/storage:rslave
+      - /mnt/HDD/appdata/sonarr/config:/config #optional
+      - /mnt/HDD/downloads:/downloads #optional
+    ports:
+      - 8989:8989
+    healthcheck:                 # /ping needs no API key
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "8", "http://127.0.0.1:8989/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=misc
+      - pi.network=bridge
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 768m
+    mem_reservation: 256m
+    cpus: 2.0
+    cpu_shares: 768
+    logging: *logging
+    restart: unless-stopped
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:7.0.3
+    container_name: radarr
+    profiles: ["downloader"]          # role: see the table at the top / install.sh
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+    volumes:
+      - /mnt/HDD/appdata/radarr/config:/config
+      - /storage/movies:/movies_downloads
+      - /storage/movies:/movies
+      # Radarr's downloads stay hidden in /storage/movies/.radarr (Plex and Jellyfin skip
+      # dot-folders). This mount only matters where /storage is the big drive; rslave.
+      - /storage:/storage:rslave
+      - /mnt/HDD/downloads:/downloads #optional
+    ports:
+      - 7878:7878
+    healthcheck:                 # /ping needs no API key
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "8", "http://127.0.0.1:7878/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=misc
+      - pi.network=bridge
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 768m
+    mem_reservation: 256m
+    cpus: 2.0
+    cpu_shares: 768
+    logging: *logging
+    restart: unless-stopped
+
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:1.6.2
+    container_name: bazarr
+    profiles: ["downloader"]          # role: see the table at the top / install.sh
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+    volumes:
+      - /mnt/HDD/appdata/bazarr/config:/config
+      - /storage/movies:/movies #optional
+      - /storage/shows:/shows  # same path Sonarr uses for its root folder
+    ports:
+      - 6767:6767
+    healthcheck:                 # any HTTP answer: with a login on, / gives 401
+      test: ["CMD", "curl", "-sS", "-o", "/dev/null", "-m", "8", "http://127.0.0.1:6767/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=misc
+      - pi.network=bridge
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 512m
+    mem_reservation: 192m
+    cpus: 1.0
+    cpu_shares: 512
+    logging: *logging
+    restart: unless-stopped
+
+  jackett:
+    image: lscr.io/linuxserver/jackett:0.25.143
+    container_name: jackett
+    profiles: ["downloader"]          # role: see the table at the top / install.sh
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      # Jackett updates itself, on purpose: indexer fixes ship almost daily, faster than the
+      # weekly Dependabot PR that bumps the image tag.
+      - AUTO_UPDATE=true #optional
+      - RUN_OPTS= #optional
+      - BIND_ADDRESS=0.0.0.0
+    volumes:
+      - /mnt/HDD/appdata/jackett/data:/config
+      - /mnt/HDD/appdata/jackett/blob:/downloads
+    # Behind the VPN: tracker sites see the VPN's IP when searching. Port 9117 is
+    # published by gluetun, so Sonarr/Radarr/the bot use the same address as before.
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+        restart: true
+    healthcheck:                 # the web UI answers (inside gluetun's network)
+      test: ["CMD", "curl", "-sS", "-o", "/dev/null", "-m", "8", "http://127.0.0.1:9117/UI/Login"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=misc
+      - pi.network=vpn
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 384m
+    mem_reservation: 128m
+    cpus: 1.0
+    cpu_shares: 768
+    logging: *logging
+    restart: unless-stopped
+
+  flaresolverr:
+    # DockerHub mirror flaresolverr/flaresolverr:latest
+    image: ghcr.io/flaresolverr/flaresolverr:v3.5.2
+    container_name: flaresolverr
+    profiles: ["downloader"]          # role: see the table at the top / install.sh
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - LOG_HTML=${LOG_HTML:-false}
+      - CAPTCHA_SOLVER=${CAPTCHA_SOLVER:-none}
+      - TZ=Etc/UTC
+    # Behind the VPN: sites it opens see the VPN's IP. Port 8191 is published by
+    # gluetun. Jackett reaches it at http://localhost:8191 (they share the VPN's network).
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+        restart: true
+    healthcheck:                 # no curl in this image, so Python asks /health
+      test: ["CMD", "/usr/local/bin/python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8191/health', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
+    labels:
+      - pi.group=misc
+      - pi.network=vpn
+      - com.centurylinklabs.watchtower.enable=true
+    mem_limit: 768m
+    mem_reservation: 256m
+    cpus: 1.0
+    cpu_shares: 512
+    logging: *logging
+    restart: unless-stopped
+
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:5.3.1
+    container_name: qbittorrent
+    profiles: ["downloader"]          # role: see the table at the top / install.sh
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      - WEBUI_PORT=8080
+      - TORRENTING_PORT=6881
+    volumes:
+      - /qbittorrent/appdata:/config
+      - /mnt/HDD/downloads:/downloads
+      # The PARENT of the mergerfs pools, with rslave (same as Plex): pools that
+      # are mounted or remounted after this container started still show up
+      # live, so it never writes to the SD card under the pool or to a dead pool.
+      # /movies_downloads and /shows_downloads (used by existing torrents and
+      # the bot) are links to /storage/movies and /storage/shows, created at
+      # start by qbittorrent/custom-cont-init.d/10-pool-links.sh.
+      - /storage:/storage:rslave
+      - ./qbittorrent/custom-cont-init.d:/custom-cont-init.d:ro
+    # All traffic through the VPN (gluetun publishes 8080).
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+        restart: true
+    healthcheck:                 # any HTTP answer: the Web UI may answer 401 or 403
+      test: ["CMD", "curl", "-sS", "-o", "/dev/null", "-m", "8", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=misc
+      - pi.network=vpn
+      # updated together with gluetun (see above), not by Watchtower
+      - com.centurylinklabs.watchtower.enable=false
+    mem_limit: 1536m
+    mem_reservation: 512m
+    cpus: 2.0
+    cpu_shares: 768
+    logging: *logging
+    restart: unless-stopped
+
+  # Hermes's memory: kagent (on the PC, Pop!_OS or Windows) keeps its chats, tasks and
+  # long-term memory in Postgres. One database here, on the always-on Pi, so Hermes
+  # remembers the same things whichever OS the PC booted. pgvector = long-term memory.
+  # Profile "hermes": starts once kagentdb/db.env exists and COMPOSE_PROFILES has it
+  # (README → "Hermes memory on the Pi"). Password: kagentdb/db.env (git-ignored).
+  kagent-db:
+    image: pgvector/pgvector:pg18
+    container_name: kagent-db
+    env_file:
+      - ./kagentdb/db.env       # POSTGRES_PASSWORD=… (template db.env.example)
+    environment:
+      - POSTGRES_USER=kagent
+      - POSTGRES_DB=kagent
+      - TZ=Etc/UTC
+    volumes:
+      # On the ext4 drive: /mnt/HDD is NTFS, and Postgres needs real ownership and 0700 on its folder.
+      - /mnt/Giant/appdata/kagent-db:/var/lib/postgresql   # Postgres 18+: the parent, data in 18/docker
+    ports:
+      - 5432:5432               # the PC's kagent connects here (password required)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kagent -d kagent"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s          # Postgres replays its log after an unclean stop
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=misc
+      - pi.network=bridge
+      # a database is updated on purpose, not at 04:00 (major versions need a migration)
+      - com.centurylinklabs.watchtower.enable=false
+    mem_limit: 384m
+    mem_reservation: 96m
+    cpus: 1.0
+    cpu_shares: 512
+    logging: *logging
+    profiles: ["hermes"]
+    restart: unless-stopped
+
+  watchtower:
+    # containrrr/watchtower is abandoned and its Docker client (API 1.25) is too
+    # old for Docker 29+, so it crash-looped. nickfedor/watchtower is the
+    # maintained fork with the same flags and labels.
+    image: nickfedor/watchtower:1.25.0
+    container_name: watchtower
+    # Every night at 04:00: pull new images for labelled containers, recreate
+    # them, delete the old images. No --rolling-restart: it refuses to run at all
+    # when containers use another container's network (jackett/qbittorrent/
+    # flaresolverr depend on gluetun), which stopped every update after 2026-11-19.
+    command: --label-enable --cleanup --include-restarting --schedule "0 0 4 * * *"
+    security_opt:
+      - no-new-privileges:true   # no process in it can gain root through a setuid file
+    labels:
+      - pi.group=misc
+      - pi.network=bridge
+      - com.centurylinklabs.watchtower.enable=true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - TZ=Etc/UTC
+      - WATCHTOWER_NO_STARTUP_MESSAGE=true
+    mem_limit: 192m
+    mem_reservation: 64m
+    cpus: 0.5
+    cpu_shares: 512
+    logging: *logging
+    restart: unless-stopped

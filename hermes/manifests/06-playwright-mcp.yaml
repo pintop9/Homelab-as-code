@@ -1,0 +1,75 @@
+# Playwright MCP: a headless browser Hermes can use to open web pages (LAN UIs, public sites).
+# Pinned image; isolated (in-memory profile, no saved logins); no screenshots sent to the 8B text model;
+# navigation does not dump the whole page (snapshot-mode none) so the 16k context isn't blown.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: playwright-mcp
+  namespace: hermes-tools
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: playwright-mcp}
+  template:
+    metadata:
+      labels: {app: playwright-mcp}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+        - name: playwright
+          image: mcr.microsoft.com/playwright/mcp:v0.0.86@sha256:2dfc17e08e8db54678ec965ce9ffb4100be0aa68135774d761bac9035ceb6668
+          args:
+            - --headless
+            - --isolated
+            - --no-sandbox
+            - --host=0.0.0.0
+            - --port=8931
+            - --allowed-hosts=playwright-mcp.hermes-tools.svc.cluster.local:8931,playwright-mcp.hermes-tools.svc.cluster.local,playwright-mcp.hermes-tools.svc:8931,playwright-mcp:8931,localhost:8931
+            - --snapshot-mode=none
+            - --image-responses=omit
+            - --idle-timeout=600000
+            - --timeout-navigation=30000
+          ports:
+            - {containerPort: 8931, name: mcp}
+          readinessProbe:
+            tcpSocket: {port: 8931}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1536Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: shm, mountPath: /dev/shm}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 512Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: playwright-mcp
+  namespace: hermes-tools
+spec:
+  selector: {app: playwright-mcp}
+  ports:
+    - {name: mcp, port: 8931, targetPort: 8931}
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: playwright
+  namespace: kagent
+spec:
+  description: Headless browser (Playwright MCP) to open and read web pages.
+  url: http://playwright-mcp.hermes-tools.svc.cluster.local:8931/mcp
+  protocol: STREAMABLE_HTTP
+  timeout: 120s

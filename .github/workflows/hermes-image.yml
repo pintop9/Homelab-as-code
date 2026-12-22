@@ -1,0 +1,179 @@
+# Builds Hermes's tool server image (hermes/ssh-mcp).
+#  - Pull requests: build only (no push, no secrets needed).
+#  - Merge to main: push docker.io/<DOCKERHUB_USERNAME>/hermes-ssh-mcp:{sha-<short>,latest},
+#    then pin that tag in hermes/manifests/02-ssh-mcp.yaml, so Argo CD rolls it out (GitOps).
+# Needs repo secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (Docker Hub access token, Read & Write).
+name: hermes-image
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  push:
+#    branches: [main]
+#    paths: ["hermes/ssh-mcp/**", ".github/workflows/hermes-image.yml"]
+#  pull_request:
+#    paths: ["hermes/ssh-mcp/**", ".github/workflows/hermes-image.yml"]
+#  workflow_dispatch:
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermes-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # GitHub's runners, or the PC's while GitHub refuses jobs for billing (repo variable HOSTED_CI=off, set
+    # by scripts/ci_switch.py on the Pi). The PC's runners have no Docker: there it runs the compile and the
+    # tests, and the image build (and on main the push and pin) waits; the switch runs it again once
+    # GitHub's runners are back.
+    runs-on: ${{ vars.HOSTED_CI != 'off' && 'ubuntu-latest' || (github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]')) }}
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      built: ${{ steps.built.outputs.built }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image name and tag
+        id: meta
+        run: |
+          echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the server compiles
+        if: runner.environment == 'github-hosted'
+        run: python3 -m py_compile hermes/ssh-mcp/server.py hermes/ssh-mcp/pi_scripts/*.py
+
+      - name: Tool server tests (the Coder's code and pull request tools)
+        if: runner.environment == 'github-hosted'
+        working-directory: hermes/ssh-mcp
+        run: |
+          python3 -m pip install -q -r requirements.txt
+          python3 -m unittest discover -s tests -v
+
+      # Python 3.13 like the image (FROM python:3.13-slim), so a requirement that doesn't install on 3.13
+      # fails here too, not only once GitHub's runners build the image
+      - name: Compile and tool server tests (the PC's runner; uv's own Python)
+        if: runner.environment != 'github-hosted'
+        working-directory: hermes/ssh-mcp
+        env:
+          UV_PYTHON_PREFERENCE: only-managed
+        run: |
+          uv run --no-project --python 3.13 python -m py_compile server.py pi_scripts/*.py
+          uv run --no-project --python 3.13 --with-requirements requirements.txt python -m unittest discover -s tests -v
+
+      - name: Files the Dockerfile copies are there (the PC's runner)
+        if: runner.environment != 'github-hosted'
+        working-directory: hermes/ssh-mcp
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, shlex, sys
+          missing = []
+          for line in pathlib.Path("Dockerfile").read_text().splitlines():
+              m = re.match(r"\s*(COPY|ADD)\s+(.*)", line, re.I)
+              if not m:
+                  continue
+              words = shlex.split(m.group(2))
+              if any(w.startswith("--from") for w in words):
+                  continue   # from another build stage, not from this folder
+              for src in [w for w in words if not w.startswith("--")][:-1]:
+                  if src.rstrip("/") in ("", "."):
+                      continue
+                  if not list(pathlib.Path(".").glob(src.rstrip("/"))):
+                      missing.append(src)
+          if missing:
+              print("::error::The Dockerfile copies files that aren't in hermes/ssh-mcp: " + ", ".join(missing))
+              sys.exit(1)
+          print("ok: every COPY source is there")
+          PY
+
+      - uses: docker/setup-buildx-action@v4
+        if: runner.environment == 'github-hosted'
+
+      - name: Log in to Docker Hub
+        if: runner.environment == 'github-hosted' && github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build (and push on main)
+        id: image
+        if: runner.environment == 'github-hosted'
+        uses: docker/build-push-action@v7
+        with:
+          context: hermes/ssh-mcp
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME || 'hermes' }}/hermes-ssh-mcp:${{ steps.meta.outputs.tag }}
+            ${{ secrets.DOCKERHUB_USERNAME || 'hermes' }}/hermes-ssh-mcp:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Image built
+        id: built
+        if: steps.image.outcome == 'success'
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Waiting for GitHub's runners (no Docker on the PC)
+        if: runner.environment != 'github-hosted'
+        run: |
+          msg="GitHub refuses jobs for billing, and the PC's runners have no Docker: the compile and tests (Python 3.13, like the image) passed and the Dockerfile's files are there, but the image wasn't built$( [ "$GITHUB_EVENT_NAME" = pull_request ] || echo ', pushed or pinned'). This run starts again on GitHub's runners once they take jobs (scripts/ci_switch.py)."
+          echo "::warning title=Waiting for GitHub's runners::$msg"
+          echo "**Waiting for GitHub's runners:** $msg" >> "$GITHUB_STEP_SUMMARY"
+
+  pin:
+    # Write the new tag into the manifest so Argo CD deploys exactly this build.
+    needs: build
+    if: github.event_name != 'pull_request' && needs.build.outputs.built == 'true'
+    runs-on: ${{ vars.HOSTED_CI != 'off' && 'ubuntu-latest' || (github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]')) }}   # git only: the PC's runners can do it too
+    permissions:
+      contents: write
+      actions: write   # start pi-webhook-deploy: a GITHUB_TOKEN push doesn't fire it
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pin the image tag
+        id: pin
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/hermes-ssh-mcp:${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          f=hermes/manifests/02-ssh-mcp.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Another merge can land on main while the image builds, and then a plain push is
+          # rejected. So pin on top of the newest main, and try again if main moves once more.
+          for attempt in 1 2 3 4 5; do
+            git fetch -q --depth=1 origin "$GITHUB_REF"
+            git checkout -q -B pin FETCH_HEAD
+            # A newer tool server change on main gets its own build and pin; don't put this older image back.
+            # (actions/checkout fetched $GITHUB_SHA and the fetch above brought main's head, so both trees are here)
+            rc=0; git diff --quiet "$GITHUB_SHA" HEAD -- hermes/ssh-mcp || rc=$?
+            if [ "$rc" = 1 ]; then
+              echo "main has a newer hermes/ssh-mcp change; its own build pins it. Skipping $TAG."; exit 0
+            elif [ "$rc" != 0 ]; then
+              echo "::error::Couldn't compare $GITHUB_SHA with main (git diff exit $rc); run this workflow again on main."; exit 1
+            fi
+            if ! grep -qE 'image: *\S*hermes-ssh-mcp:' "$f"; then
+              echo "$f doesn't use the hermes-ssh-mcp image yet; nothing to pin."; exit 0
+            fi
+            sed -i -E "s#(image: *)\S*hermes-ssh-mcp:\S+#\1docker.io/${IMAGE}#" "$f"
+            git diff --quiet && { echo "already pinned"; exit 0; }
+            git commit -qam "hermes: deploy hermes-ssh-mcp $TAG"
+            if git push origin "HEAD:$GITHUB_REF"; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            echo "main moved while pinning (attempt $attempt); trying again on the newest main."
+            sleep $((attempt * 5))
+          done
+          echo "::error::Couldn't pin $TAG after 5 tries; run this workflow again on main."; exit 1
+      - name: Start the Pi deploy for the pinned commit
+        if: steps.pin.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/pi-webhook-deploy.yml/dispatches" \
+            -f ref="${{ github.event.repository.default_branch }}" \
+            || echo "::warning::Couldn't start pi-webhook-deploy; the Pi won't pull this commit until the next deploy."

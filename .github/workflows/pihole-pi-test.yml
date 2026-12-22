@@ -1,0 +1,95 @@
+# Pi-hole changes tested on the Pi itself (self-hosted runner, scripts/ci/install-pi-runner.sh).
+# The PR's Pi-hole (image + FTLCONF_* settings) runs as a throwaway container on spare ports, through
+# the root-owned pihole-ci-test@.service: the runner has no Docker and no sudo, it may only start
+# that unit, which runs root's own copy of scripts/ci/pihole-test.sh. This is feedback for the PR;
+# scripts/pi-deploy.sh runs the same test again before it swaps the live Pi-hole.
+name: Pi-hole test on the Pi
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request:
+#    paths:
+#      - docker-compose.yml
+#      - scripts/ci/pihole-test.sh
+#      - scripts/pi-deploy.sh
+#      - .github/workflows/pihole-pi-test.yml
+#  workflow_dispatch:
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+# one group per PR: a new push replaces that PR's older run, other PRs' runs are never dropped.
+# The Pi has one runner, so jobs still run one at a time.
+concurrency:
+  group: pi-pihole-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pihole:
+    # never run code from a fork on the Pi. This line is a convenience only: the real gate is the
+    # runner's root-owned hook (/etc/gsbot-ci/job-started.sh), which a PR can't edit.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, pi]
+    timeout-minutes: 20
+    env:
+      # one unit instance per run: a cancelled run's test can't hand its result to the next run
+      PH_INSTANCE: r${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          persist-credentials: false
+
+      - name: Is the Pi's copy of the test this branch's?
+        run: |
+          if ! cmp -s scripts/ci/pihole-test.sh /etc/gsbot-ci/pihole-test.sh; then
+            msg="The Pi tests with its installed copy of pihole-test.sh, which differs from this branch's. After merging, the Pi refreshes it by itself once no test is running (by hand: sudo bash scripts/ci/install-pi-runner.sh --refresh)"
+            echo "::warning::$msg"; echo "⚠️ $msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Request from this PR's docker-compose.yml
+        # docker compose renders it (the CLI needs no daemon for `config`); without the compose
+        # CLI, python3 + PyYAML. Only the image and FTLCONF_* go in; root checks them again.
+        run: |
+          spool=/var/lib/pihole-ci
+          [ -w "$spool" ] || { echo "::error::$spool missing: run sudo bash scripts/ci/install-pi-runner.sh --refresh on the Pi"; exit 1; }
+          if json=$(docker compose -f docker-compose.yml --profile '*' config --no-env-resolution --format json pihole 2>/dev/null); then
+            how="docker compose config"
+          else
+            json=$(python3 -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(open("docker-compose.yml"))))') \
+              || { echo "::error::can't render docker-compose.yml (no docker compose CLI, no PyYAML)"; exit 1; }
+            how="python3 + PyYAML"
+          fi
+          echo "rendered with $how"
+          printf '%s' "$json" | python3 -c '
+          import json, sys
+          s = json.load(sys.stdin)["services"]["pihole"]
+          print("IMAGE=" + str(s["image"]))
+          env = s.get("environment") or {}
+          if isinstance(env, list):
+              env = dict(e.split("=", 1) if "=" in e else (e, None) for e in env)
+          for k, v in env.items():
+              if k.startswith("FTLCONF_") and v is not None:
+                  print(f"{k}={v}")' > "$spool/$PH_INSTANCE.env.tmp"
+          mv -f "$spool/$PH_INSTANCE.env.tmp" "$spool/$PH_INSTANCE.env"
+          cat "$spool/$PH_INSTANCE.env"
+
+      - name: Test it on the Pi (throwaway container, spare ports)
+        run: |
+          log=/var/log/pihole-ci/$PH_INSTANCE.log
+          start=$(date +%s)
+          rc=0
+          systemctl start --no-ask-password "pihole-ci-test@$PH_INSTANCE.service" || rc=$?
+          if [ -r "$log" ] && [ "$(stat -c %Y "$log")" -ge "$start" ]; then
+            cat "$log"
+          else
+            echo "::error::no result from this run (unit not installed? run sudo bash scripts/ci/install-pi-runner.sh --refresh)"
+            [ "$rc" -ne 0 ] || rc=1
+          fi
+          { echo '```'; tail -25 "$log" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Remove this run's request
+        if: always()
+        run: rm -f "/var/lib/pihole-ci/$PH_INSTANCE.env" "/var/lib/pihole-ci/$PH_INSTANCE.env.tmp"

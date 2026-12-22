@@ -1,0 +1,12 @@
+[Unit]
+Description=Expose kagent A2A (Hermes) to the Pi
+After=default.target
+[Service]
+# the port-forward uses kubectl's context; after a WSL/PC restart it can point at minikube's old
+# API port until refreshed, and every retry would fail (issue #112)
+ExecStartPre=-%h/.local/bin/minikube update-context
+ExecStart=%h/.local/bin/kubectl port-forward --address 192.168.1.2 -n kagent svc/kagent-controller 8083:8083
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=default.target

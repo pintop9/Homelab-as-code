@@ -1,0 +1,44 @@
+# picc (Pi Command Center) must compile and pass its tests: it's what you open on the Pi when
+# something is wrong, so a broken picc on main is a bad surprise.
+# Crucial, so it runs on the Pi's own runner (scripts/ci/install-pi-runner.sh, label pi), which is always on;
+# Dependabot's PRs bring outside code and run on the PC's throwaway runners (label pc-ci-dep). Python 3.11 comes from uv.
+name: picc
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request:
+#    paths:
+#      - picc/**
+#      - .github/workflows/picc-check.yml
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+# one group per PR: a new push replaces that PR's older run. The Pi has one test runner.
+concurrency:
+  group: picc-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# uv's own Python, never the PC's system Python and its packages.
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  test:
+    # never run code from a fork on the Pi. This line is a convenience only: the real gate is the
+    # runner's root-owned hook (/etc/gsbot-ci/job-started.sh), which a PR can't edit.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pi"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          persist-credentials: false
+      - name: py_compile
+        run: uv run --no-project --python 3.11 python -m py_compile picc/*.py picc/tests/*.py   # 3.11 = Raspberry Pi OS Bookworm
+      - name: installer parses
+        run: bash -n picc/install.sh
+      - name: tests (parsers + headless screen)
+        run: nice -n 10 uv run --no-project --python 3.11 --with-requirements picc/requirements.txt python -m unittest discover -s picc/tests -t . -v

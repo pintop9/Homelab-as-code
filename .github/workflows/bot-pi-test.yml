@@ -1,0 +1,38 @@
+# The bot's tests on the Pi itself (self-hosted runner, scripts/ci/install-pi-runner.sh):
+# same Python and library versions as the live bot. bot-check.yml still runs on GitHub's runners.
+name: Bot tests on the Pi
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request:
+#    paths:
+#      - scripts/gsbot/**
+#      - scripts/pi-deploy.sh
+#      - scripts/ci/pi-bot-test.sh
+#      - .github/workflows/bot-pi-test.yml
+#  workflow_dispatch:
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+# one group per PR: a new push replaces that PR's older run, other PRs' runs are never dropped.
+# The Pi has one runner, so jobs still run one at a time.
+concurrency:
+  group: pi-bot-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pi:
+    # never run code from a fork on the Pi. This line is a convenience only: the real gate is the
+    # runner's root-owned hook (/etc/gsbot-ci/job-started.sh), which a PR can't edit.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, pi]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          persist-credentials: false
+      - name: Tests with the live bot's Python and libraries
+        run: nice -n 10 ionice -c3 bash scripts/ci/pi-bot-test.sh

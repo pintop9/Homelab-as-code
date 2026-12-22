@@ -1,0 +1,15 @@
+# Undo for kagent-values-shared-db.yaml: back to the bundled database the kagent CLI installed
+# (its default Secrets and client certificates). Used by use-shared-db.sh --undo.
+database:
+  postgres:
+    ownerConnectionStringSecretRef:
+      name: kagent-postgres-owner
+      key: ownerConnectionString
+    readWriteConnectionStringSecretRef:
+      name: kagent-postgres-readwrite
+      key: readWriteConnectionString
+    clientCertificate:
+      enabled: true
+config:
+  database:
+    vectorEnabled: false

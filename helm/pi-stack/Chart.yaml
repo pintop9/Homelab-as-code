@@ -1,0 +1,10 @@
+apiVersion: v2
+name: pi-stack
+description: >-
+  The home media stack from docker-compose.yml, for Kubernetes (k3s, minikube…), with the same
+  roles as install.sh: media-server, downloader (+ vpn), vpn, dns, remote.
+type: application
+version: 0.1.0
+appVersion: "2026.11"
+kubeVersion: ">=1.29.0-0"   # native sidecars (gluetun starts first, like depends_on: service_healthy)
+keywords: [plex, jellyfin, qbittorrent, sonarr, radarr, gluetun, pihole]

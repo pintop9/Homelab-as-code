@@ -1,0 +1,25 @@
+# Known exceptions for scripts/docs_check.py (docs that look out of date but aren't).
+# One regex per line, optionally scoped "<link|path|setting>: <regex>", matched against
+# "<file>:<line> <reference>", for example "docs/HOW_IT_WORKS.md:213 HEALTH_RESTART_VPN".
+# EVERY entry needs a comment above it saying why. Never add a line just to make a finding go away:
+# if the doc is wrong, fix the doc.
+
+# A copy of a bug report written for gluetun's maintainers: it describes their setup, not this repo's.
+^docs/upstream/
+
+# The local agent plan lists files it will add; they don't exist until that step is built.
+path: ^docs/local-agent/PLAN\.md:\d+ scripts/gsbot/agent(_tools)?\.py$
+
+# Names the folder older installs used, so people with an old install recognise it.
+path: ^hermes/npu-agent/README\.md:\d+ hermes/backup$
+
+# gluetun's own settings: the VPN container reads them from qbittorrent/vpn.env, not our code.
+setting: (OPENVPN_USER|OPENVPN_PASSWORD|HEALTH_RESTART_VPN)$
+
+# Error codes quoted from other programs' output (a browser, Intel's GPU driver), not settings.
+setting: (ERR_INVALID_AUTH_CREDENTIALS|ZE_RESULT_ERROR_DEVICE_LOST)$
+
+# The WhatsApp bot's code isn't in this public copy (whatsapp-bot/README.md says so); the docs still
+# describe how it's installed and the setting it reads.
+path: whatsapp-bot/
+setting: CHROMIUM_PATH$

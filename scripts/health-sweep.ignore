@@ -1,0 +1,16 @@
+# Known-harmless lines for scripts/health_sweep.py.
+# One regex per line, optionally scoped: "<container or gsbot/systemd/journal>: <regex>".
+# EVERY entry needs a comment above it saying why it's harmless. Never add a line just to make
+# the report shorter: if you don't know why it happens, it isn't harmless yet.
+
+# Plex in Docker has no USB access; Plex's own log says this line can be ignored.
+plex: libusb_init failed
+
+# A viewer closed the app or tab mid-request: the client hung up, nothing broke on the Pi.
+jellyfin: WebSocketConnection: WS .* error receiving data: The remote party closed the WebSocket
+cloudflared: stream \d+ canceled by remote with error code 0
+
+# Raspberry Pi OS hardware noise at boot: a sound udev rule, Wi-Fi registration, Bluetooth mode.
+journal: 90-alsa-restore\.rules:.*has no matching label
+journal: nl80211: kernel reports: Registration to specific type not supported
+journal: ^Failed to set mode: Failed \(0x03\)

@@ -1,0 +1,33 @@
+# Domains Pi-hole must never block. scripts/pihole_list_health.py (weekly) checks each one against
+# every blocklist, your deny list and a live lookup through Pi-hole, and says which list would
+# block it. It only reports: nothing here is added to Pi-hole's allowlist (the few names the house
+# must always reach are in config/pihole/allowlist.txt, which each deploy does add).
+# One domain per line; text after it is a note. A list entry for a parent domain in adblock
+# style (||example.com^) counts too, because Pi-hole blocks the subdomains of those.
+# Upstream resolvers (1.1.1.1, 9.9.9.9, ...) are addresses, which blocklists can't block.
+
+# Cloudflare Tunnel: cloudflared dials these, Jellyfin from anywhere stops without them
+region1.v2.argotunnel.com    tunnel edge
+region2.v2.argotunnel.com    tunnel edge
+update.argotunnel.com        cloudflared update check
+api.cloudflare.com           tunnel API
+jellyfin.example.com   Jellyfin from anywhere
+
+# DNS: the upstream resolvers' own names (DNS over HTTPS/TLS, DNSSEC checks, router setups)
+cloudflare-dns.com           Cloudflare DNS
+one.one.one.one              Cloudflare DNS
+dns.quad9.net                Quad9 DNS
+
+# The Pi's own updates and the bot
+api.telegram.org             the Telegram bot
+github.com                   deploys
+api.github.com               deploys
+codeload.github.com          deploys
+objects.githubusercontent.com  release downloads
+registry-1.docker.io         container updates
+ghcr.io                      container updates
+deb.debian.org               system updates
+archive.raspberrypi.com      system updates
+
+# Media
+plex.tv                      Plex sign-in

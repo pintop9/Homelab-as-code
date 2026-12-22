@@ -1,0 +1,50 @@
+# Hermes's model. qwen3:8b: much better tool calling and reasoning than hermes3:8b, and its stock
+# Ollama chat template keeps the system prompt when tools are sent (no custom Modelfile needed).
+# Fits fully on an 8 GB GPU (RTX 4060 laptop) at 16k context with OLLAMA_FLASH_ATTENTION=1 and
+# OLLAMA_KV_CACHE_TYPE=q8_0 (the installers set both). Sampling = Qwen's advice for thinking mode;
+# greedy / very low temperature makes Qwen3 loop.
+# The name stays hermes3-ollama so 04-agenttemplate.yaml and the live cluster keep working.
+# Roll back: model: hermes3-it, temperature "0.2", drop top_p/top_k (ollama/hermes3-it.Modelfile).
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: hermes3-ollama
+  namespace: kagent
+spec:
+  provider: Ollama
+  model: qwen3:8b
+  ollama:
+    host: http://ollama.ollama.svc.cluster.local:11434
+    options:
+      # 16k (was 32k until 2026-12-13): the whole model then stays on the 8 GB GPU (6.3 GB, 100%), so he
+      # writes faster than with part of it on the CPU. Since the playbooks moved out of the prompt
+      # (2026-12-12) his fixed load is about half of what it was. Tool output is capped at 6,000
+      # characters (MAX_OUTPUT_CHARS). When a conversation reaches 85% of this, the bot hands it over to
+      # a fresh one. Back to "32768" if replies come back "conversation full" too often.
+      num_ctx: "16384"
+      temperature: "0.6"
+      top_p: "0.95"
+      top_k: "20"
+---
+# The Coder agent's model (05-agent.yaml: coder). The Telegram bot's /hermes status switches between
+# Hermes and the Coder. Pull it on each OS first: ollama pull qwen3.5:9b
+# Context 24k, not 16k: on 2026-12-01 two Coder replies came back empty because the conversation had
+# filled the 16k window (16,384 tokens in total each, 40-54 of them output). Measured on the RTX 4060
+# laptop (8 GB) with ~85% of the window filled: 16k 6.5 GB, 85% on GPU, 28.5 tok/s output; 24k 6.7 GB,
+# 84%, 25.6 tok/s; 32k 6.9 GB, 81%, 20.5 tok/s. The bot says "conversation full" when a reply hits it.
+# The Coder's model is set only here (a hosted model later would replace provider + model here).
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: coder-ollama
+  namespace: kagent
+spec:
+  provider: Ollama
+  model: qwen3.5:9b
+  ollama:
+    host: http://ollama.ollama.svc.cluster.local:11434
+    options:
+      num_ctx: "24576"
+      temperature: "0.6"
+      top_p: "0.95"
+      top_k: "20"

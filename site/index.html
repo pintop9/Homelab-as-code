@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>homelab-as-code · a Raspberry Pi that ships itself</title>
+<meta name="description" content="Interactive demo of a Raspberry Pi homelab run as code: replay a pull request through CI, watch self-hosted and GitHub-hosted runners pick up jobs, and explore the lab.">
+<style>
+:root{color-scheme:dark;--bg:#0d1416;--bg2:#111b1e;--panel:#172225;--panel2:#121c1f;--line:#2c3d40;--line2:#3c5154;--text:#eef6f3;--muted:#a9bdb9;--faint:#7f9692;--accent:#a9e8ce;--accent2:#6fd3ad;--orange:#ffc592;--red:#ff8a80;--blue:#9cc8ff;--ink:#0e2420;--r:14px;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-underline-offset:3px}
+p{margin:0 0 10px;color:var(--muted)}
+h1{font-size:clamp(2.4rem,6.5vw,4.6rem);letter-spacing:-.05em;line-height:1;margin:0}
+h2{font-size:clamp(1.55rem,3.4vw,2.2rem);letter-spacing:-.035em;line-height:1.1;margin:0 0 6px}
+h3{margin:0 0 4px;font-size:1.02rem;letter-spacing:-.01em}
+small,.note{color:var(--muted);font-size:13px}
+code{font:13.5px var(--mono);overflow-wrap:anywhere;background:#0b1214;border:1px solid var(--line);border-radius:6px;padding:1px 5px}
+button,select{font:inherit;min-height:42px;border:1px solid var(--line2);background:var(--panel);color:var(--text);border-radius:10px;padding:8px 14px;cursor:pointer;transition:background .15s,border-color .15s,transform .1s}
+button:hover{border-color:var(--accent2)}
+button:active{transform:translateY(1px)}
+button.go{background:var(--accent);color:var(--ink);border-color:var(--accent);font-weight:650}
+button.go:hover{background:#c4f2de}
+button:disabled{opacity:.5;cursor:progress}
+:focus-visible{outline:3px solid var(--orange);outline-offset:3px}
+.wrap{max-width:1200px;margin:auto}
+.band{padding-block:clamp(40px,6vw,80px);padding-inline:max(5vw,16px)}
+.band.alt{background:var(--bg2);border-block:1px solid #18262a}
+.kicker{font:600 12px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--accent2);margin-bottom:10px;display:block}
+.lead{font-size:17px;max-width:62ch}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pill{display:inline-flex;align-items:center;gap:6px;font:12px/1 var(--mono);border:1px solid var(--line2);border-radius:999px;padding:5px 9px;color:var(--muted);white-space:nowrap}
+.pill.gh{color:var(--blue);border-color:#3d5878}.pill.home{color:var(--orange);border-color:#6b5136}
+details{border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
+details summary{cursor:pointer;color:var(--accent);font-size:14px;list-style:none;display:flex;gap:6px;align-items:center}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:"▸";transition:transform .15s;display:inline-block}
+details[open] summary::before{transform:rotate(90deg)}
+details>div{padding-top:6px;color:var(--muted);font-size:14px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:4px}
+.seg button{min-height:36px;border:0;background:transparent;color:var(--muted);padding:6px 12px;border-radius:8px;font-size:14px}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--ink);font-weight:600}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--line2);flex:none}
+.dot.ok{background:var(--accent)}.dot.run{background:var(--orange);animation:pulse 1s infinite}.dot.bad{background:var(--red)}.dot.skip{background:transparent;border:1px dashed var(--faint)}
+@keyframes pulse{50%{opacity:.3}}
+
+nav.top{position:sticky;top:0;z-index:20;background:rgba(13,20,22,.82);backdrop-filter:blur(10px);border-bottom:1px solid #1b2a2e}
+nav.top .wrap{display:flex;align-items:center;gap:16px;padding:10px max(5vw,16px);max-width:none}
+nav.top .brand{font:650 15px var(--mono);color:var(--text);text-decoration:none;white-space:nowrap;display:flex;gap:8px;align-items:center}
+nav.top .brand i{width:10px;height:10px;border-radius:3px;background:var(--accent);box-shadow:0 0 12px var(--accent2)}
+nav.top ul{display:flex;gap:2px;list-style:none;margin:0 0 0 auto;padding:0;overflow-x:auto;scrollbar-width:none}
+nav.top ul a{display:block;padding:7px 11px;border-radius:8px;color:var(--muted);text-decoration:none;font-size:14px;white-space:nowrap}
+nav.top ul a:hover{color:var(--text)}
+nav.top ul a.on{color:var(--ink);background:var(--accent)}
+@media(max-width:760px){nav.top .brand span{display:none}}
+
+.hero{padding-top:clamp(48px,9vw,110px);background:radial-gradient(900px 420px at 85% -10%,#1d3b35 0,transparent 70%),radial-gradient(700px 380px at -10% 10%,#1a2c3a 0,transparent 65%)}
+.hero .lead{font-size:clamp(17px,2vw,20px);margin-top:18px}
+.cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}
+.cta a{display:inline-flex;align-items:center;min-height:44px;padding:9px 16px;border-radius:10px;text-decoration:none;font-weight:600;border:1px solid var(--line2);color:var(--text)}
+.cta a.go{background:var(--accent);color:var(--ink);border-color:var(--accent)}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:36px}
+@media(max-width:760px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{background:linear-gradient(180deg,#18272a,#142023);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
+.stat strong{display:block;font-size:clamp(1.7rem,3.6vw,2.4rem);letter-spacing:-.04em;line-height:1.05;color:var(--accent)}
+.stat small{display:block;margin-top:4px}
+
+.toolbar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:space-between;margin:20px 0 14px}
+.runhead{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--line);border-radius:var(--r) var(--r) 0 0;padding:12px 16px}
+.runhead h3{margin:0}
+.runhead .sub{color:var(--muted);font-size:13px}
+.runhead .tools{display:flex;gap:6px;align-items:center}
+.runhead .tools button{min-height:34px;padding:4px 10px;font-size:13px}
+.prog{height:4px;background:var(--panel2);border-inline:1px solid var(--line)}
+.prog div{height:100%;width:0;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .4s ease}
+.tl{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-top:0;border-radius:0 0 var(--r) var(--r);overflow:hidden;background:var(--panel)}
+.tl>li{border-top:1px solid var(--line)}
+.tl>li:first-child{border-top:0}
+.sh{all:unset;box-sizing:border-box;width:100%;cursor:pointer;display:grid;grid-template-columns:30px minmax(0,1fr) auto 18px;gap:12px;align-items:center;padding:12px 16px;min-height:56px}
+.sh:hover{background:#1b282b}
+.sh:focus-visible{outline:3px solid var(--orange);outline-offset:-3px}
+.ic{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--panel2);border:2px solid var(--line2);font-size:13px;color:var(--muted)}
+.sh b{display:block;font-size:15px}
+.sh .d{display:block;color:var(--muted);font-size:13px;line-height:1.35}
+.sh .s{font:12.5px var(--mono);color:var(--faint);text-align:right;white-space:nowrap}
+.sh .chev{color:var(--faint);transition:transform .15s;text-align:center}
+.sh[aria-expanded=true] .chev{transform:rotate(90deg)}
+[data-s=run]>.sh .ic,[data-s=run]>.ch .dot{border-color:var(--orange);box-shadow:0 0 12px #ffc59255}
+[data-s=run]>.sh .s{color:var(--orange)}
+[data-s=ok]>.sh .ic{background:var(--accent);border-color:var(--accent);color:var(--ink)}
+[data-s=ok]>.sh .s{color:var(--accent)}
+[data-s=bad]>.sh .ic{background:var(--red);border-color:var(--red);color:var(--ink)}
+[data-s=bad]>.sh .s{color:var(--red)}
+[data-s=skip]>.sh{opacity:.6}
+.sb{padding:0 16px 14px 58px}
+@media(max-width:600px){.sb{padding-left:16px}.sh{grid-template-columns:28px minmax(0,1fr) 16px}.sh .s{grid-column:2;text-align:left}.sh .chev{grid-row:1;grid-column:3}}
+.sb>p{margin:0 0 8px;font-size:14.5px}
+.lines{font:13px/1.6 var(--mono);background:#0a1012;border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.lines:empty{display:none}
+.lines .ok{color:var(--accent)}.lines .bad{color:var(--red)}.lines .warn{color:var(--orange)}.lines .dim{color:var(--faint)}.lines .ts{color:#4d6662}
+.cl{list-style:none;margin:8px 0 0;padding:0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.cl>li{border-top:1px solid var(--line);background:var(--panel2)}
+.cl>li:first-child{border-top:0}
+.ch{all:unset;box-sizing:border-box;width:100%;cursor:pointer;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto 14px;gap:10px;align-items:center;padding:9px 12px;font-size:14px}
+.ch:hover{background:#18262a}
+.ch:focus-visible{outline:3px solid var(--orange);outline-offset:-3px}
+.ch .t{font:12px var(--mono);color:var(--faint);min-width:4ch;text-align:right}
+.ch .chev{color:var(--faint);transition:transform .15s}
+.ch[aria-expanded=true] .chev{transform:rotate(90deg)}
+@media(max-width:600px){.ch{grid-template-columns:auto minmax(0,1fr) auto 14px}.ch .t{display:none}}
+.cl>li[data-s=bad]{background:#2a1c1c}
+.cl>li[data-s=skip] .n{color:var(--faint);text-decoration:line-through}
+.cb{padding:0 12px 10px 31px}
+.files{margin-top:8px;font-size:13px;color:var(--faint)}
+.log{background:#0a1012;height:270px;overflow:auto;font:13px/1.65 var(--mono);padding:12px 14px;border-radius:10px;border:1px solid var(--line);margin:8px 0 0;white-space:pre-wrap}
+.log .ok{color:var(--accent)}.log .bad{color:var(--red)}.log .warn{color:var(--orange)}.log .dim{color:var(--faint)}.log .ts{color:#4d6662}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.clock{font:13px var(--mono);color:var(--muted)}
+.tg{margin-top:12px;background:#1d2d31;border:1px solid var(--line);border-radius:14px 14px 14px 4px;padding:10px 12px;max-width:460px;font-size:14px;animation:pop .25s ease}
+.tg b{color:var(--accent);font-size:12.5px;display:block;margin-bottom:2px}
+.tg:empty{display:none}
+@keyframes pop{from{transform:translateY(6px);opacity:0}}
+
+.fleet-ctl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:start;margin:20px 0 14px}
+@media(max-width:760px){.fleet-ctl{grid-template-columns:minmax(0,1fr)}}
+.toggles{display:flex;flex-wrap:wrap;gap:8px}
+.tog{display:inline-flex;align-items:center;gap:10px;min-height:42px;padding:6px 12px 6px 8px}
+.tog .sw{width:36px;height:20px;border-radius:999px;background:var(--line2);position:relative;transition:.2s;flex:none}
+.tog .sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--text);transition:.2s}
+.tog[aria-pressed=true] .sw{background:var(--accent2)}.tog[aria-pressed=true] .sw::after{left:18px;background:var(--ink)}
+.fleet{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:10px}
+.runner{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;display:flex;flex-direction:column;gap:6px;transition:border-color .2s,opacity .2s}
+.runner .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.runner b{font:600 14px var(--mono)}
+.runner .slots{display:flex;flex-direction:column;gap:5px;min-height:46px}
+.slot{font-size:13px;color:var(--faint);display:flex;flex-direction:column;gap:3px}
+.slot.busy{color:var(--text)}
+.slot .bar{height:4px;border-radius:4px;background:var(--panel2);overflow:hidden;margin:0;border:0}
+.slot .bar div{height:100%;background:var(--orange);transition:width .35s linear}
+.runner.off{opacity:.4}.runner.busy{border-color:#6b5136}
+.runner .meta{font-size:12px;color:var(--faint)}
+.queue{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:12px}
+@media(max-width:860px){.queue{grid-template-columns:minmax(0,1fr)}}
+.qlist{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.qlist li{display:flex;justify-content:space-between;gap:8px;font-size:13.5px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.qlist li .w{color:var(--orange);font:12px var(--mono);white-space:nowrap}
+.qlist .empty{color:var(--faint);border-style:dashed;justify-content:center}
+.feed{height:auto;min-height:120px;overflow:visible}
+
+.arch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+@media(max-width:900px){.arch{grid-template-columns:minmax(0,1fr)}}
+.zone{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.zone.pi{grid-row:span 2}
+@media(max-width:900px){.zone.pi{grid-row:auto}}
+.zone h3 small{display:block;font-weight:400;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{min-height:36px;padding:5px 11px;border-radius:999px;font-size:14px;background:var(--panel2);text-align:left;transition:opacity .25s,box-shadow .25s}
+.chip.run{border-color:#6b5136;color:var(--orange)}
+.chip.core{border-color:var(--accent2);color:var(--accent);font-weight:650}
+.arch.lit .chip{opacity:.3}.arch.lit .chip.on{opacity:1;box-shadow:0 0 0 2px var(--orange),0 0 16px #ffc59240}
+.chip[aria-pressed=true]{background:var(--accent);color:var(--ink);border-color:var(--accent);opacity:1}
+.lan{grid-column:1/-1;color:var(--muted);font-size:13px;border-top:1px dashed var(--line);padding-top:8px;margin:0}
+.duo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:12px}
+@media(max-width:860px){.duo{grid-template-columns:minmax(0,1fr)}}
+.steps{margin:8px 0 0;padding-left:0;list-style:none;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:26px minmax(0,1fr);gap:8px;margin:6px 0;color:var(--muted);font-size:14.5px}
+.steps li::before{content:counter(s);width:22px;height:22px;border-radius:50%;background:var(--panel2);border:1px solid var(--line2);display:grid;place-items:center;font:12px var(--mono);color:var(--accent)}
+.chat{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.chat .me{align-self:flex-end;background:var(--accent);color:var(--ink);border-radius:14px 14px 4px 14px;padding:6px 12px;font-size:14px}
+.chat .bot{align-self:flex-start;background:#1d2d31;border-radius:14px 14px 14px 4px;padding:8px 12px;font-size:14px;white-space:pre-line;max-width:100%}
+
+.dash{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:12px;margin-top:16px}
+@media(max-width:900px){.dash{grid-template-columns:minmax(0,1fr)}}
+.meters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+.meter strong{display:block;font-size:clamp(1.5rem,3.2vw,2rem);letter-spacing:-.03em;line-height:1.1}
+.bar{height:7px;border-radius:9px;background:var(--panel2);border:1px solid var(--line);overflow:hidden;margin-top:6px}
+.bar div{height:100%;background:var(--accent);transition:width .6s}
+.bar.hot div{background:var(--orange)}
+.spark{width:100%;height:56px;display:block;margin-top:12px}
+.disk{margin-top:10px}.disk p{display:flex;justify-content:space-between;gap:8px;margin:0;font-size:14px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;color:var(--muted);font-weight:500;border-bottom:1px solid var(--line);padding:6px 8px}
+td{border-bottom:1px solid #22313366;padding:6px 8px;vertical-align:middle}
+td .dot{margin-right:6px;vertical-align:0}
+td button{min-height:32px;padding:3px 10px;font-size:13px}
+.tabs{margin-bottom:10px}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#1d2d31;border:1px solid var(--accent2);border-radius:12px;padding:10px 16px;font-size:14px;z-index:30;box-shadow:0 10px 30px #0008;animation:pop .2s ease;max-width:calc(100vw - 32px)}
+.toast:empty{display:none}
+
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:12px;margin-top:14px}
+.auto h3{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.auto .when{color:var(--orange);font:12px var(--mono);white-space:nowrap}
+.auto p{margin:4px 0 0;font-size:14.5px}
+.auto[hidden]{display:none}
+
+.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px;margin-top:16px}
+.big strong{display:block;font-size:clamp(2rem,4.5vw,2.9rem);letter-spacing:-.04em;line-height:1;color:var(--accent)}
+.days{display:flex;align-items:end;gap:5px;height:140px;margin-top:16px}
+.days button{flex:1;min-height:0;padding:0;border:0;border-radius:5px 5px 0 0;background:var(--accent2);opacity:.8;transition:height .4s ease,opacity .15s}
+.days button:hover,.days button:focus-visible,.days button[aria-pressed=true]{opacity:1;background:var(--accent)}
+.days button.fail{background:var(--orange)}
+.dayinfo{margin-top:10px;font-size:14px;color:var(--muted);min-height:1.5em}
+.legend{display:flex;gap:14px;font-size:13px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:10px;height:10px;border-radius:3px;background:var(--accent2)}.legend i.f{background:var(--orange)}
+
+.brain{position:relative;display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,.9fr) minmax(0,1.2fr);grid-template-areas:"you bot ollama" "you bot hermes" "gh bot claudeapi" "gh pi claudecode" "gh pi codex";gap:14px 48px;margin-top:16px}
+.brain svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.node{all:unset;box-sizing:border-box;position:relative;z-index:1;cursor:pointer;background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:10px 12px;display:flex;gap:10px;align-items:center;align-self:center;transition:border-color .2s,box-shadow .2s,opacity .2s}
+.node:hover{border-color:var(--accent2)}
+.node:focus-visible{outline:3px solid var(--orange);outline-offset:3px}
+.node .em{font-size:20px;flex:none;width:28px;text-align:center}
+.node b{display:block;font-size:14.5px}
+.node small{display:block;font-size:12.5px;line-height:1.3}
+.node.big{align-self:stretch;flex-direction:column;justify-content:center;text-align:center;border-color:var(--accent2)}
+.node.big .em{font-size:30px;width:auto}
+.node[data-k=local]{border-left:4px solid var(--accent)}.node[data-k=paid]{border-left:4px solid var(--orange)}.node[data-k=sub]{border-left:4px solid var(--blue)}
+.brain.lit .node{opacity:.45}.brain.lit .node.on{opacity:1;border-color:var(--orange);box-shadow:0 0 0 2px var(--orange),0 0 22px #ffc59240}
+.brain.lit .node.off{opacity:.8;border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.node[aria-pressed=true]{background:#1f3134}
+.edge{fill:none;stroke:var(--line2);stroke-width:1.5;opacity:.55}
+.edge.hot{stroke:var(--orange);stroke-width:3;opacity:1;stroke-dasharray:8 7;animation:flow .7s linear infinite}
+.edge.fail{stroke:var(--red);stroke-width:3;opacity:1;stroke-dasharray:4 6}
+.edge.done{stroke:var(--accent2);opacity:.9;stroke-width:2}
+@keyframes flow{to{stroke-dashoffset:-15}}
+@media(max-width:760px){.brain{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"you gh" "bot bot" "ollama hermes" "claudeapi claudecode" "codex pi";gap:28px 14px}.node.big{flex-direction:row;text-align:left}}
+.aiwrap{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px;margin-top:14px}
+@media(max-width:900px){.aiwrap{grid-template-columns:minmax(0,1fr)}}
+.hops{list-style:none;margin:8px 0 0;padding:0;counter-reset:h}
+.hops li{counter-increment:h;display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px;padding:7px 8px;border-radius:8px;cursor:pointer;color:var(--muted);font-size:14.5px}
+.hops li::before{content:counter(h);width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--panel2);border:1px solid var(--line2);font:12px var(--mono);color:var(--faint)}
+.hops li.past{color:var(--text)}.hops li.past::before{background:var(--accent2);border-color:var(--accent2);color:var(--ink)}
+.hops li.now{background:#2a2419;color:var(--text)}.hops li.now::before{background:var(--orange);border-color:var(--orange);color:var(--ink)}
+.hops li.x::before{background:var(--red);border-color:var(--red);color:var(--ink);content:"✕"}
+.hops li b{color:var(--text);font-weight:600}
+.legend2{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted);margin-top:10px}
+.legend2 span{display:inline-flex;gap:6px;align-items:center}.legend2 i{width:4px;height:14px;border-radius:2px;background:var(--accent)}.legend2 i.p{background:var(--orange)}.legend2 i.s{background:var(--blue)}
+footer{border-top:1px solid #1b2a2e;padding-block:36px}
+footer p{font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--muted)}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<nav class="top" aria-label="Sections">
+<div class="wrap">
+<a class="brand" href="#top"><i></i><span>homelab-as-code</span></a>
+<ul id="nav">
+<li><a href="#pipeline">Pipeline</a></li>
+<li><a href="#ai">AI</a></li>
+<li><a href="#runners">Runners</a></li>
+<li><a href="#lab">Lab</a></li>
+<li><a href="#pi">Pi</a></li>
+<li><a href="#auto">Automation</a></li>
+<li><a href="#metrics">Metrics</a></li>
+</ul>
+</div>
+</nav>
+
+<header class="band hero" id="top">
+<div class="wrap">
+<div class="row" style="margin-bottom:12px"><span class="kicker" style="margin:0">Homelab · run as code</span><span class="pill" id="liveBadge" title="Figures on this page are made up until live data loads"><span class="dot"></span>Demo data</span></div>
+<h1>A Raspberry Pi<br>that ships itself</h1>
+<p class="lead">A home media server where every change is tested, reviewed by AI, merged, deployed and health-checked on its own, with rollback when something breaks. Everything here is a live replay with made-up data.</p>
+<div class="cta">
+<a class="go" href="#pipeline" id="ctaRun">▶ Replay a pull request</a>
+<a href="#runners">See the runners at work</a>
+<a href="#" id="ghLink" hidden>View the code on GitHub</a>
+</div>
+<div class="stats" id="stats"></div>
+</div>
+</header>
+
+<section class="band" id="pipeline" aria-labelledby="h-pipe">
+<div class="wrap">
+<span class="kicker">01 · Pipeline</span>
+<h2 id="h-pipe">From pull request to running on the Pi</h2>
+<p class="lead">Pick what happens and press Run. Open any stage or check to see what it did.</p>
+<div class="toolbar">
+<div class="seg" id="sc" role="group" aria-label="Scenario">
+<button type="button" data-v="clean" aria-pressed="true">Clean change</button>
+<button type="button" data-v="fail" aria-pressed="false">A test fails</button>
+<button type="button" data-v="risky" aria-pressed="false">Risky change</button>
+<button type="button" data-v="pcoff" aria-pressed="false">PC is off</button>
+<button type="button" data-v="rollback" aria-pressed="false">Deploy breaks</button>
+</div>
+<div class="row">
+<div class="seg" id="speed" role="group" aria-label="Speed"><button type="button" data-v="1" aria-pressed="true">1×</button><button type="button" data-v="2.5" aria-pressed="false">2.5×</button></div>
+<button class="go" id="run" type="button">▶ Run</button>
+</div>
+</div>
+
+<div class="runhead">
+<div><h3 id="prt">No run yet</h3><span class="sub" id="prsub">Press Run, or open any stage to read what it does.</span></div>
+<div class="tools"><span class="clock" id="clock">00:00</span><button type="button" id="openAll">Expand all</button><button type="button" id="closeAll">Collapse all</button></div>
+</div>
+<div class="prog" aria-hidden="true"><div id="fill"></div></div>
+<ol class="tl" id="stages"></ol>
+<div class="tg" id="tg" aria-live="polite"></div>
+</div>
+</section>
+
+<section class="band alt" id="ai" aria-labelledby="h-ai">
+<div class="wrap">
+<span class="kicker">02 · The bot's AI</span>
+<h2 id="h-ai">Where the bot reaches out to an AI</h2>
+<p class="lead">GS Bot runs the house from Telegram. Pick a moment and watch which AI it calls, where that runs, and what happens when a machine is off.</p>
+<div class="toolbar">
+<div class="seg" id="aisc" role="group" aria-label="Moment"></div>
+<div class="toggles" id="aitog" role="group" aria-label="Conditions"></div>
+</div>
+<div class="brain" id="brain"><svg id="wires" aria-hidden="true"></svg></div>
+<div class="legend2"><span><i></i>local, free</span><span><i class="p"></i>paid API, cheapest model</span><span><i class="s"></i>subscription CLI on the Pi</span></div>
+<div class="aiwrap">
+<div class="panel"><div class="head"><h3 id="aititle">Steps</h3><button type="button" id="aiplay" class="go" style="min-height:36px;padding:4px 14px">▶ Play</button></div><ol class="hops" id="hops"></ol></div>
+<div class="panel" id="aiinfo" aria-live="polite"></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="runners" aria-labelledby="h-run">
+<div class="wrap">
+<span class="kicker">03 · Runners</span>
+<h2 id="h-run">Who runs which job</h2>
+<p class="lead">Self-hosted runners at home, plus GitHub's own. Switch machines off and send PRs: jobs move to whoever can take them.</p>
+<div class="fleet-ctl">
+<div>
+<div class="toggles" id="toggles" role="group" aria-label="Machines"></div>
+<div class="row" style="margin-top:10px">
+<button class="go" type="button" data-send="pr">+ Owner PR</button>
+<button type="button" data-send="dep">+ Dependabot PR</button>
+<button type="button" data-send="hermes">+ Hourly Hermes check</button>
+<button type="button" id="burst">Rush hour (5 PRs)</button>
+</div>
+</div>
+<div class="panel" style="padding:10px 14px;min-width:200px">
+<small>Simulated clock</small>
+<div class="clock" id="simclock" style="font-size:20px;color:var(--text)">09:00</div>
+<small id="simstat">0 queued · 0 running · 0 done</small>
+</div>
+</div>
+<div class="fleet" id="fleet"></div>
+<div class="queue">
+<div class="panel"><div class="head"><h3>Queue</h3><small>waiting for a runner label</small></div><ul class="qlist" id="queue"></ul></div>
+<div class="panel"><div class="head"><h3>Activity</h3><button type="button" id="clearfeed" style="min-height:30px;padding:2px 10px;font-size:13px">Clear</button></div><pre class="log feed" id="feed"><span class="dim">Send a PR to start.</span></pre></div>
+</div>
+<details>
+<summary>The rules behind the routing</summary>
+<div>
+<ul class="steps">
+<li>Crucial checks run on the Pi, which is always on. Nothing merges until they pass.</li>
+<li>The NPU laptop takes the scripts check off the Pi while it's on. Off: a switch sends it back to the Pi.</li>
+<li>Optional checks run on the gaming PC. If it stays off for 15 minutes they're skipped, not blocking.</li>
+<li>Dependabot's PRs only ever run on throwaway PC runners. Outside code never touches the Pi.</li>
+<li>When GitHub refuses hosted jobs (say, a billing hold), the compose smoke test moves home until a probe sees GitHub working again.</li>
+</ul>
+<p style="margin-top:8px">In this public copy of the repo, every PR runs its checks on GitHub-hosted runners only: <code>.github/workflows/ci.yml</code>. <span id="prsLink"></span></p>
+</div>
+</details>
+</div>
+</section>
+
+<section class="band alt" id="lab" aria-labelledby="h-lab">
+<div class="wrap">
+<span class="kicker">04 · Lab</span>
+<h2 id="h-lab">The whole lab on one map</h2>
+<p class="lead">Three machines, a few cloud services, runners everywhere. Pick a path to light it up, or tap any part.</p>
+<div class="seg" id="paths" role="group" aria-label="Paths" style="margin-top:16px"></div>
+<div class="arch" id="arch"></div>
+<div class="duo">
+<div class="panel" id="pathinfo" aria-live="polite"></div>
+<div class="panel" id="partinfo" aria-live="polite"></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="pi" aria-labelledby="h-pi">
+<div class="wrap">
+<span class="kicker">05 · The Pi</span>
+<h2 id="h-pi">The Pi's dashboard, in the browser</h2>
+<p class="lead">A web take on <code>picc</code>, the Pi's terminal dashboard, on demo data. Stop or restart a container and watch it react.</p>
+<div class="dash">
+<div class="panel">
+<div class="head"><h3>raspberrypi <small>(demo)</small></h3><span class="pill"><span class="dot ok"></span>online</span></div>
+<small id="up"></small>
+<div class="meters" id="meters"></div>
+<svg class="spark" id="spark" viewBox="0 0 300 56" preserveAspectRatio="none" role="img" aria-label="CPU over the last minute"></svg>
+<small>CPU, last minute</small>
+<div id="disks"></div>
+</div>
+<div class="panel">
+<div class="seg tabs" id="tabs" role="group" aria-label="View">
+<button type="button" aria-pressed="true" data-t="c">Containers</button>
+<button type="button" aria-pressed="false" data-t="s">Services</button>
+<button type="button" aria-pressed="false" data-t="j">Timers</button>
+</div>
+<div class="scroll"><table class="stack" id="tbl"></table></div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="auto" aria-labelledby="h-auto">
+<div class="wrap">
+<span class="kicker">06 · Automation</span>
+<h2 id="h-auto">What runs with nobody pressing a button</h2>
+<p class="lead">Workflows and Pi services that keep the lab healthy between changes.</p>
+<div class="seg" id="afilter" role="group" aria-label="Filter" style="margin-top:16px">
+<button type="button" data-f="all" aria-pressed="true">All</button>
+<button type="button" data-f="ci" aria-pressed="false">CI and GitHub</button>
+<button type="button" data-f="pi" aria-pressed="false">On the Pi</button>
+<button type="button" data-f="ai" aria-pressed="false">Uses AI</button>
+</div>
+<div class="grid" id="autos"></div>
+</div>
+</section>
+
+<section class="band" id="metrics" aria-labelledby="h-m">
+<div class="wrap">
+<span class="kicker">07 · Metrics</span>
+<h2 id="h-m">Two weeks of deploys</h2>
+<p class="lead" id="mlead">The delivery figures the repo's monitoring tracks, on invented numbers.</p>
+<div class="big" id="dora"></div>
+<div class="panel" style="margin-top:12px">
+<div class="head"><h3>Deploys per day</h3><div class="seg" id="range" role="group" aria-label="Range"><button type="button" data-v="7" aria-pressed="false">7 days</button><button type="button" data-v="14" aria-pressed="true">14 days</button></div></div>
+<div class="legend" style="margin-top:8px"><span><i></i>deploys</span><span><i class="f"></i>day with a rollback</span></div>
+<div class="days" id="days" role="group" aria-label="Deploys per day, tap a bar for details"></div>
+<div class="dayinfo" id="dayinfo" aria-live="polite">Tap a bar to see that day.</div>
+</div>
+</div>
+</section>
+
+<!-- Slot for the AI guide section, kept apart from the demo code. -->
+
+<footer class="band">
+<div class="wrap">
+<p>A static page on GitHub Pages: no backend, and no real hosts, addresses or keys. The stages, checks and runner rules are the repo's real ones. When the badge at the top says live, the deploy, CI and Pi figures are real counts from a small snapshot (<code>live.json</code>); everything else, including every PR and message, is made up. <span id="src">The code is in this repository.</span></p>
+</div>
+</footer>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let speed=1,LIVE=null;
+const sleep=ms=>new Promise(r=>setTimeout(r,(calm?ms/3:ms)/speed));
+const pick=(group,v)=>{for(const b of $(group).querySelectorAll('button'))b.setAttribute('aria-pressed',String((b.dataset.v??b.dataset.t??b.dataset.f)===String(v)))};
+let toastT;function toast(t){$('toast').textContent=t;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').textContent='',2600)}
+
+/* repo link, when served from GitHub Pages */
+const gm=location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i),grepo=location.pathname.split('/').filter(Boolean)[0];
+const REPO=gm&&grepo?`https://github.com/${encodeURIComponent(gm[1])}/${encodeURIComponent(grepo)}`:'';
+if(REPO){$('ghLink').href=REPO;$('ghLink').hidden=false;
+ $('src').innerHTML=`The code is at <a href="${REPO}">${esc(REPO.replace('https://',''))}</a>.`;
+ $('prsLink').innerHTML=`Its <a href="${REPO}/pulls">pull requests</a> show real runs.`}
+else $('prsLink').textContent='The repo\'s demo pull requests show real runs.';
+
+/* hero stats, counted up */
+let STATS=[[15,'','containers on the Pi'],[9,'','CI runners, home and cloud'],[22,' min','median PR to running on the Pi'],[0,'','manual deploys']];
+let statsSeen=false;
+function drawStats(){$('stats').innerHTML=STATS.map(([v,u,l])=>`<div class="stat"><strong data-v="${v}" data-u="${u}">${calm||statsSeen?v:0}${u}</strong><small>${l}</small></div>`).join('')}
+drawStats();
+function countUp(el){const v=+el.dataset.v,u=el.dataset.u;if(calm||!v){el.textContent=v+u;return}let t0;const f=t=>{t0??=t;const k=Math.min(1,(t-t0)/900);el.textContent=Math.round(v*(1-Math.pow(1-k,3)))+u;if(k<1)requestAnimationFrame(f)};requestAnimationFrame(f)}
+const seen=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){for(const s of e.target.querySelectorAll('strong[data-v]'))countUp(s);statsSeen=true;seen.unobserve(e.target)}},{threshold:.3});
+seen.observe($('stats'));
+
+/* nav: highlight the section in view */
+const links=[...$('nav').querySelectorAll('a')];
+const spy=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting)for(const a of links)a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id)},{rootMargin:'-45% 0px -50% 0px'});
+for(const a of links)spy.observe($(a.getAttribute('href').slice(1)));
+
+/* ===== 01 · pipeline replay: every stage and check opens in place ===== */
+const STAGES=[
+ {id:'pr',ic:'⇡',name:'Pull request',sub:'Every change opens one',
+  what:'Every change, from an image bump to a bot feature, reaches main through a PR. Dependabot opens its own each week.',
+  files:['.github/dependabot.yml']},
+ {id:'checks',ic:'✓',name:'Checks',sub:'On the Pi, the PCs and GitHub',
+  what:'Crucial checks run on the Pi, which is always on. Optional ones run on the PCs and are skipped after 15 minutes if a PC is off. Dependabot\'s PRs run on throwaway runners, never on the Pi. In this public copy, every check runs on GitHub-hosted runners.',
+  files:['pi-checks.yml','picc-check.yml','bot-pi-test.yml','checks.yml','compose-smoke.yml','ci.yml']},
+ {id:'review',ic:'◎',name:'AI review',sub:'Read, then held or released',
+  what:'An AI reviewer reads the diff. A clean review passes; findings hold the PR and ping Telegram. Risky changes (deploy, DNS, CI) get a second opinion, at most twice per PR.',
+  files:['ai-review.yml','.github/scripts/ai-review-gate.sh']},
+ {id:'merge',ic:'⤵',name:'Auto-merge',sub:'Once crucial checks are green',
+  what:'Plain PRs merge on their own once every crucial check passes and the review is clean. Nothing merges while a crucial check is still running. Dependabot\'s PRs and CI changes always wait for a person.',
+  files:['.github/scripts/required-checks.tsv']},
+ {id:'deploy',ic:'⇣',name:'Deploy',sub:'Signed webhook to the Pi',
+  what:'A signed webhook tells the Pi main moved. It fast-forwards and restarts only what changed. A 5-minute check catches missed webhooks, and a new Pi-hole is tested on spare ports before it goes live.',
+  files:['pi-webhook-deploy.yml','scripts/pi-deploy.sh']},
+ {id:'health',ic:'♥',name:'Health check',sub:'Roll back if it broke',
+  what:'Everything that ran before must still run. If not, the Pi goes back a commit, skips the bad one until main moves on, and says so on Telegram.',
+  files:['scripts/deploy_health.py','scripts/pihole_check.py']}
+];
+const JOBS=[
+ ['Pi checks · scripts','pi',1,['bash -n on 142 scripts','shellcheck -S error: 0 problems']],
+ ['Pi checks · secret scan','pi',1,['gitleaks on the PR\'s 2 commits','no leaks found']],
+ ['Pi checks · Pi-hole lists','pi',1,['38 block lists reachable','allowlist parses, 0 duplicates']],
+ ['picc tests','pi',1,['python3 -m unittest discover -s picc/tests','Ran 97 tests: OK']],
+ ['Bot tests','pi',1,['python3 -m unittest discover scripts/gsbot/tests','Ran 847 tests: OK']],
+ ['Bot compiles','pc-ci',0,['py_compile scripts/gsbot/*.py','64 modules compiled']],
+ ['Helm render','pc-ci',0,['helm lint helm/pi-stack','rendered 9 role combinations']],
+ ['Terraform validate','pc-ci',0,['terraform -chdir=hermes/terraform validate','Success! The configuration is valid.']],
+ ['Compose smoke test','ubuntu-24.04',0,['docker compose up the services this PR touches','all healthy within 40 s, then torn down']]
+];
+const TITLES={clean:'Raise Sonarr\'s memory cap to 768 MiB',fail:'Add /uptime to the Telegram bot',risky:'Change how deploys restart Pi-hole',pcoff:'Fix a typo in Kometa collection names',rollback:'Bump Jellyfin to the newest image'};
+let sc='clean';
+const st={state:{},jobs:{},times:{},logs:{},open:new Set(),auto:new Set(),openJobs:new Set(),busy:false,t0:0,cur:null};
+const where=w=>w==='ubuntu-24.04'?'gh':'home';
+const mmss=ms=>{const s=Math.floor(ms/1000*speed*9);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
+const lineHtml=l=>`<span class="ts">${l.t}</span> <span class="${l.c}">${esc(l.x)}</span>`;
+function drawRun(){
+ const done=STAGES.filter(s=>['ok','bad','skip'].includes(st.state[s.id])).length;
+ $('fill').style.width=(done/STAGES.length*100)+'%';
+ $('stages').innerHTML=STAGES.map(s=>{
+  const v=st.state[s.id]||'',open=st.open.has(s.id),lab={ok:'passed',run:'running…',bad:'stopped',skip:'skipped'}[v]||'waiting';
+  const ic=v==='ok'?'✓':v==='bad'?'✕':v==='skip'?'–':s.ic;
+  let body='';
+  if(open){
+   body=`<div class="sb" id="sb-${s.id}"><p>${esc(s.what)}</p>`;
+   if(s.id==='checks')body+=`<ul class="cl">${JOBS.map(([n,w,c,steps])=>{const js=st.jobs[n]||'',o=st.openJobs.has(n);
+    const lines=js==='ok'?`<span class="dim">$</span> ${esc(steps[0])}\n${esc(steps[1])}\n<span class="ok">✓ passed on ${esc(w)}</span>`:js==='bad'?`<span class="dim">$</span> ${esc(steps[0])}\n<span class="bad">✗ test_uptime_reply: expected "up 9 days", got None</span>\n<span class="bad">Ran 847 tests: FAILED (failures=1)</span>`:js==='skip'?`<span class="warn">no ${esc(w)} runner came online for 15 min: skipped, optional</span>`:js==='run'?`<span class="warn">running on ${esc(w)}…</span>`:`<span class="dim">waiting for a ${esc(w)} runner. ${c?'Crucial: blocks the merge.':'Optional: skipped if its runner stays off.'}</span>`;
+    return `<li data-s="${js}"><button type="button" class="ch" aria-expanded="${o}" data-j="${esc(n)}"><span class="dot ${js}"></span><span class="n">${esc(n)}${c?'':' <small>· optional</small>'}</span><span class="pill ${where(w)}">${esc(w)}</span><span class="t">${st.times[n]||''}</span><span class="chev" aria-hidden="true">›</span></button>${o?`<div class="cb"><div class="lines">${lines}</div></div>`:''}</li>`}).join('')}</ul>`;
+   const L=st.logs[s.id]||[];
+   body+=`<div class="lines">${L.map(lineHtml).join('\n')}</div><div class="files">Files: ${s.files.map(f=>`<code>${esc(f)}</code>`).join(' ')}</div></div>`;
+  }
+  return `<li data-s="${v}"><button type="button" class="sh" aria-expanded="${open}" aria-controls="sb-${s.id}" data-id="${s.id}"><span class="ic" aria-hidden="true">${ic}</span><span><b>${esc(s.name)}</b><span class="d">${esc(s.sub)}</span></span><span class="s">${lab}</span><span class="chev" aria-hidden="true">›</span></button>${body}</li>`}).join('');
+}
+$('stages').addEventListener('click',e=>{
+ const j=e.target.closest('.ch');if(j){const n=j.dataset.j;st.openJobs.has(n)?st.openJobs.delete(n):st.openJobs.add(n);return drawRun()}
+ const b=e.target.closest('.sh');if(!b)return;const id=b.dataset.id;st.auto.delete(id);st.open.has(id)?st.open.delete(id):st.open.add(id);drawRun()});
+$('openAll').addEventListener('click',()=>{STAGES.forEach(s=>st.open.add(s.id));JOBS.forEach(j=>st.openJobs.add(j[0]));drawRun()});
+$('closeAll').addEventListener('click',()=>{st.open.clear();st.auto.clear();st.openJobs.clear();drawRun()});
+$('sc').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||st.busy)return;sc=b.dataset.v;pick('sc',sc)});
+$('speed').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;speed=+b.dataset.v;pick('speed',b.dataset.v)});
+let clockT;
+function log(x,c=''){(st.logs[st.cur]??=[]).push({t:mmss(performance.now()-st.t0),x,c});drawRun()}
+function set(id,v){st.state[id]=v;if(v==='run'){st.cur=id;for(const a of st.auto)st.open.delete(a);st.auto.clear();if(!st.open.has(id)){st.open.add(id);st.auto.add(id)}}drawRun()}
+function tg(t){$('tg').innerHTML=`<b>Telegram · GS Bot</b>${esc(t)}`}
+
+async function run(){
+ if(st.busy)return;st.busy=true;$('run').disabled=true;$('run').textContent='Running…';
+ const n=400+Math.floor(Math.random()*90),sha=Math.random().toString(16).slice(2,9),title=TITLES[sc];
+ Object.assign(st,{state:{},jobs:{},times:{},logs:{},open:new Set(),auto:new Set(),openJobs:new Set(),cur:'pr'});$('tg').innerHTML='';st.t0=performance.now();
+ clearInterval(clockT);clockT=setInterval(()=>$('clock').textContent=mmss(performance.now()-st.t0),200);
+ $('prt').textContent=`#${n} ${title}`;$('prsub').textContent=`${$('sc').querySelector('[aria-pressed=true]').textContent} · opened by the owner · ${sha}`;
+ set('pr','run');log(`PR #${n} opened: ${title}`);await sleep(700);
+ log('branch up to date with main','dim');set('pr','ok');await sleep(350);
+ set('checks','run');log('jobs queued by runner label: pi, pc-ci, GitHub-hosted');
+ for(const [name,w,crucial] of JOBS){
+  const t1=performance.now();st.jobs[name]='run';drawRun();await sleep(crucial?520:300);
+  const tt=mmss(performance.now()-t1).replace(/^00:/,'')+'s';
+  if(sc==='fail'&&name==='Bot tests'){st.jobs[name]='bad';st.times[name]=tt;st.openJobs.add(name);log(`✗ ${name}: 1 test failed`,'bad');
+   set('checks','bad');await sleep(500);log('gate: a crucial check failed, PR held','bad');set('review','skip');
+   tg(`PR #${n} "${title}" is held: Bot tests failed. The log is on the PR.`);return done();}
+  if(sc==='pcoff'&&w==='pc-ci'){st.jobs[name]='skip';st.times[name]='15m';log(`– ${name}: no pc-ci runner for 15 min, skipped (optional)`,'warn');continue}
+  st.jobs[name]='ok';st.times[name]=tt;log(`✓ ${name} · ${w}`,'ok');
+ }
+ set('checks','ok');await sleep(350);
+ set('review','run');log('AI review: reading the diff');await sleep(900);
+ if(sc==='risky'){log('touches deploy and DNS, marked risky','warn');await sleep(600);log('second AI reviewer (1 of 2)…','dim');await sleep(1000);log('second review: no findings','ok')}
+ else log('review: no findings','ok');
+ set('review','ok');await sleep(300);
+ set('merge','run');log('crucial checks green, review clean');await sleep(550);log(`squash-merged #${n} into main as ${sha}`,'ok');set('merge','ok');await sleep(350);
+ set('deploy','run');log('webhook → Pi: main moved, signature valid');await sleep(550);
+ log(`git fast-forward to ${sha}`,'dim');await sleep(350);
+ const svc={clean:'sonarr',risky:'pihole',pcoff:'kometa',rollback:'jellyfin'}[sc];
+ if(sc==='risky'){log('new Pi-hole tested on spare ports','dim');await sleep(500);log('✓ test Pi-hole answers and blocks an ad domain','ok')}
+ log(`docker compose up -d ${svc}`,'dim');await sleep(650);set('deploy','ok');
+ set('health','run');log('comparing with what ran before the deploy');await sleep(950);
+ if(sc==='rollback'){
+  log('✗ jellyfin: restarting (exit 1) after the update','bad');set('health','bad');await sleep(500);
+  log('rolling back to the previous commit','warn');await sleep(850);log('✓ jellyfin running on the previous image','ok');log(`commit ${sha} skipped until main moves on`,'warn');
+  tg(`Deploy ${sha} rolled back: jellyfin didn't come back after the update. The Pi is on the previous commit and everything runs.`);return done();
+ }
+ log('✓ 15 of 15 containers running, bot answering','ok');set('health','ok');
+ tg(`Deployed ${sha}: ${title}. Restarted ${svc}. All 15 containers healthy.`+(sc==='pcoff'?' 3 optional checks were skipped while the PC was off; they run when it\'s back.':''));
+ done();
+}
+function done(){st.busy=false;$('run').disabled=false;$('run').textContent='▶ Run again';clearInterval(clockT);$('clock').textContent=mmss(performance.now()-st.t0)}
+$('run').addEventListener('click',run);
+$('ctaRun').addEventListener('click',()=>setTimeout(run,calm?0:600));
+
+/* ===== 02 · the bot's AI: who it calls, where that runs, and the fallbacks ===== */
+const AN={
+ you:{em:'📱',n:'You',s:'on Telegram',t:'Every command is also a button. Owner-only actions check your Telegram id first.'},
+ gh:{em:'🐙',n:'GitHub',s:'PRs and the review gate',t:'The merge gate runs on the Pi\'s pi-gate runner. It asks Codex to review risky PRs only, and pings Telegram when it holds one.'},
+ bot:{em:'🤖',n:'GS Bot',s:'Python, on the Raspberry Pi',t:'The Telegram bot that runs the Pi. AI requests go through one helper, local_ai.ask(): local model first, Claude only if the PC is off. Claude Code, Codex and Hermes each have their own command.',big:1},
+ pi:{em:'🍓',n:'Pi services',s:'Docker, logs, read-only SSH',t:'What the AI looks at: container logs, health, the repo. Hermes only gets read-only SSH; nothing changes without your ✅.'},
+ ollama:{em:'🔵',n:'Local LLM',s:'Ollama on the gaming PC',k:'local',t:'Free and private. The bot\'s first choice for /ai, log explanations, torrent picks and deploy notes. The bot can wake the PC with Wake-on-LAN.'},
+ hermes:{em:'🧠',n:'Hermes agent',s:'minikube on the gaming PC',k:'local',t:'An IT agent with its own tools. It thinks with local models (a chat model and a coder model) and investigates the Pi over read-only SSH. Offline when the PC is off.'},
+ claudeapi:{em:'🟠',n:'Claude API',s:'Haiku, the cheapest model',k:'paid',t:'The fallback when the PC is off. Replies say "🟠 Claude" so you know it cost a little. Background jobs never use it.'},
+ claudecode:{em:'✳️',n:'Claude Code',s:'CLI on the Pi',k:'sub',t:'/claude hands a job to Claude Code in the repo on the Pi. It reads files and logs, and asks ✅ or ❌ before any change.'},
+ codex:{em:'🟣',n:'Codex',s:'CLI on the Pi, and on GitHub',k:'sub',t:'/codex runs Codex on the Pi and can resume the last chat. On GitHub it reviews risky PRs; when it hits its usage limit, the review runs on the Pi instead.'}
+};
+const AIS=[
+ ['ask','/ai question'],['crash','A container crashes'],['claude','/claude fix'],['codex','/codex'],['hermes','/hermes check'],['bg','Background jobs'],['pr','Risky PR']
+];
+const AT={pc:true,codexlim:false};
+const AE=[['you','bot'],['bot','ollama'],['bot','hermes'],['bot','claudeapi'],['bot','claudecode'],['bot','codex'],['bot','pi'],['hermes','ollama'],['hermes','pi'],['claudecode','pi'],['codex','pi'],['gh','codex'],['gh','claudecode'],['gh','you']];
+function aiSteps(id){
+ const pc=AT.pc,lim=AT.codexlim,S=[];const h=(a,b,t,x)=>S.push({a,b,t,x});
+ const localOrClaude=()=>{if(pc)h('bot','ollama','The local model on the gaming PC answers. <b>Free</b>, marked 🔵 Local.');else{h('bot','ollama','The PC is off, so the local model doesn\'t answer.',1);h('bot','claudeapi','Falls back to the <b>Claude API on Haiku</b>, the cheapest model. Marked 🟠 Claude.')}};
+ if(id==='ask'){h('you','bot','You type <b>/ai</b> with a question.');localOrClaude();h('bot','you','The answer comes back in the chat with its source.')}
+ if(id==='crash'){h('pi','bot','The bot checks every minute and sees a container <b>restarting in a loop</b>.');h('bot','you','It sends an alert with buttons: Explain, Fix with Claude.');h('you','bot','You tap <b>Explain</b>.');h('bot','pi','The bot reads the container\'s last 150 log lines.');localOrClaude();h('bot','you','The likely cause and 2 or 3 fixes, most likely first.')}
+ if(id==='claude'){h('you','bot','You send <b>/claude</b> with what to fix.');h('bot','claudecode','The bot starts <b>Claude Code on the Pi</b>, in the repo.');h('claudecode','pi','It reads files and logs and plans a fix.');h('claudecode','bot','Before any change it asks <b>✅ or ❌</b>.');h('bot','you','You approve; it makes the change and the bot reports what it did.')}
+ if(id==='codex'){h('you','bot','You send <b>/codex</b> with a question.');if(lim){h('bot','codex','The bot runs Codex on the Pi, but Codex answers that its <b>usage limit</b> is reached.',1);h('bot','you','You see that message; /claude and /ai still work.')}else{h('bot','codex','The bot runs <b>Codex on the Pi</b>, resuming your last Codex chat.');h('codex','pi','It reads the code it needs.');h('codex','bot','Codex answers; the bot records its token use.');h('bot','you','The answer lands in the chat.')}}
+ if(id==='hermes'){h('you','bot','You send <b>/hermes</b> or tap 🩺 Check the Pi.');if(pc){h('bot','hermes','The bot passes the question to <b>Hermes</b> on minikube.');h('hermes','ollama','Hermes thinks with <b>local models</b>. Free.');h('hermes','pi','It runs read-only checks over SSH: hardware, then containers.');h('hermes','bot','It reports the real numbers, and changes nothing.');h('bot','you','The report arrives in 3 to 5 short lines.')}else{h('bot','hermes','Hermes is offline: the gaming PC is off.',1);h('bot','you','The bot says so and offers its own ✅ Self-test instead.')}}
+ if(id==='bg'){h('bot','pi','After a deploy the bot reads what changed.');if(pc){h('bot','ollama','A <b>local model</b> writes the deploy note.')}else{h('bot','ollama','The PC is off: no local model.',1);h('bot','claudeapi','Background jobs <b>never</b> fall back to paid Claude, so this is skipped.',1)}h('bot','you',pc?'You get the deploy note.':'You get the plain deploy message, with no AI summary.')}
+ if(id==='pr'){h('gh','codex',lim?'A PR touches deploy, DNS or CI. Codex is at its limit on GitHub, so the merge gate has <b>Codex on the Pi</b> review it.':'A PR touches deploy, DNS or CI. The merge gate on the Pi asks <b>Codex on GitHub</b> to review it.');if(lim)h('gh','claudecode','If that can\'t run either, <b>Claude Code on the Pi</b> reviews it.');h('gh','you','A clean review merges; findings hold the PR and ping you on Telegram.')}
+ return S;
+}
+let aiId='ask',aiStep=-1,aiT=null;
+$('brain').insertAdjacentHTML('beforeend',Object.entries(AN).map(([id,x])=>`<button type="button" class="node ${x.big?'big':''}" style="grid-area:${id}" data-n="${id}" data-k="${x.k||''}" aria-pressed="false"><span class="em" aria-hidden="true">${x.em}</span><span><b>${esc(x.n)}</b><small>${esc(x.s)}</small></span></button>`).join(''));
+$('aisc').innerHTML=AIS.map(([id,n])=>`<button type="button" data-v="${id}" aria-pressed="${id===aiId}">${esc(n)}</button>`).join('');
+$('aitog').innerHTML=`<button type="button" class="tog" data-t="pc" aria-pressed="true"><span class="sw" aria-hidden="true"></span>Gaming PC on</button><button type="button" class="tog" data-t="codexlim" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Codex at its limit</button>`;
+function wires(){
+ const box=$('brain').getBoundingClientRect(),S=aiSteps(aiId);
+ const pt=id=>{const r=$('brain').querySelector(`[data-n="${id}"]`).getBoundingClientRect();return [r.left-box.left+r.width/2,r.top-box.top+r.height/2]};
+ const path=(a,b)=>{const [x1,y1]=pt(a),[x2,y2]=pt(b),mx=(x1+x2)/2;return `M${x1.toFixed(1)},${y1.toFixed(1)} C${mx.toFixed(1)},${y1.toFixed(1)} ${mx.toFixed(1)},${y2.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`};
+ const key=(a,b)=>[a,b].sort().join('|'),cls={};
+ S.forEach((s,i)=>{if(i>aiStep)return;cls[key(s.a,s.b)]=i===aiStep?(s.x?'fail':'hot'):(s.x?'fail':'done')});
+ $('wires').innerHTML=AE.map(([a,b])=>`<path class="edge ${cls[key(a,b)]||''}" d="${path(a,b)}"/>`).join('');
+}
+function aiDraw(){
+ const S=aiSteps(aiId),cur=S[aiStep];
+ $('brain').classList.toggle('lit',aiStep>=0);
+ for(const n of $('brain').querySelectorAll('.node')){const id=n.dataset.n;n.classList.toggle('on',!!cur&&(cur.a===id||cur.b===id)&&!(cur.x&&cur.b===id));n.classList.toggle('off',!!cur&&cur.x&&cur.b===id)}
+ $('hops').innerHTML=S.map((s,i)=>`<li class="${i<aiStep?'past':''} ${i===aiStep?'now':''} ${s.x&&i<=aiStep?'x':''}" data-i="${i}"><span>${s.t}</span></li>`).join('');
+ $('aititle').textContent=AIS.find(x=>x[0]===aiId)[1];
+ wires();
+}
+function aiStop(){clearTimeout(aiT);aiT=null;$('aiplay').textContent='▶ Play'}
+function aiPlay(){aiStop();aiStep=-1;const S=aiSteps(aiId);$('aiplay').textContent='■ Stop';
+ const next=()=>{aiStep++;aiDraw();if(aiStep<S.length-1)aiT=setTimeout(next,(calm?500:1300)/speed);else{aiT=null;$('aiplay').textContent='▶ Play again'}};next()}
+function aiNode(id){const x=AN[id];for(const n of $('brain').querySelectorAll('.node'))n.setAttribute('aria-pressed',String(n.dataset.n===id));
+ const uses=AIS.filter(([s])=>aiSteps(s).some(st=>st.a===id||st.b===id)).map(x=>x[1]);
+ $('aiinfo').innerHTML=`<h3>${x.em} ${esc(x.n)}</h3><small>${esc(x.s)}</small><p style="margin-top:8px">${esc(x.t)}</p>${uses.length?`<small>Shows up in: ${uses.map(esc).join(', ')}</small>`:''}`}
+$('aisc').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;aiId=b.dataset.v;pick('aisc',aiId);aiPlay()});
+$('aitog').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(!b)return;const k=b.dataset.t;AT[k]=!AT[k];b.setAttribute('aria-pressed',String(AT[k]));if(k==='pc')b.lastChild.textContent=AT.pc?'Gaming PC on':'Gaming PC off';aiPlay()});
+$('aiplay').addEventListener('click',()=>{aiT?aiStop():aiPlay()});
+$('hops').addEventListener('click',e=>{const li=e.target.closest('li');if(!li)return;aiStop();aiStep=+li.dataset.i;aiDraw()});
+$('brain').addEventListener('click',e=>{const n=e.target.closest('.node');if(n)aiNode(n.dataset.n)});
+if(window.ResizeObserver){const aiRO=new ResizeObserver(()=>wires());aiRO.observe($('brain'))}else addEventListener('resize',wires);
+aiNode('bot');aiDraw();
+let aiSeen=false;new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting&&!aiSeen){aiSeen=true;aiPlay()}},{threshold:.35}).observe($('brain'));
+
+/* ===== 03 · runner fleet simulation ===== */
+const MACH=[['pc','Gaming PC'],['pad','NPU laptop'],['gh','GitHub-hosted']];
+const on={pc:true,pad:true,gh:true,pi:true};
+const RUN=[
+ {id:'pi',label:'pi',host:'Raspberry Pi',m:'pi',slots:1,note:'crucial checks, one at a time'},
+ {id:'pi-gate',label:'pi-gate',host:'Raspberry Pi',m:'pi',slots:1,note:'AI review and merge gate'},
+ {id:'pad-ci',label:'pad-ci',host:'NPU laptop',m:'pad',slots:2,note:'scripts check while it\'s on'},
+ {id:'pc-ci',label:'pc-ci',host:'Gaming PC',m:'pc',slots:3,note:'optional checks'},
+ {id:'pc-ci-dep',label:'pc-ci-dep',host:'Gaming PC',m:'pc',slots:1,note:'Dependabot only, wiped after each job'},
+ {id:'hermes-pc',label:'hermes-pc',host:'Gaming PC',m:'pc',slots:1,note:'Hermes health checks'},
+ {id:'gh',label:'ubuntu-24.04',host:'GitHub-hosted',m:'gh',slots:3,note:'smoke tests, images, Pages'}
+];
+for(const r of RUN){r.busy=Array(r.slots).fill(null);r.done=0}
+const F={q:[],running:0,done:0,min:9*60,pr:500,prs:{}};
+const OPT_WAIT=15;
+function route(j){
+ if(j.dep&&!j.gate)return'pc-ci-dep';
+ if(j.k==='scripts')return on.pad?'pad-ci':'pi';
+ if(j.k==='hosted')return on.gh?'gh':'pc-ci';
+ return j.k;
+}
+const PRJOBS=[['scripts','Pi checks · scripts',1,5],['pi','secret scan',1,3],['pi','picc tests',1,3],['pi','bot tests',1,6],['pc-ci','bot compiles',0,2],['pc-ci','Helm render',0,3],['pc-ci','Terraform validate',0,2],['hosted','compose smoke test',0,6]];
+const clockStr=()=>String(Math.floor(F.min/60)%24).padStart(2,'0')+':'+String(F.min%60).padStart(2,'0');
+function feed(t,c=''){const l=$('feed');if(l.dataset.fresh!=='0'){l.innerHTML='';l.dataset.fresh='0'}l.insertAdjacentHTML('beforeend',`<div><span class="ts">${clockStr()}</span> <span class="${c}">${esc(t)}</span></div>`);while(l.children.length>12)l.firstElementChild.remove()}
+function send(kind){
+ if(kind==='hermes'){F.q.push({k:'hermes-pc',name:'Hermes answers?',pr:0,crucial:0,len:3,wait:0,hermes:1});feed('hourly Hermes health check queued','dim');return draw()}
+ const n=++F.pr,dep=kind==='dep';
+ F.prs[n]={dep,left:0};
+ for(const [k,name,crucial,len] of PRJOBS){F.q.push({k,name,pr:n,crucial,len,wait:0,dep});F.prs[n].left++}
+ feed(`PR #${n} opened${dep?' by Dependabot':''}: ${PRJOBS.length} jobs queued`);
+ draw();
+}
+function step(){
+ F.min++;
+ for(const r of RUN)r.busy=r.busy.map(j=>{if(j&&!on[r.m]){feed(`${r.label} went offline: "${j.name}" back in the queue`,'warn');j.p=0;F.q.unshift(j);F.running--;return null}return j});
+ for(const r of RUN)r.busy=r.busy.map(j=>{if(!j)return null;j.p++;if(j.p<j.len)return j;F.running--;F.done++;r.done++;finish(j,'ok',r);return null});
+ const keep=[];
+ for(const j of F.q){
+  const r=RUN.find(x=>x.id===route(j));
+  const free=on[r.m]?r.busy.indexOf(null):-1;
+  if(free>-1){j.p=0;r.busy[free]=j;F.running++;feed(`${r.label} picked up "${j.name}"${j.pr?` (#${j.pr})`:''}`,'dim');continue}
+  j.wait++;
+  if(!j.crucial&&!j.dep&&j.wait>=OPT_WAIT){finish(j,'skip');continue}
+  keep.push(j);
+ }
+ F.q=keep;
+ for(const [n,p] of Object.entries(F.prs)){
+  if(p.left===0&&!p.gated){p.gated=true;F.q.push({k:'pi-gate',name:'AI review and gate',pr:+n,crucial:1,len:2,wait:0,gate:1,dep:p.dep})}
+ }
+ draw();
+}
+function finish(j,how,r){
+ if(j.gate){const p=F.prs[j.pr];feed(p.dep?`#${j.pr}: checks green, waits for a person (Dependabot never auto-merges)`:`#${j.pr}: review clean, merged and deployed`,'ok');delete F.prs[j.pr];return}
+ if(j.hermes){feed(how==='skip'?'Hermes check skipped: the gaming PC is off':'✓ Hermes answered in 41 s',how==='skip'?'warn':'ok');return}
+ if(how==='skip')feed(`"${j.name}" (#${j.pr}) skipped: no ${route(j)} runner for ${OPT_WAIT} min, optional`,'warn');
+ else if(r.m==='gh')feed(`✓ ${j.name} on GitHub-hosted (#${j.pr})`,'ok');
+ if(F.prs[j.pr])F.prs[j.pr].left--;
+}
+function draw(){
+ $('fleet').innerHTML=RUN.map(r=>{const off=!on[r.m];const busy=r.busy.some(Boolean);
+  return `<div class="runner ${off?'off':''} ${busy?'busy':''}"><div class="top"><b>${esc(r.label)}</b><span class="pill ${r.m==='gh'?'gh':'home'}">${off?'offline':busy?'busy':'idle'}</span></div><small>${esc(r.host)} · ${esc(r.note)}</small><div class="slots">${r.busy.map(j=>j?`<div class="slot busy">${esc(j.name)}${j.pr?` · #${j.pr}`:''}<div class="bar"><div style="width:${Math.round(j.p/j.len*100)}%"></div></div></div>`:`<div class="slot">${off?'—':'idle'}</div>`).join('')}</div><span class="meta">${r.done} job${r.done===1?'':'s'} done</span></div>`}).join('');
+ $('queue').innerHTML=F.q.length?F.q.slice(0,8).map(j=>{const r=RUN.find(x=>x.id===route(j));const wait=!on[r.m];return `<li><span>${esc(j.name)}${j.pr?` <small>#${j.pr}</small>`:''}</span><span class="w">${wait?'waiting for ':''}${esc(r.label)}${wait&&!j.crucial&&!j.dep?` · skip in ${OPT_WAIT-j.wait}m`:''}</span></li>`}).join('')+(F.q.length>8?`<li class="empty">and ${F.q.length-8} more</li>`:''):'<li class="empty">Queue is empty</li>';
+ $('simclock').textContent=clockStr();
+ $('simstat').textContent=`${F.q.length} queued · ${F.running} running · ${F.done} done`;
+}
+$('toggles').innerHTML=MACH.map(([id,n])=>`<button type="button" class="tog" data-m="${id}" aria-pressed="true"><span class="sw" aria-hidden="true"></span>${esc(n)}</button>`).join('');
+$('toggles').addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(!b)return;const m=b.dataset.m;on[m]=!on[m];b.setAttribute('aria-pressed',String(on[m]));
+ const msg={pc:on.pc?'Gaming PC is back: optional checks run again':'Gaming PC switched off: optional checks wait, then skip',pad:on.pad?'NPU laptop online: the switch sends the scripts check to pad-ci':'NPU laptop off: the switch sends the scripts check back to the Pi',gh:on.gh?'Probe: GitHub takes hosted jobs again, switching back':'GitHub refuses hosted jobs: the switch moves them to pc-ci'}[m];
+ feed(msg,'warn');draw()});
+document.querySelectorAll('[data-send]').forEach(b=>b.addEventListener('click',()=>send(b.dataset.send)));
+$('burst').addEventListener('click',()=>{for(let i=0;i<5;i++)send(i===2?'dep':'pr')});
+$('clearfeed').addEventListener('click',()=>{$('feed').innerHTML=''});
+draw();
+let simT=null;
+new IntersectionObserver(es=>{for(const e of es){if(e.isIntersecting&&!simT)simT=setInterval(step,calm?900:650);if(!e.isIntersecting&&simT){clearInterval(simT);simT=null}}}).observe($('runners'));
+
+/* ===== 03 · lab map ===== */
+const Z=[
+ {id:'pi',cls:'pi',name:'Raspberry Pi',sub:'Always on. Runs the house.',parts:[
+  ['gsbot','GS Bot','core','The Telegram bot that runs the Pi: downloads, VPN, streams, alerts, fixes, AI helpers and CI switches. Every command is also a button.'],
+  ['deploy','Deploy webhook','','Gets the signed push from GitHub and runs pi-deploy.sh: fast-forward, apply what changed, health check, roll back if needed.'],
+  ['rpi','runner pi','run','Crucial checks: scripts, secret scan, Pi-hole lists, picc, bot tests. One job at a time, no Docker, no sudo.'],
+  ['rgate','runner pi-gate','run','A separate runner user for the merge gate and AI review, so a long test never blocks a merge.'],
+  ['media','Plex · Jellyfin · Kometa','','Media servers and their collections.'],
+  ['arr','Sonarr · Radarr · Bazarr','','Find, rename and subtitle shows and films.'],
+  ['dl','qBittorrent · Jackett via VPN','','Downloads leave only through the VPN, with a kill switch.'],
+  ['pihole','Pi-hole','','DNS and ad blocking. Each new version is tested on spare ports first.'],
+  ['claude','Claude Code on the Pi','','/claude in GS Bot hands a job to Claude Code, with ✅ or ❌ before any change.'],
+  ['kdb','kagent-db','','Postgres with pgvector: the Hermes agent\'s memory.']]},
+ {id:'cloud',name:'Cloud',sub:'No ports open at home.',parts:[
+  ['gh','GitHub repo','core','The source of truth: workflows, Dependabot, and the repo variables the CI switches flip.'],
+  ['ghh','GitHub-hosted runners','run','Smoke tests, image builds and this page. If GitHub refuses hosted jobs, a switch moves them home until a probe sees them work.'],
+  ['tg','Telegram','','Where you talk to GS Bot and where every alert lands.'],
+  ['sb','Seedbox','','Downloads and seeds for private trackers. The Pi pulls finished files home over SFTP.'],
+  ['cf','Cloudflare Tunnel','','Jellyfin from outside, with no open ports on the router.'],
+  ['ai','AI APIs','','The PR reviewer and the docs sync run on cheap models that still do the job.']]},
+ {id:'pc',name:'Gaming PC',sub:'GPU. Often off.',parts:[
+  ['rpc','runners pc-ci','run','Optional checks (Helm, Terraform, bot compile), the deploy trigger and the docs sync. Skipped after 15 minutes when the PC is off.'],
+  ['rdep','runners pc-ci-dep','run','Throwaway runners for Dependabot\'s PRs: outside code never runs on the Pi.'],
+  ['rhpc','runner hermes-pc','run','The only runner that can see minikube, for Hermes health checks.'],
+  ['ollama','Ollama','','Local models on the GPU. GS Bot\'s /ai uses it first and falls back to the cloud.'],
+  ['hermes','Hermes agent','','An IT agent on minikube, deployed by Argo CD. It investigates the Pi over read-only SSH and asks before any fix.']]},
+ {id:'pad',name:'NPU laptop',sub:'WSL. On most days.',parts:[
+  ['rpad','runner pad-ci','run','Takes the scripts check off the Pi while it\'s on. Off: a switch sends it back to the Pi.']]}
+];
+const P=[
+ ['pr','A pull request',['gh','rpi','rpad','rpc','rdep','ghh','rgate','ai','tg'],['GitHub queues each job by runner label.','The Pi takes the crucial checks; the NPU laptop takes the scripts check while it\'s on.','The gaming PC runs optional checks; Dependabot\'s PRs get its throwaway runners.','GitHub-hosted runners start the containers the PR touches.','pi-gate runs the AI review and gate, then merges or holds.','A held PR reaches you on Telegram.']],
+ ['deploy','A deploy',['gh','rpc','deploy','media','arr','dl','pihole','gsbot','tg'],['main moves on GitHub.','A pc-ci runner sends the signed webhook to the Pi.','pi-deploy.sh applies only what changed.','The health check compares with before and rolls back if needed.','GS Bot reports what changed.']],
+ ['download','A download',['tg','gsbot','arr','dl','sb','media','cf'],['You ask GS Bot for a show.','Sonarr or Radarr picks a release through Jackett.','Private-tracker torrents go to the seedbox, the rest to qBittorrent behind the VPN.','The Pi pulls finished files home and imports them.','You watch at home, or from outside through the tunnel.']],
+ ['fix','Something breaks',['gsbot','tg','hermes','ollama','kdb','claude'],['GS Bot spots a crash loop or missing drive within a minute.','You get the likely cause on Telegram, with buttons to fix it.','Or ask Hermes, which investigates over read-only SSH with local models.','Or hand it to Claude Code on the Pi. Nothing changes before your ✅.']],
+ ['switch','CI switches',['tg','gsbot','gh','ghh','rpi','rpad','rpc'],['/ghr shows every runner, its last job and a failed step\'s log.','/features flips the repo\'s CI settings as repo variables.','If GitHub refuses hosted jobs, they move home, and back once a probe works.','If the NPU laptop goes off, the scripts check moves back to the Pi.']]
+];
+const ALL=Object.fromEntries(Z.flatMap(z=>z.parts.map(p=>[p[0],{name:p[1],t:p[3],z:z.name}])));
+$('arch').innerHTML=Z.map(z=>`<div class="zone ${z.cls||''}"><h3>${esc(z.name)}<small>${esc(z.sub)}</small></h3><div class="chips">${z.parts.map(([id,n,k])=>`<button type="button" class="chip ${k}" data-p="${id}" aria-pressed="false">${esc(n)}</button>`).join('')}</div></div>`).join('')+'<p class="lan">Pi, gaming PC and NPU laptop share the home network. Nothing at home is reachable from the internet except through the tunnel. Orange chips are runners.</p>';
+$('paths').innerHTML=P.map(([id,n])=>`<button type="button" data-v="${id}" aria-pressed="false">${esc(n)}</button>`).join('');
+let pathT;
+function path(id){const p=P.find(x=>x[0]===id);$('arch').classList.add('lit');pick('paths',id);
+ const chips=[...$('arch').querySelectorAll('.chip')];for(const b of chips)b.classList.remove('on');
+ clearTimeout(pathT);let i=0;const next=()=>{const c=chips.find(b=>b.dataset.p===p[2][i]);if(c)c.classList.add('on');if(++i<p[2].length)pathT=setTimeout(next,calm?0:110)};next();
+ $('pathinfo').innerHTML=`<h3>${esc(p[1])}</h3><ol class="steps">${p[3].map(t=>`<li>${esc(t)}</li>`).join('')}</ol>`}
+function part(id){const x=ALL[id];for(const b of $('arch').querySelectorAll('.chip'))b.setAttribute('aria-pressed',String(b.dataset.p===id));
+ let h=`<h3>${esc(x.name)}</h3><small>${esc(x.z)}</small><p style="margin-top:6px">${esc(x.t)}</p>`;
+ if(id==='gsbot')h+=`<div class="chat"><span class="me">/ghr</span><span class="bot">GitHub runners
+🟢 pi · idle · last job Pi checks ✓
+🟢 pi-gate · running ai-review
+🟢 pad-ci · idle · scripts ✓
+⚪ pc-ci · offline since 01:12
+🟢 GitHub-hosted · taking jobs</span><span class="me">/status</span><span class="bot">🍓 Up 9 days · 54 °C · 15 of 15 containers running · VPN connected</span></div><small style="display:block;margin-top:6px">Made-up replies.</small>`;
+ $('partinfo').innerHTML=h}
+$('paths').addEventListener('click',e=>{const b=e.target.closest('[data-v]');if(b)path(b.dataset.v)});
+$('arch').addEventListener('click',e=>{const b=e.target.closest('.chip');if(b)part(b.dataset.p)});
+path('pr');part('gsbot');
+
+/* ===== 04 · picc-style dashboard ===== */
+const C=[['gluetun','VPN gateway'],['qbittorrent','downloads'],['jackett','indexers'],['flaresolverr','indexers'],['sonarr','media'],['radarr','media'],['bazarr','media'],['plex','streaming'],['jellyfin','streaming'],['kometa','media'],['pihole','DNS'],['cloudflared','tunnel'],['watchsync','media'],['kagent-db','agent'],['watchtower','updates']].map(([n,g],i)=>({n,g,state:'running',up:3+(i%4),mem:[90,180,140,120,410,380,160,820,760,70,95,30,45,210,25][i],cpu:0}));
+const SV=[['gsbot','GS Bot, the Telegram bot'],['pi-github-webhook','deploy webhook'],['actions-runner (pi)','CI runner, crucial checks'],['actions-runner (pi-gate)','CI runner, merge gate'],['seedbox-sync.timer','seedbox copies, every 2 min']];
+const JB=[['Deploy fallback check','every 5 min','in 3 min'],['GS Bot availability check','every 2 min','in 1 min'],['Auto-diagnose','every minute','in 20 s'],['Pi-hole lists check','each deploy','next deploy'],['Kometa collections','daily 03:00','in 14 h'],['ci-weekly report','Sun 06:00 UTC','in 2 days']].map(([n,w,x])=>({n,w,x,paused:false}));
+const H={cpu:18,temp:54,mem:3.1},hist=Array(30).fill(18);
+let tab='c';
+function meters(){
+ const running=C.filter(c=>c.state==='running').length;
+ const m=[['CPU',H.cpu.toFixed(0)+'%',H.cpu,H.cpu>70],['Temperature',H.temp.toFixed(0)+' °C',(H.temp-30)*1.6,H.temp>65],['Memory free',H.mem.toFixed(1)+' of 8 GB',H.mem/8*100,H.mem<1],['Containers',running+' of '+C.length,running/C.length*100,running<C.length]];
+ $('meters').innerHTML=m.map(([k,v,p,hot])=>`<div class="meter"><small>${k}</small><strong>${v}</strong><div class="bar ${hot?'hot':''}"><div style="width:${Math.min(100,p).toFixed(0)}%"></div></div></div>`).join('');
+ const pts=hist.map((v,i)=>`${(i/(hist.length-1)*300).toFixed(1)},${(54-v/50*50).toFixed(1)}`).join(' ');
+ $('spark').innerHTML=`<polyline points="0,56 ${pts} 300,56" fill="#a9e8ce22" stroke="none"/><polyline points="${pts}" fill="none" stroke="#a9e8ce" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+}
+$('disks').innerHTML=[['/','18 of 58 GB',31],['/mnt/HDD','1.65 of 1.83 TB',90],['/storage','5.2 of 7.3 TB',71]].map(([d,t,p])=>`<div class="disk"><p><code>${d}</code><span>${t}</span></p><div class="bar ${p>85?'hot':''}"><div style="width:${p}%"></div></div></div>`).join('');
+function upline(){const p=LIVE&&LIVE.pi;if(p){const t=[p.up_days!=null&&`up ${p.up_days} days`,p.temp_c!=null&&`${p.temp_c} °C`,p.containers_total&&`${p.containers_running} of ${p.containers_total} containers running`].filter(Boolean).join(' · ');$('up').textContent=`Live from the Pi: ${t}. The tables are demo data.`;return}
+ const r=C.filter(c=>c.state==='running').length;$('up').textContent=`Up 9 days, 4 hours · ${r} of ${C.length} containers · ${SV.length} services`}
+function table(){
+ let h='';
+ if(tab==='c')h='<thead><tr><th>Container</th><th>Group</th><th>State</th><th>CPU · memory</th><th>Action</th></tr></thead><tbody>'+C.map((c,i)=>`<tr><td>${c.n}</td><td>${c.g}</td><td><span class="dot ${c.state==='running'?'ok':c.state==='restarting'?'run':'bad'}"></span>${c.state==='running'?(c.up?'Up '+c.up+' days':'Up seconds'):c.state==='restarting'?'Restarting':'Exited (0)'}</td><td>${c.state==='running'?c.cpu.toFixed(1)+'% · '+c.mem+' MiB':'–'}</td><td>${c.state==='exited'?`<button type="button" data-a="start" data-i="${i}">Start</button>`:`<button type="button" data-a="restart" data-i="${i}">Restart</button> <button type="button" data-a="stop" data-i="${i}">Stop</button>`}</td></tr>`).join('')+'</tbody>';
+ if(tab==='s')h='<thead><tr><th>Service</th><th>What</th><th>State</th></tr></thead><tbody>'+SV.map(([n,d])=>`<tr><td>${n}</td><td>${d}</td><td><span class="dot ok"></span>active (running)</td></tr>`).join('')+'</tbody>';
+ if(tab==='j')h='<thead><tr><th>Timer</th><th>When</th><th>Next</th><th>Action</th></tr></thead><tbody>'+JB.map((j,i)=>`<tr><td>${j.n}</td><td>${j.w}</td><td>${j.paused?'paused':j.x}</td><td><button type="button" data-a="pause" data-i="${i}">${j.paused?'Resume':'Pause'}</button></td></tr>`).join('')+'</tbody>';
+ $('tbl').innerHTML=h;upline();
+}
+$('tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;tab=b.dataset.t;pick('tabs',tab);table()});
+$('tbl').addEventListener('click',e=>{const b=e.target.closest('button[data-a]');if(!b)return;const i=+b.dataset.i,a=b.dataset.a;
+ if(a==='pause'){JB[i].paused=!JB[i].paused;toast(`${JB[i].n} ${JB[i].paused?'paused':'resumed'}`);return table()}
+ const c=C[i];
+ if(a==='stop'){c.state='exited';table();meters();return toast(`${c.n} stopped. GS Bot would alert after two failed checks.`)}
+ c.state='restarting';table();meters();toast(`Restarting ${c.n}…`);
+ setTimeout(()=>{c.state='running';c.up=0;table();meters();toast(`${c.n} is back up`)},calm?300:1400)});
+function tick(){const r=(a,b)=>a+Math.random()*(b-a);H.cpu=Math.max(4,Math.min(48,H.cpu+r(-6,6)));hist.push(H.cpu);hist.shift();H.temp=LIVE&&LIVE.pi&&LIVE.pi.temp_c!=null?LIVE.pi.temp_c+r(-.4,.4):r(48,61);H.mem=r(2.5,3.5);for(const c of C)c.cpu=c.state==='running'?r(0,4):0;meters();if(tab==='c'&&!$('tbl').contains(document.activeElement))table()}
+tick();table();setInterval(tick,calm?8000:2000);
+
+/* ===== 05 · automations ===== */
+const A=[
+ ['docs-sync','after each merge','ci ai','Keeps the docs in step with the code.','An AI checks whether the docs still match the change and opens a small docs-only PR when they don\'t. It runs on the cheapest model that does the job.'],
+ ['ci-alert','check fails on main','ci','Pings Telegram when an optional check fails after merging.','Catches checks that were skipped while the PC was off and failed once they ran.'],
+ ['ci-weekly','Sun 06:00 UTC','ci','One short CI health report a week.','PRs the gate holds, flaky checks, skipped PC checks, runners with no jobs.'],
+ ['issue-first-look','each new issue','ci ai','Answers a new issue within minutes.','A first comment with a summary, the likely cause with file and line pointers, and a next step.'],
+ ['hermes-image','on merge','ci','Ships the AI agent\'s tool server.','Builds the image, pins the new tag in the manifests, and Argo CD rolls it out.'],
+ ['hermes-health','hourly','ci ai','Checks the local AI agent really answers.','Fixes a broken model link itself and reports when it goes down or comes back.'],
+ ['Dependabot','weekly','ci','One grouped PR for pinned images.','Tested on throwaway runners before anything reaches the Pi. Never auto-merged.'],
+ ['Seedbox sync','every 2 min','pi','Brings finished downloads home.','Pulls files from the seedbox over SFTP; Sonarr and Radarr import them with a rename.'],
+ ['Runner probe','when needed','ci pi','Moves hosted jobs home and back.','When GitHub refuses hosted jobs, it checks quietly until they work, then switches back and restarts waiting runs.'],
+ ['GS Bot alerts','every 2 min','pi','Messages you when something stops answering.','After two failed checks in a row, and again when it\'s back, with how long it was down.']
+];
+$('autos').innerHTML=A.map(([n,w,tags,short,long])=>`<div class="panel auto" data-tags="${tags}"><h3><span>${esc(n)}</span><span class="when">${esc(w)}</span></h3><p>${esc(short)}</p><details><summary>How</summary><div>${esc(long)}</div></details></div>`).join('');
+$('afilter').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const f=b.dataset.f;pick('afilter',f);
+ for(const c of $('autos').children)c.hidden=!(f==='all'||c.dataset.tags.split(' ').includes(f))});
+
+/* ===== 06 · delivery figures: made up, or live when live.json loads ===== */
+const D=[3,5,2,6,4,1,0,4,7,3,5,2,4,6],FAIL=[8,3],LEAD=[24,19,31,22,18,40,0,21,26,17,23,28,20,19];
+const DAYN=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+let range=14;
+function dayName(k){if(!LIVE)return `${DAYN[k%7]}, day ${k+1}`;const g=new Date(LIVE.generated.replace('Z',':00Z'));g.setUTCDate(g.getUTCDate()-(LIVE.days-1-k));return g.toLocaleDateString('en',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'})}
+function metrics(){
+ const src=LIVE?LIVE.deploys:D,r=Math.min(range,src.length),d=src.slice(-r),off=src.length-r,tot=d.reduce((a,b)=>a+b,0);
+ let cards;
+ if(LIVE){const c=LIVE.ci,n=LIVE.days,f=(v,u)=>v==null?'–':v+u;
+  cards=[[tot,'PRs merged and deployed',`last ${r} days`],[f(LIVE.lead_minutes_median,' min'),'median PR open to merged',`last ${n} days`],[f(c.success_pct,'%'),`of ${c.runs} CI runs passed`,`last ${n} days`],[f(c.median_minutes,' min'),'median CI run',`last ${n} days`]];
+ }else{const fails=FAIL.filter(i=>i>=off).length,lead=LEAD.slice(-r).filter(Boolean).sort((a,b)=>a-b);
+  cards=[[tot,'deploys',`last ${r} days`],[lead[Math.floor(lead.length/2)]+' min','median PR to running',`last ${r} days`],[(tot?+(fails/tot*100).toFixed(1):0)+'%','deploys rolled back',`last ${r} days`],['3 min','median time to roll back',`last ${r} days`]];}
+ $('dora').innerHTML=cards.map(([v,l,w])=>`<div class="panel"><strong>${esc(v)}</strong><small>${esc(l)} · ${esc(w)}</small></div>`).join('');
+ const mx=Math.max(1,...d);
+ $('days').innerHTML=d.map((v,i)=>{const k=i+off,f=!LIVE&&FAIL.includes(k);return `<button type="button" class="${f?'fail':''}" style="height:${Math.max(3,v/mx*100)}%" data-i="${k}" aria-pressed="false" aria-label="${esc(dayName(k))}: ${v} deploys${f?', one rolled back':''}"></button>`}).join('');
+ $('dayinfo').textContent='Tap a bar to see that day.';
+}
+$('days').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const k=+b.dataset.i;for(const x of $('days').children)x.setAttribute('aria-pressed',String(x===b));
+ if(LIVE){const v=LIVE.deploys[k];$('dayinfo').textContent=`${dayName(k)}: ${v?`${v} PR${v>1?'s':''} merged and deployed to the Pi.`:'nothing merged.'}`;return}
+ $('dayinfo').textContent=D[k]?`${dayName(k)}: ${D[k]} deploy${D[k]>1?'s':''}, median ${LEAD[k]} min from PR to Pi${FAIL.includes(k)?'. One broke its health check and rolled back in 3 min.':'.'}`:`${dayName(k)}: no merges, nothing deployed.`});
+$('range').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;range=+b.dataset.v;pick('range',b.dataset.v);metrics()});
+
+/* ===== live data: a small snapshot of real, non-identifying figures (.github/scripts/live-snapshot.py) ===== */
+const num=(v,lo,hi,int,nul)=>(v===null&&nul)||(typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi&&(!int||Number.isInteger(v)));
+function validLive(s){
+ try{
+  const only=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).every(k=>keys.includes(k));
+  if(!only(s,['v','generated','days','deploys','lead_minutes_median','ci','pi'])||s.v!==1)return false;
+  if(typeof s.generated!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/.test(s.generated)||!num(s.days,1,31,1))return false;
+  if(!Array.isArray(s.deploys)||s.deploys.length!==s.days||!s.deploys.every(n=>num(n,0,500,1)))return false;
+  if(!num(s.lead_minutes_median,0,525600,1,1)||!only(s.ci,['runs','success_pct','median_minutes']))return false;
+  if(!num(s.ci.runs,0,1e5,1)||!num(s.ci.success_pct??null,0,100,0,1)||!num(s.ci.median_minutes??null,0,1440,0,1))return false;
+  if(s.pi!==undefined){const p=s.pi;if(!only(p,['up_days','temp_c','containers_running','containers_total']))return false;
+   if(p.up_days!==undefined&&!num(p.up_days,0,3650))return false;if(p.temp_c!==undefined&&!num(p.temp_c,-40,120,1))return false;
+   for(const k of ['containers_running','containers_total'])if(p[k]!==undefined&&!num(p[k],0,500,1))return false}
+  return true}catch{return false}
+}
+function applyLive(s){
+ LIVE=s;
+ const age=Math.max(0,Math.round((Date.now()-Date.parse(s.generated.replace('Z',':00Z')))/60000));
+ const ago=age<60?`${age} min ago`:age<2880?`${Math.round(age/60)} h ago`:`${Math.round(age/1440)} days ago`;
+ const b=$('liveBadge');b.innerHTML=`<span class="dot ${age<720?'ok':'run'}"></span>Live data · updated ${esc(ago)}`;b.title='Real figures from the repo\'s CI and the Pi, counts only';
+ $('mlead').textContent=`Real figures from the repo's CI, refreshed a few times a day (last update ${ago}).`;
+ const p=s.pi||{};
+ STATS=[[p.containers_running??15,'',p.containers_running!=null?'containers running on the Pi now':'containers on the Pi'],[9,'','CI runners, home and cloud'],[s.lead_minutes_median??22,' min',s.lead_minutes_median!=null?'median PR open to merged':'median PR to running on the Pi'],[0,'','manual deploys']];
+ drawStats();if(statsSeen&&!calm)for(const el of $('stats').querySelectorAll('strong[data-v]'))countUp(el);
+ metrics();upline();meters();
+}
+async function loadLive(){
+ const urls=['live.json'];
+ if(gm&&grepo)urls.push(`https://raw.githubusercontent.com/${encodeURIComponent(gm[1])}/${encodeURIComponent(grepo)}/live-data/live.json`);
+ for(const u of urls){
+  try{const ac=new AbortController(),t=setTimeout(()=>ac.abort(),6000);
+   const r=await fetch(u,{cache:'no-store',signal:ac.signal});clearTimeout(t);
+   if(!r.ok)continue;const s=await r.json();if(validLive(s)){applyLive(s);return}}catch{}
+ }
+}
+metrics();loadLive();
+
+drawRun();
+}
+</script>
+</body>
+</html>

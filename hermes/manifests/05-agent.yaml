@@ -1,0 +1,26 @@
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: hermes
+  namespace: kagent
+spec:
+  template:
+    ref:
+      name: hermes-it
+  harnessRef:
+    name: hermes-harness
+---
+# The Coder (04-agenttemplate.yaml: coder-it): small fixes to the bot's code, as pull requests that
+# The owner approves. The Telegram bot's /hermes status picks which agent gets the owner's messages; automatic
+# alerts always go to hermes.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: coder
+  namespace: kagent
+spec:
+  template:
+    ref:
+      name: coder-it
+  harnessRef:
+    name: hermes-harness

@@ -1,0 +1,39 @@
+# The Telegram bot must compile: a syntax error that reaches main is auto-deployed
+# to the Pi, kills the bot, and with it Telegram access (CLAUDE.md).
+# Runs on the PC's own runners (hermes/ci/install-ci-runner.sh, label pc-ci; Dependabot's PRs on pc-ci-dep); Python 3.11 comes from uv.
+name: Bot compiles
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request:
+#    paths:
+#      - scripts/gsbot/**
+#      - scripts/*.sh
+#      - .github/workflows/bot-check.yml
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+# uv's own Python, never the PC's system Python and its packages.
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  compile:
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
+    steps:
+      - uses: actions/checkout@v7
+      - name: py_compile
+        working-directory: scripts/gsbot
+        run: uv run --no-project --python 3.11 python -m py_compile *.py && echo "all $(ls *.py | wc -l) modules compile"
+      - name: Run bot tests
+        working-directory: scripts/gsbot
+        run: uv run --no-project --python 3.11 --with python-telegram-bot python -m unittest discover -s tests -v
+      - name: shell scripts parse
+        run: |
+          for f in scripts/gsbot/*.sh scripts/*.sh; do
+            bash -n "$f" || exit 1
+            echo "ok $f"
+          done

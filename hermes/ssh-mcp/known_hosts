@@ -1,0 +1,3 @@
+# The Pi's SSH host key, so Hermes only talks to the real Pi.
+# Fill it on your own machine (never commit someone else's):
+#   ssh-keyscan -t ed25519 <pi-address> > hermes/ssh-mcp/known_hosts

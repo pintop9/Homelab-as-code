@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# ==============================================================================
+#  pc-power: what the Pi's bot (/pc) may do on Pop!_OS. Installed by pc/install-linux.sh as
+#  /usr/local/sbin/pc-power, run through sudo by the bot's SSH key (forced command, so the
+#  key can run nothing else). One argument, from a fixed list:
+#    status | reboot-windows | reboot-linux | reboot | shutdown
+#  Answers one line: "OK …" or "ERR …".
+#  reboot-windows sets the firmware's one-time BootNext to Windows Boot Manager (efibootmgr),
+#  so the normal boot order is unchanged.
+# ==============================================================================
+set -uo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+later() { systemd-run --quiet --on-active=3 --timer-property=AccuracySec=1s systemctl "$1" >/dev/null 2>&1 \
+          || { (sleep 3; systemctl "$1") >/dev/null 2>&1 & }; }
+
+case "${1:-status}" in
+  status)
+    . /etc/os-release 2>/dev/null
+    echo "OK ${PRETTY_NAME:-Linux}, $(uptime -p 2>/dev/null || true)" ;;
+  reboot-windows)
+    num=$(efibootmgr 2>/dev/null | sed -nE 's/^Boot([0-9A-Fa-f]{4})\*? +Windows Boot Manager.*/\1/p' | head -1)
+    [[ -n "$num" ]] || { echo "ERR no 'Windows Boot Manager' firmware entry (efibootmgr)"; exit 1; }
+    efibootmgr -q -n "$num" || { echo "ERR efibootmgr couldn't set BootNext"; exit 1; }
+    echo "OK BootNext=$num (Windows Boot Manager), rebooting"; later reboot ;;
+  reboot-linux|reboot)
+    echo "OK rebooting"; later reboot ;;
+  shutdown)
+    echo "OK shutting down"; later poweroff ;;
+  *)
+    echo "ERR not allowed: ${1:0:40}"; exit 2 ;;
+esac

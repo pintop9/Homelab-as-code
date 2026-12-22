@@ -1,0 +1,28 @@
+pi-stack installed. Roles on this cluster:
+{{- range $role := list "mediaServer" "remote" "watchSync" "downloader" "vpn" "dns" "aiMemory" }}
+  {{ if include "pistack.roleOn" (dict "root" $ "role" $role) }}✔{{ else }}·{{ end }} {{ $role }}
+{{- end }}
+
+{{- if include "pistack.roleOn" (dict "root" . "role" "vpn") }}
+
+VPN: needs the Secret "{{ .Values.vpn.existingSecret }}" (same keys as qbittorrent/vpn.env):
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.vpn.existingSecret }} --from-env-file=qbittorrent/vpn.env
+{{- end }}
+{{- if include "pistack.roleOn" (dict "root" . "role" "remote") }}
+
+Cloudflare Tunnel: needs the Secret "{{ .Values.cloudflared.existingSecret }}" (key TUNNEL_TOKEN):
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.cloudflared.existingSecret }} --from-env-file=cloudflared/tunnel.env
+{{- end }}
+{{- if include "pistack.roleOn" (dict "root" . "role" "watchSync") }}
+
+Watch sync: needs the Secret "{{ .Values.apps.watchsync.existingSecret }}" (key JPW_SERVER_TOKENS, + JPW_USER_MAPPINGS):
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.apps.watchsync.existingSecret }} --from-env-file=watchsync/watchsync.env
+{{- end }}
+{{- if include "pistack.roleOn" (dict "root" . "role" "aiMemory") }}
+
+Hermes memory DB: needs the Secret "{{ index .Values.apps "kagent-db" "existingSecret" }}" (key POSTGRES_PASSWORD):
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ index .Values.apps "kagent-db" "existingSecret" }} --from-env-file=kagentdb/db.env
+{{- end }}
+
+Everything uses folders on the node (hostPath){{ if .Values.global.nodeSelector }}, pinned by global.nodeSelector{{ else }}: on a multi-node cluster set global.nodeSelector to the machine with the drives{{ end }}.
+Watch it: kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/part-of=pi-stack

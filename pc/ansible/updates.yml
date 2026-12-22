@@ -1,0 +1,38 @@
+# Install updates. Never restarts by itself: the result says when a restart is needed.
+- name: Updates (Windows)
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Install Windows updates (no restart)
+      ansible.windows.win_updates:
+        category_names: [CriticalUpdates, SecurityUpdates, UpdateRollups, DefinitionUpdates]
+        state: installed
+        reboot: false
+      register: wu
+    - name: Result
+      ansible.builtin.include_tasks: result.yml
+      vars:
+        pc_remote_msg: >-
+          Installed {{ wu.installed_update_count | default(0) }} Windows update(s)
+          {%- if wu.failed_update_count | default(0) %}, {{ wu.failed_update_count }} failed{% endif %}
+          {%- if wu.reboot_required | default(false) %}, restart needed{% endif %}
+
+- name: Updates (Pop!_OS)
+  hosts: linux
+  gather_facts: false
+  tasks:
+    - name: Upgrade packages
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+      register: up
+    - name: Check whether a restart is needed
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: rr
+    - name: Result
+      ansible.builtin.include_tasks: result.yml
+      vars:
+        pc_remote_msg: >-
+          {{ 'Packages updated' if up.changed else 'Already up to date' }}
+          {%- if rr.stat.exists %}, restart needed{% endif %}

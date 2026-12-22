@@ -1,0 +1,31 @@
+# The NPU agent on NpuLaptop (laptop, Phi-4-mini on the NPU): an overlay on the main manifests.
+# Reuses the main tool server (02) and harness (03) as they are on this branch, and adds its own
+# model, template and agent. No Ollama, Coder, GitHub or Playwright. Not deployed by Argo CD.
+#
+#   kubectl kustomize --load-restrictor LoadRestrictionsNone hermes/npu-agent | kubectl apply -f -
+#
+# (--load-restrictor: the two main manifests live outside this folder.) wsl/setup.sh does this when
+# HERMES_PROFILE=npu.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-ovms-bridge.yaml
+  - 01-modelconfig.yaml
+  - ../manifests/02-ssh-mcp.yaml
+  - ../manifests/03-harness.yaml
+  - 04-agenttemplate.yaml
+  - 05-agent.yaml
+patches:
+  # recall's meaning search needs nomic-embed-text in Ollama, which the NPU agent doesn't have:
+  # match words only (the tool server's documented fallback).
+  - target:
+      kind: Deployment
+      name: hermes-ssh
+      namespace: hermes-tools
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/env/1/name
+        value: EMBED_MODEL
+      - op: replace
+        path: /spec/template/spec/containers/0/env/1
+        value: {name: EMBED_MODEL, value: ""}

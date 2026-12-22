@@ -1,0 +1,113 @@
+# Start the containers a pull request touches and check they really work.
+#
+# Which ones: scripts/ci/affected.py compares docker-compose.yml with the base
+# branch (plus repo files a container reads, e.g. qBittorrent's start-up script),
+# and adds everything that runs behind a touched one (gluetun -> qbittorrent,
+# jackett, flaresolverr). Each is then started with dummy env files and empty
+# data folders and must answer on its port (or stay up, for kometa/watchtower)
+# without restarting. No secrets are used.
+#
+# Run it by hand from the Actions tab: "all" or a list like "qbittorrent jackett".
+name: Compose smoke test
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request:
+#    paths:
+#      - docker-compose.yml
+#      - qbittorrent/**
+#      - cloudflared/**
+#      - config/kometa/**
+#      - kagentdb/**
+#      - watchsync/**
+#      - scripts/ci/**
+#      - .github/workflows/compose-smoke.yml
+#  workflow_dispatch:
+#    inputs:
+#      services:
+#        description: 'Services to test: "all" or names separated by spaces'
+#        default: all
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    # GitHub's runners (they have Docker), or the PC's while GitHub refuses jobs for billing (repo variable
+    # HOSTED_CI=off, set by scripts/ci_switch.py on the Pi). The PC's runners have no Docker daemon (on
+    # purpose: it would hand PR code root), but checking the compose file needs none, so there it checks
+    # the file and finds the affected containers with the standalone compose binary; only starting them
+    # waits, and the switch runs it again once GitHub's runners are back.
+    runs-on: ${{ vars.HOSTED_CI != 'off' && 'ubuntu-24.04' || (github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]')) }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The PC's runner: Docker's own compose binary from Docker's apt repo (checksum pinned), run without a
+      # daemon through a tiny `docker` shim, as the runner's own user. Nothing is installed on the PC.
+      - name: Compose without a Docker daemon (the PC's runner)
+        if: runner.environment != 'github-hosted'
+        env:
+          COMPOSE_DEB: https://download.docker.com/linux/ubuntu/dists/noble/pool/stable/amd64/docker-compose-plugin_5.8.1-1~ubuntu.24.04~noble_amd64.deb
+          COMPOSE_SHA256: 9929835b00e60dadf2e8e7b843c2cd3fc3920cc3ea7148db4d1f15c9287eae10
+        run: |
+          d="$RUNNER_TEMP/compose"
+          mkdir -p "$d/bin"
+          curl -fsSL --retry 3 -o "$d/compose.deb" "$COMPOSE_DEB"
+          echo "$COMPOSE_SHA256  $d/compose.deb" | sha256sum -c -
+          dpkg-deb -x "$d/compose.deb" "$d/x"
+          install -m 755 "$d/x/usr/libexec/docker/cli-plugins/docker-compose" "$d/bin/docker-compose"
+          printf '%s\n' '#!/bin/sh' \
+            '[ "$1" = compose ] || { echo "only docker compose works on this runner (no Docker daemon)" >&2; exit 1; }' \
+            'shift; exec "$(dirname "$0")/docker-compose" "$@"' > "$d/bin/docker"
+          chmod 755 "$d/bin/docker"
+          echo "$d/bin" >> "$GITHUB_PATH"
+          "$d/bin/docker" compose version
+
+      - name: Compose file is valid
+        run: |
+          [ -f qbittorrent/vpn.env ] || cp qbittorrent/vpn.env.example qbittorrent/vpn.env
+          [ -f cloudflared/tunnel.env ] || cp cloudflared/tunnel.env.example cloudflared/tunnel.env
+          [ -f kagentdb/db.env ] || cp kagentdb/db.env.example kagentdb/db.env
+          [ -f watchsync/watchsync.env ] || cp watchsync/watchsync.env.example watchsync/watchsync.env
+          docker compose --profile '*' config -q
+          docker compose -f docker-compose.yml -f scripts/ci/compose.ci.yml config -q
+
+      - name: Find affected containers
+        id: affected
+        env:
+          WANT: ${{ inputs.services }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            if [ "$WANT" = all ]; then list=$(python3 scripts/ci/affected.py --all); else list=$WANT; fi
+          else
+            list=$(python3 scripts/ci/affected.py "$BASE")
+          fi
+          list=$(echo $list)
+          echo "Affected: ${list:-none}"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          echo "**Affected containers:** ${list:-none}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start them and check
+        if: runner.environment == 'github-hosted' && steps.affected.outputs.list != ''
+        env:
+          LIST: ${{ steps.affected.outputs.list }}
+        run: scripts/ci/smoke.sh $LIST
+
+      - name: Waiting for GitHub's runners (no Docker daemon on the PC)
+        if: runner.environment != 'github-hosted' && steps.affected.outputs.list != ''
+        env:
+          LIST: ${{ steps.affected.outputs.list }}
+        run: |
+          msg="GitHub refuses jobs for billing, and the PC's runners have no Docker daemon: the compose file is valid, but these containers weren't started: $LIST. This run starts again on GitHub's runners once they take jobs (scripts/ci_switch.py)."
+          echo "::warning title=Waiting for GitHub's runners::$msg"
+          echo "**Waiting for GitHub's runners:** $msg" >> "$GITHUB_STEP_SUMMARY"

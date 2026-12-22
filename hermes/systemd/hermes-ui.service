@@ -1,0 +1,12 @@
+[Unit]
+Description=kagent UI for Hermes on http://localhost:8082
+After=minikube.service
+Wants=minikube.service
+
+[Service]
+ExecStart=%h/.local/bin/kubectl port-forward --address 127.0.0.1 -n kagent svc/kagent-ui 8082:8080
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

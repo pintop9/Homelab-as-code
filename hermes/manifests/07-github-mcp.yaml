@@ -1,0 +1,27 @@
+# GitHub's hosted MCP server, read-only, limited toolsets.
+# Needs a Secret that the owner creates himself (never commit it):
+#   read -rsp 'GitHub token: ' T && kubectl -n kagent create secret generic github-mcp \
+#     --from-literal=authorization="Bearer $T"; unset T
+# Token: fine-grained PAT, only repo your-github-user/homelab-as-code; Contents read, Issues read/write,
+# Pull requests read, Actions read (Metadata read is automatic).
+# The Authorization header is injected by kagent's egress gateway from the Secret.
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: github
+  namespace: kagent
+spec:
+  description: GitHub (hosted MCP server) for the your-github-user/homelab-as-code repo, read-only.
+  url: https://api.githubcopilot.com/mcp/
+  protocol: STREAMABLE_HTTP
+  timeout: 60s
+  headersFrom:
+    - name: Authorization
+      valueFrom:
+        type: Secret
+        name: github-mcp
+        key: authorization
+    - name: X-MCP-Toolsets
+      value: repos,issues,pull_requests,actions
+    - name: X-MCP-Readonly
+      value: "true"

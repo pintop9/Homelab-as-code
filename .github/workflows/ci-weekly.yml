@@ -1,0 +1,63 @@
+# One short CI health message a week on Telegram (.github/scripts/ci-weekly.py): PRs the merge gate is
+# holding, checks failing now or often this week, optional PC checks the gate skipped because the PC was
+# off, runner groups whose jobs got no runner, and Codex's week (asks, usage limits, reviews on the Pi).
+# Sundays at 06:00 UTC.
+# Try it by hand: Actions → ci-weekly → Run workflow; tick "dry run" to see the message in the run's
+# summary without sending it.
+# Reads GitHub only, with this run's token; no model, nothing paid. Telegram: secrets TELEGRAM_BOT_TOKEN and
+# TELEGRAM_CHAT_ID (same bot as gsbot); without them it only writes the run's summary.
+# Runs on the Pi's gate runner (scripts/ci/install-pi-gate-runner.sh, label pi-gate), which is always on;
+# its hook lets only main's copy of this file run there, and it checks out main's .github/scripts only.
+# Repo variables: REPORT_TZ (default Etc/UTC), CI_WEEKLY_IGNORE (workflow names to leave out of
+# "failing", comma-separated).
+name: ci-weekly
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  schedule:
+#    - cron: "0 6 * * 0"
+#  workflow_dispatch:
+#    inputs:
+#      dry_run:
+#        description: "Only show the message in the run's summary, don't send it"
+#        type: boolean
+#        default: false
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions: {}
+
+concurrency:
+  group: ci-weekly
+  cancel-in-progress: false
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  report:
+    runs-on: [self-hosted, linux, pi-gate]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read         # runs and jobs
+      pull-requests: read   # open PRs
+      issues: read          # PR comments (gate verdicts, Codex)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Weekly CI health
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+          CODEX_GITHUB: ${{ vars.CODEX_GITHUB }}
+          HOSTED_CI: ${{ vars.HOSTED_CI }}
+          REPORT_TZ: ${{ vars.REPORT_TZ || 'Etc/UTC' }}
+          CI_WEEKLY_IGNORE: ${{ vars.CI_WEEKLY_IGNORE || 'GitHub runners probe,ci-weekly' }}
+        run: nice -n 10 uv run --no-project --python 3.12 python -I .github/scripts/ci-weekly.py

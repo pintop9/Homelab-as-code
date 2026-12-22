@@ -1,0 +1,103 @@
+{{- /*
+The VPN pod. compose: qbittorrent/jackett/flaresolverr use network_mode service:gluetun
+and depends_on gluetun: service_healthy (restart: true).
+Here: they are containers in the same pod as gluetun (one network), and gluetun is a
+native sidecar (an initContainer with restartPolicy Always): it starts first, and the
+others only start once its startupProbe (gluetun's own healthcheck) passes. If gluetun
+stops, they have no network at all: the kill switch works the same way.
+*/ -}}
+{{- if include "pistack.roleOn" (dict "root" . "role" "vpn") }}
+{{- $g := .Values.apps.gluetun }}
+{{- $members := list }}
+{{- if .Values.roles.downloader }}
+{{- range $name, $app := .Values.apps }}
+{{- if $app.vpnPod }}{{ $members = append $members $name }}{{ end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vpn
+  labels:
+    {{- include "pistack.labels" . | nindent 4 }}
+    app.kubernetes.io/name: vpn
+    pi.role: vpn
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vpn
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vpn
+        app.kubernetes.io/part-of: pi-stack
+        pi.role: vpn
+    spec:
+      {{- include "pistack.placement" . | nindent 6 }}
+      {{- if $members }}
+      initContainers:
+        - {{- include "pistack.gluetun" (dict "root" . "app" $g) | nindent 10 }}
+          restartPolicy: Always       # native sidecar: runs the whole time, starts before the rest
+      containers:
+        {{- range $members }}
+        - {{- include "pistack.container" (dict "root" $ "name" . "app" (get $.Values.apps .)) | nindent 10 }}
+        {{- end }}
+      {{- else }}
+      containers:
+        - {{- include "pistack.gluetun" (dict "root" . "app" $g) | nindent 10 }}
+      {{- end }}
+      volumes:
+        - name: tun
+          hostPath:
+            path: /dev/net/tun
+            type: CharDevice
+        - name: gluetun-data
+          emptyDir: {}
+        {{- range $members }}
+        {{- $vols := include "pistack.volumes" (dict "name" . "app" (get $.Values.apps .)) }}
+        {{- if trim $vols }}
+        {{- $vols | nindent 8 }}
+        {{- end }}
+        {{- end }}
+{{- range $members }}
+{{- $app := get $.Values.apps . }}
+{{- if $app.ports }}
+---
+# {{ . }} answers at the same name as with compose (http://{{ . }}:<port>), through the VPN pod
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ . }}
+  labels:
+    {{- include "pistack.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ . }}
+spec:
+  selector:
+    app.kubernetes.io/name: vpn
+  ports:
+    {{- range $app.ports }}
+    - name: {{ .name }}
+      port: {{ .port }}
+      targetPort: {{ .port }}
+      protocol: {{ .protocol | default "TCP" }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- if and $members .Values.apps.qbittorrent.initScripts }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qbittorrent-init-scripts
+  labels:
+    {{- include "pistack.labels" . | nindent 4 }}
+data:
+  # copy of qbittorrent/custom-cont-init.d/10-pool-links.sh (CI checks they match)
+  10-pool-links.sh: |
+{{ .Files.Get "files/10-pool-links.sh" | indent 4 }}
+{{- end }}
+{{- end }}

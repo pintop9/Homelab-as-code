@@ -1,0 +1,36 @@
+# The NPU agent's model server: OpenVINO Model Server (OVMS) on Windows, Phi-4-mini on the laptop's NPU.
+# OVMS listens only on Windows's WSL adapter, never on the LAN (npu/start-ovms.ps1). Inside WSL a relay
+# (npu-ovms-relay, wsl/setup.sh) listens on minikube's bridge 192.168.49.1:8765 and forwards to it,
+# so the cluster always finds the model at the same address, as with Ollama in the main Hermes.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ovms
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ovms
+  namespace: ovms
+spec:
+  ports:
+    - name: http
+      port: 8765
+      targetPort: 8765
+      protocol: TCP
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: ovms-host
+  namespace: ovms
+  labels:
+    kubernetes.io/service-name: ovms
+addressType: IPv4
+ports:
+  - name: http
+    port: 8765
+    protocol: TCP
+endpoints:
+  - addresses:
+      - "192.168.49.1"

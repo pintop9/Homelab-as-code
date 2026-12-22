@@ -1,0 +1,94 @@
+# Checks on every PR: the Helm chart matches docker-compose.yml and renders for every role
+# combination, the Hermes manifests fit together, the Hermes Terraform is valid, and the
+# Hermes PowerShell scripts parse.
+# Runs on the PC's own runners (hermes/ci/install-ci-runner.sh, label pc-ci; Dependabot's PRs on pc-ci-dep), not GitHub's paid minutes.
+# These are optional: they guard Hermes, which runs on the PC, so while the PC is off the merge gate
+# skips them (.github/scripts/required-checks.tsv). The crucial checks run on the Pi (pi-checks.yml).
+name: checks
+
+# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
+# There its triggers are:
+#  pull_request:
+#  push:
+#    branches: [main]
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+# uv's own Python, never the PC's system Python and its packages.
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  helm:
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
+    steps:
+      - uses: actions/checkout@v7
+      - name: chart matches docker-compose.yml
+        run: |
+          uv run --no-project --python 3.12 --with pyyaml python helm/pi-stack/ci/check-compose-sync.py
+      - name: Hermes manifests fit together (one prompt, tools exist, refs exist)
+        run: uv run --no-project --python 3.12 --with pyyaml python hermes/ci/check-templates.py
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.16.4
+      - name: lint
+        run: helm lint helm/pi-stack --set roles.mediaServer=true,roles.remote=true,roles.watchSync=true,roles.downloader=true,roles.dns=true,roles.aiMemory=true
+      - name: render every role combination
+        run: |
+          mkdir -p out
+          i=0
+          for set in "" "roles.dns=true" "roles.mediaServer=true" \
+                     "roles.mediaServer=true,roles.remote=true,apps.jellyfin.gpu=true" \
+                     "roles.mediaServer=true,roles.watchSync=true" \
+                     "roles.vpn=true" "roles.downloader=true" "roles.aiMemory=true" \
+                     "roles.mediaServer=true,roles.remote=true,roles.watchSync=true,roles.downloader=true,roles.dns=true,roles.aiMemory=true"; do
+            i=$((i+1))
+            echo "::group::--set '$set'"
+            helm template t helm/pi-stack ${set:+--set "$set"} > out/$i.yaml
+            grep -E '^kind:|^  name:' out/$i.yaml | paste - - || true
+            echo "::endgroup::"
+          done
+      - name: validate against the Kubernetes API schema
+        run: |
+          # the release binary, not its Docker image: the PC's runners have no Docker
+          curl -fsSL -o "$RUNNER_TEMP/kc.tgz" https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          echo "95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73  $RUNNER_TEMP/kc.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/kc.tgz" -C "$RUNNER_TEMP" kubeconform
+          "$RUNNER_TEMP/kubeconform" -kubernetes-version 1.31.0 -strict -summary -ignore-missing-schemas out
+
+  terraform:
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
+    defaults:
+      run:
+        working-directory: hermes/terraform
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false   # the wrapper is a Node script; the PC's runners have no node on PATH
+      - run: terraform fmt -check -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  pwsh:
+    # optional (GamingPC only): the Hermes PowerShell scripts parse with PowerShell 7. Windows
+    # PowerShell 5.1 checks them all again in ps1-check.yml. The rest of the old `scripts` job runs on
+    # the Pi now (pi-checks.yml), so it still runs while the PC is off.
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
+    steps:
+      - uses: actions/checkout@v7
+      - name: PowerShell syntax
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem -Recurse -Filter *.ps1 hermes) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $bad++; Write-Host "✘ $($f.Name)"; $errors | ForEach-Object { Write-Host "  $_" } }
+            else { Write-Host "ok $($f.Name)" }
+          }
+          exit $bad

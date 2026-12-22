@@ -1,0 +1,18 @@
+# Hermes's memory on the Pi (kagent 1.0): chats, tasks, sessions and long-term memory go to
+# kagent-db on the Pi (Postgres + pgvector, root docker-compose.yml) instead of the bundled
+# database, so Pop!_OS and Windows boot into the same Hermes. Applied by use-shared-db.sh with
+# helm upgrade --reuse-values. The two connection strings (with passwords) are in Secrets that
+# script makes; they're never in git. The bundled database stays: Substrate still uses it.
+database:
+  postgres:
+    ownerConnectionStringSecretRef:          # runs kagent's migrations at controller start
+      name: kagent-pi-db-owner
+      key: ownerConnectionString
+    readWriteConnectionStringSecretRef:      # every runtime query
+      name: kagent-pi-db-readwrite
+      key: readWriteConnectionString
+    clientCertificate:
+      enabled: false                         # password logins, not the bundled DB's certificates
+config:
+  database:
+    vectorEnabled: true                      # long-term memory table (pgvector in schema extensions)

@@ -1,0 +1,23 @@
+# ==============================================================================
+#  Intel Quick Sync for Plex and Jellyfin: hardware video transcoding on the media PC's i5
+#
+#  On the media PC only (not the Pi), in the repo folder:
+#    cp media/docker-compose.quicksync.yml docker-compose.override.yml
+#    docker compose up -d plex jellyfin
+#  docker compose reads docker-compose.override.yml by itself (git-ignored, so git pull and the
+#  auto-update leave it alone and keep using it). Then turn it on in the apps:
+#    Jellyfin: Dashboard → Playback → Transcoding → Intel QuickSync (QSV)
+#    Plex:     Settings → Transcoder → "Use hardware acceleration when available" (needs Plex Pass)
+#  Check the GPU is there: ls -l /dev/dri   (renderD128 should exist)
+# ==============================================================================
+services:
+  plex:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:?set RENDER_GID to the host render group id}"
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:?set RENDER_GID to the host render group id}"

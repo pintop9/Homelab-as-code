@@ -1,0 +1,238 @@
+# pi-stack: docker-compose.yml for Kubernetes. Same services, folders, ports and limits,
+# grouped by the same roles as ./install.sh. Turn on what this cluster should run:
+roles:
+  mediaServer: false   # plex, jellyfin, kometa                      (compose profile "media")
+  remote: false        # cloudflared: Jellyfin from anywhere          (profile "remote", needs mediaServer)
+  downloader: false    # qbittorrent, sonarr, radarr, bazarr, jackett, flaresolverr (needs vpn: turned on with it)
+  vpn: false           # gluetun                                       (profile "vpn")
+  dns: false           # pihole                                        (profile "dns")
+  aiMemory: false      # kagent-db: Hermes's memory, Postgres + pgvector (profile "hermes")
+  watchSync: false     # watchsync: watched + resume position Jellyfin ⇄ Plex (profile "watchsync", needs mediaServer)
+# Not here: the "agent" role (gsbot + auto-update are systemd services on the host),
+# "ai-agent" (Hermes: hermes/manifests, applied by hermes/install.sh), and watchtower
+# (Kubernetes doesn't let a container update others: pin image tags below instead).
+
+global:
+  timezone: Etc/UTC
+  puid: "1000"            # linuxserver.io images: files are owned by this user
+  pgid: "1000"
+  # Everything uses folders on the node (hostPath), like compose: pin the pods to the
+  # machine that has the drives, e.g. {kubernetes.io/hostname: mediapc}
+  nodeSelector: {}
+  tolerations: []
+  # Publish each port on the node itself (same addresses as with compose: <node-ip>:8080…).
+  # false = only ClusterIP Services (then add your own LoadBalancer/Ingress).
+  hostPorts: true
+
+vpn:
+  # Secret with the same keys as qbittorrent/vpn.env:
+  #   kubectl create secret generic vpn-env --from-env-file=qbittorrent/vpn.env
+  existingSecret: vpn-env
+  # Inside Kubernetes, gluetun's firewall must let the cluster in and out:
+  inputPorts: "8080,9117,8191"                       # FIREWALL_INPUT_PORTS
+  clusterSubnets: "10.42.0.0/16,10.43.0.0/16"        # pod + service CIDR (k3s defaults), added to FIREWALL_OUTBOUND_SUBNETS
+  lanSubnet: "192.168.1.0/24"                       # your home network
+
+cloudflared:
+  # kubectl create secret generic cloudflared-token --from-env-file=cloudflared/tunnel.env   (key TUNNEL_TOKEN)
+  existingSecret: cloudflared-token
+
+# An app with existingSecret gets that Secret as environment variables (compose: env_file).
+
+# One entry per compose service. role = which switch above turns it on; vpnPod = runs in
+# the gluetun pod (compose: network_mode service:gluetun). Volumes are folders on the node;
+# propagation HostToContainer = compose's ":rslave" (late or remounted pools show up live).
+# probe = compose's healthcheck: {path, port} asks over HTTP, {tcp: port} only needs the port
+# to answer, {exec: [...]} runs a command; startSeconds (default 120) = compose's start_period.
+# Every container gets allowPrivilegeEscalation: false (compose: no-new-privileges) unless
+# it sets allowPrivilegeEscalation: true, with the reason.
+apps:
+  gluetun:
+    role: vpn
+    image: qmcgaw/gluetun:v3.41.3
+    env: {}
+    resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi, cpu: "1"}}
+
+  qbittorrent:
+    role: downloader
+    vpnPod: true
+    linuxserver: true
+    image: lscr.io/linuxserver/qbittorrent:5.3.1
+    probe: {tcp: 8080}         # any answer: the Web UI may say 401/403 (compose: curl without -f)
+    env: {WEBUI_PORT: "8080", TORRENTING_PORT: "6881"}
+    ports: [{name: webui, port: 8080}]
+    volumes:
+      - {hostPath: /qbittorrent/appdata, mountPath: /config}
+      - {hostPath: /mnt/HDD/downloads, mountPath: /downloads}
+      - {hostPath: /storage, mountPath: /storage, propagation: HostToContainer, type: ""}
+    initScripts: true      # files/10-pool-links.sh → /custom-cont-init.d
+    resources: {requests: {memory: 512Mi}, limits: {memory: 1536Mi, cpu: "2"}}
+
+  jackett:
+    role: downloader
+    vpnPod: true
+    linuxserver: true
+    image: lscr.io/linuxserver/jackett:0.25.143
+    probe: {tcp: 9117}
+    env: {AUTO_UPDATE: "true", RUN_OPTS: "", BIND_ADDRESS: "0.0.0.0"}
+    ports: [{name: http, port: 9117}]
+    volumes:
+      - {hostPath: /mnt/HDD/appdata/jackett/data, mountPath: /config}
+      - {hostPath: /mnt/HDD/appdata/jackett/blob, mountPath: /downloads}
+    resources: {requests: {memory: 128Mi}, limits: {memory: 384Mi, cpu: "1"}}
+
+  flaresolverr:
+    role: downloader
+    vpnPod: true
+    image: ghcr.io/flaresolverr/flaresolverr:v3.5.2
+    probe: {path: /health, port: 8191}
+    allowPrivilegeEscalation: true   # Chromium may start its setuid sandbox helper (compose: no no-new-privileges)
+    env: {LOG_LEVEL: info, LOG_HTML: "false", CAPTCHA_SOLVER: none}
+    ports: [{name: http, port: 8191}]
+    resources: {requests: {memory: 256Mi}, limits: {memory: 768Mi, cpu: "1"}}
+
+  sonarr:
+    role: downloader
+    linuxserver: true
+    image: lscr.io/linuxserver/sonarr:4.0.20
+    probe: {path: /ping, port: 8989}
+    ports: [{name: http, port: 8989}]
+    volumes:
+      - {hostPath: /storage/shows, mountPath: /shows_downloads, type: ""}
+      - {hostPath: /storage/shows, mountPath: /shows, type: ""}
+      - {hostPath: /storage, mountPath: /storage, propagation: HostToContainer, type: ""}
+      - {hostPath: /mnt/HDD/appdata/sonarr/config, mountPath: /config}
+      - {hostPath: /mnt/HDD/downloads, mountPath: /downloads}
+    resources: {requests: {memory: 256Mi}, limits: {memory: 768Mi, cpu: "2"}}
+
+  radarr:
+    role: downloader
+    linuxserver: true
+    image: lscr.io/linuxserver/radarr:7.0.3
+    probe: {path: /ping, port: 7878}
+    ports: [{name: http, port: 7878}]
+    volumes:
+      - {hostPath: /mnt/HDD/appdata/radarr/config, mountPath: /config}
+      - {hostPath: /storage/movies, mountPath: /movies_downloads, type: ""}
+      - {hostPath: /storage/movies, mountPath: /movies, type: ""}
+      - {hostPath: /storage, mountPath: /storage, propagation: HostToContainer, type: ""}
+      - {hostPath: /mnt/HDD/downloads, mountPath: /downloads}
+    resources: {requests: {memory: 256Mi}, limits: {memory: 768Mi, cpu: "2"}}
+
+  bazarr:
+    role: downloader
+    linuxserver: true
+    image: lscr.io/linuxserver/bazarr:1.6.2
+    probe: {tcp: 6767}          # any answer: with a login on, / gives 401
+    ports: [{name: http, port: 6767}]
+    volumes:
+      - {hostPath: /mnt/HDD/appdata/bazarr/config, mountPath: /config}
+      - {hostPath: /storage/movies, mountPath: /movies, type: ""}
+      - {hostPath: /storage/shows, mountPath: /shows, type: ""}
+    resources: {requests: {memory: 192Mi}, limits: {memory: 512Mi, cpu: "1"}}
+
+  plex:
+    role: mediaServer
+    linuxserver: true
+    hostNetwork: true      # LAN discovery (compose: network_mode host)
+    image: linuxserver/plex:1.43.6
+    probe: {path: /identity, port: 32400, startSeconds: 300}
+    env: {VERSION: latest}
+    volumes:
+      - {hostPath: /mnt/HDD/appdata/plex, mountPath: /config}
+      - {hostPath: /storage, mountPath: /media, propagation: HostToContainer, type: ""}
+      - {hostPath: /mnt/Giant, mountPath: /media/Giant, propagation: HostToContainer, type: ""}
+    gpu: false             # true = /dev/dri for hardware transcoding (Intel Quick Sync; Plex Pass)
+    resources: {requests: {memory: 512Mi}, limits: {memory: 1536Mi}}
+
+  jellyfin:
+    role: mediaServer
+    linuxserver: true
+    hostNetwork: true
+    image: lscr.io/linuxserver/jellyfin:latest
+    probe: {path: /health, port: 8096, startSeconds: 300}
+    env: {JELLYFIN_PublishedServerUrl: "https://jellyfin.example.com"}
+    volumes:
+      - {hostPath: /mnt/HDD/appdata/jellyfin, mountPath: /config}
+      - {hostPath: /storage/shows, mountPath: /media/shows, type: ""}
+      - {hostPath: /storage/movies, mountPath: /media/movies, type: ""}
+      - {hostPath: /mnt/Giant, mountPath: /media/Giant, type: ""}
+    gpu: false             # true = /dev/dri (Jellyfin → Playback → Intel QuickSync)
+    resources: {requests: {memory: 512Mi}, limits: {memory: 1536Mi, cpu: "3"}}
+
+  kometa:
+    role: mediaServer
+    linuxserver: true
+    image: lscr.io/linuxserver/kometa:2.5.5
+    env:
+      KOMETA_CONFIG: /config/config.yml
+      KOMETA_RUN: "False"
+      KOMETA_TIMES: "03:00"
+      KOMETA_TESTS: "False"
+      KOMETA_NO_MISSING: "False"
+    volumes:
+      - {hostPath: /mnt/HDD/appdata/kometa, mountPath: /config}
+    resources: {requests: {memory: 256Mi}, limits: {memory: 1Gi, cpu: "1"}}
+
+  cloudflared:
+    role: remote
+    hostNetwork: true      # reaches Jellyfin at http://localhost:8096 (same tunnel route as with compose)
+    image: cloudflare/cloudflared:2026.12.0
+    args: [tunnel, --no-autoupdate, run]
+    resources: {requests: {memory: 48Mi}, limits: {memory: 192Mi, cpu: "1"}}
+
+  watchsync:
+    role: watchSync
+    hostNetwork: true      # reaches Plex at :32400 and Jellyfin at :8096 on the node, like compose
+    image: luigi311/jellyplex-watched:9.1.0
+    # kubectl create secret generic watchsync-env --from-env-file=watchsync/watchsync.env
+    existingSecret: watchsync-env
+    env:
+      PUID: "1000"
+      PGID: "1000"
+      JPW_PLEX: '[{"name": "plex-pi", "baseurl": "http://127.0.0.1:32400", "sync_to": ["jellyfin-pi"]}]'
+      JPW_JELLYFIN: '[{"name": "jellyfin-pi", "baseurl": "http://127.0.0.1:8096", "sync_to": ["plex-pi"]}]'
+      JPW_DRYRUN: "false"
+      JPW_SLEEP_DURATION: "1800"
+      JPW_MAX_THREADS: "1"
+      JPW_WHITELIST_LIBRARY_TYPES: '["movie", "show", "movies", "tvshows"]'
+      JPW_LOG_FILE: /config/log.log
+      JPW_MARK_FILE: /config/mark.log
+    volumes:
+      - {hostPath: /mnt/HDD/appdata/watchsync, mountPath: /config}
+    resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi, cpu: "500m"}}
+
+  pihole:
+    role: dns
+    image: pihole/pihole:2026.11.0     # pinned, as in docker-compose.yml (Dependabot bumps it)
+    allowPrivilegeEscalation: true   # pihole-FTL gets its network capabilities from file capabilities
+    env:
+      FTLCONF_dns_upstreams: "1.1.1.1;9.9.9.9;1.0.0.1;149.112.112.112"
+      FTLCONF_dns_listeningMode: ALL
+      FTLCONF_webserver_port: "8053"
+      FTLCONF_dns_dnssec: "true"
+      FTLCONF_dns_revServers: "true,192.168.1.0/24,192.168.1.1,home"   # .home + LAN reverse lookups → router
+      FTLCONF_dhcp_active: "false"
+      FTLCONF_dns_cache_size: "10000"       # DNS answers kept in memory (the default)
+      FTLCONF_database_maxDBdays: "30"      # 30 days of query history (default 91)
+      FTLCONF_database_DBinterval: "300"    # write the query log every 5 min
+    ports:
+      - {name: dns-udp, port: 53, protocol: UDP}
+      - {name: dns-tcp, port: 53, protocol: TCP}
+      - {name: admin, port: 8053}
+    volumes:
+      - {hostPath: /mnt/HDD/appdata/pihole/etc-pihole, mountPath: /etc/pihole}
+    resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi, cpu: "1"}}
+
+  kagent-db:
+    role: aiMemory
+    image: pgvector/pgvector:pg18
+    probe: {exec: [pg_isready, -U, kagent, -d, kagent], startSeconds: 60}
+    # kubectl create secret generic kagent-db-env --from-env-file=kagentdb/db.env   (key POSTGRES_PASSWORD)
+    existingSecret: kagent-db-env
+    env: {POSTGRES_USER: kagent, POSTGRES_DB: kagent}
+    ports: [{name: postgres, port: 5432}]
+    volumes:
+      # ext4, not NTFS: Postgres needs real ownership and 0700 on its folder
+      - {hostPath: /mnt/Giant/appdata/kagent-db, mountPath: /var/lib/postgresql}
+    resources: {requests: {memory: 96Mi}, limits: {memory: 384Mi, cpu: "1"}}
