@@ -99,16 +99,20 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `install.sh`, `scripts/roles.sh` | Pick this machine's roles; writes `PI_ROLES` and `COMPOSE_PROFILES` to `.env` |
 | `scripts/pi-deploy.sh` | The auto-update: fast-forward to `main`, apply what changed, report on Telegram |
 | `scripts/install-auto-update.sh` | Installs `pi-github-webhook.service`, which runs `pi-deploy.sh` on each merge (with a 5-minute fallback check) |
-| `scripts/install-ci-switch.sh` | Installs `pi-ci-switch.timer`, which runs `ci_switch.py` every 10 minutes: moves GitHub-runner checks to the PC, and Codex review to the Pi, while they're out; the scripts check to NpuLaptop while it's online |
-| `pc/auto-update.sh` | The PC's auto-update (Pop!_OS and WSL): fast-forwards its repos to `main` every 5 minutes (timer from `pc/install-auto-update.sh`) |
+| `scripts/install-ci-switch.sh` | Installs `pi-ci-switch.timer`, which runs `ci_switch.py` every 10 minutes: moves GitHub-runner checks to the PC, and Codex review to the Pi, while they're out; the scripts check to NpuLaptop while it's online, else to the PC (with the `secrets` and `lists` checks) |
+| `scripts/install-healthchecks-ping.sh` | Installs `healthchecks-ping.timer`, which runs `healthchecks-ping.sh` every 5 minutes: pings your Healthchecks.io check, so you hear when the Pi itself is down (URL from `scripts/gsbot/.env`) |
+| `scripts/install-inotify-limits.sh` | Raises the inotify limits (`/etc/sysctl.d/90-media-inotify.conf`) so Jellyfin and Plex can watch every media folder, and restarts Jellyfin. Also a `/steps` row. |
+| `scripts/install-swap.sh` | Doubles the Pi's compressed swap (zram) to 4 GB: a drop-in in `/etc/rpi/swap.conf.d/` for every boot, plus one more zram device right away, without a reboot. Run from the bot's `/steps` (`pi-swap`); `--status` shows the size, `--remove` goes back to the default at the next reboot. |
+| `pc/auto-update.sh` | The PC's auto-update (Omarchy and WSL): fast-forwards its repos to `main` every 5 minutes (timer from `pc/install-auto-update.sh`) |
+| `pc/auto-update.ps1` | The same for a repo Windows uses itself: fast-forwards it every 5 minutes (Task Scheduler task from `pc/install-auto-update.ps1`) |
 | `scripts/safe-update.sh` | Updates containers one at a time, checks each, rolls a broken one back |
-| `scripts/pi-weekly-maintenance.sh` | Weekly apt upgrade, image pulls, prune, remount drives, log rotation |
+| `scripts/pi-weekly-maintenance.sh` | Weekly apt upgrade, image pulls, prune (old images, build cache), remount drives, log rotation, SD card clean-up (old logs and runner logs archived, apt and pip caches, old crash reports, journal cap, biggest files reported: `scripts/sd_cleanup.py`) |
 | `scripts/pi-recovery-setup.sh` | Rebuild a Pi from a fresh SD card; installs the weekly maintenance job from `scripts/` |
 | `scripts/drive-onboard.sh` | Finds every drive except the OS drive and checks it against fstab, the pools and `docker-compose.yml`; `--setup` adds new ones after asking |
 | `scripts/gsbot/` | The Telegram bot. Entry point `gsbot2.py`, one module per feature, tests in `tests/` |
 | `scripts/seedbox/` | Sync from a remote seedbox |
 | `scripts/ci/` | CI helpers: which services a change touches, the compose smoke test, Pi test runner |
-| `qbittorrent/` | `vpn.env` (git-ignored), its template, gluetun's server cache, qBittorrent's start-up script |
+| `qbittorrent/` | `vpn.env` (git-ignored), its template, gluetun's server cache, the start-up script qBittorrent, Sonarr, Radarr and Bazarr share |
 | `config/kometa/` | Kometa's collections (`libraries.yml`) and the script that applies them to the live config |
 | `cloudflared/` | Template for the Cloudflare Tunnel token (Jellyfin from anywhere) |
 | `media/` | Extra compose file for Intel Quick Sync on a media PC |
@@ -151,6 +155,7 @@ auto-update) starts exactly this machine's containers.
 | `vpn` | `vpn` | gluetun |
 | `dns` | `dns` | Pi-hole |
 | `ai-memory` | `hermes` | kagent-db (Postgres + pgvector) |
+| `monitoring` | `monitoring` | Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter (README → "Monitoring") |
 
 `resolve_roles` adds what a role needs (downloader brings vpn). A machine set up before roles
 existed gets its roles recorded once by `pi-deploy.sh` from what is actually running, so nothing
@@ -191,6 +196,15 @@ cap and a CPU weight (Plex is never capped and gets the highest weight), and log
 | `kagent-db` | hermes | bridge | 5432 | Postgres + pgvector, Hermes's shared memory |
 | `watchsync` | watchsync (add-on) | host | none | Copies watched state and resume points between Jellyfin and Plex both ways (every 30 minutes by default); set up once with `watchsync/setup.sh` |
 | `watchtower` | every machine | bridge | none | At 04:00 pulls new images for labelled containers and recreates them (tags are pinned to a version, so these are rebuilds of the same version; new versions come as a weekly Dependabot PR) |
+| `socket-proxy` | every machine | internal | none | The only thing that touches the Docker socket for Watchtower. Passes just what an update needs (no `exec`, volumes, builds or secrets) |
+| `grafana` | monitoring | host | 3000 | Dashboards for the Pi and each container, fed by VictoriaMetrics |
+| `victoriametrics` | monitoring | host | 127.0.0.1:8428 | Keeps 90 days of numbers |
+| `node-exporter` | monitoring | host | 127.0.0.1:9100 | The Pi's own numbers (CPU, memory, temperature, disks) |
+| `docker-stats` | monitoring | bridge | 127.0.0.1:9101 | Each container's CPU, memory, health and restarts |
+| `socket-proxy-ro` | monitoring | internal | none | Read-only Docker API for docker-stats (GET on containers only) |
+| `ci-runners` | monitoring | bridge | 127.0.0.1:9102 | The repo's CI runners and jobs from GitHub's API ("CI runners" dashboard) |
+| `seedbox-exporter` | monitoring | bridge | 127.0.0.1:9103 | The seedbox sync's state file as numbers ("Seedbox" dashboard) |
+| `uplink-exporter` | monitoring | host | 127.0.0.1:9104 | Probes the router, the internet, DNS, the tunnel and Jellyfin's public address every 30 s; `/metrics` for the "Uplink" dashboard, `/status` (JSON) for tools |
 
 App data lives in `/mnt/HDD/appdata/<app>`; media lives on mergerfs pools under `/storage`.
 
@@ -203,6 +217,31 @@ doesn't. Update it with `docker compose pull gluetun && docker compose up -d`, o
 `safe-update.sh`.
 
 </details>
+
+### Who gets the CPU first
+
+When the Pi is busy: CI tests first, seedbox copies second, everything else after.
+
+<details>
+<summary><b>Details</b></summary>
+
+When the Pi is busy, systemd shares the CPU by weight between top-level groups ("slices"):
+
+| Slice | Weight | What runs there |
+|---|---|---|
+| `pitests.slice` | 400 | The CI test runner and the Pi-hole test (`scripts/ci/install-pi-runner.sh`) |
+| `pigate.slice` | 400 | The two gate runners: AI review and merge gate (`scripts/ci/install-pi-gate-runner.sh`) |
+| `pidownloads.slice` | 200 | Copies from the seedbox: `seedbox-sync`, `seedbox-watch` (`scripts/seedbox/install.sh`) |
+| everything else | 100 | The containers (Plex, Jellyfin, Pi-hole…), the bots, your own shells |
+
+Tests come first because a busy Pi made them time out (2026-12-23); copies from the seedbox come second.
+A weight only matters while the CPU is contended: an idle Pi gives anyone all four cores. The slice
+names have no dash on purpose, since `pi-tests.slice` would sit inside `pi.slice` and only outweigh its
+own siblings. Inside the default slice the containers still share by `cpu_shares` in `docker-compose.yml`.
+Disk priority is not weighted: the drives use the `mq-deadline` scheduler, which ignores I/O weights.
+
+</details>
+
 
 ## 5. The VPN path
 
@@ -248,7 +287,7 @@ flowchart LR
   case: with the VPN healthy, a stopped or detached Jackett / qBittorrent / FlareSolverr is
   recreated onto it (`vpn.heal`, at most once per app per `VPN_HEAL_QUIET` = 1800 s; then the alert).
   It also says "🔄 VPN reconnected" when gluetun reconnects by itself, at most once per
-  `VPN_ALERT_QUIET` (1800 s).
+  `VPN_ALERT_QUIET` (1800 s). An app kept off on purpose (`/schedule`, `name=manual`) is left out.
 - **Reattaching.** When gluetun is recreated, the containers inside it still point at the old
   one. `docker restart` can't fix that (the old id is gone), so `pi-deploy.sh`, `vpn.py` and
   `safe-update.sh` all use `docker compose up -d --no-deps --force-recreate <service>`.
@@ -272,11 +311,11 @@ flowchart LR
 <summary><b>The boot race, hidden folders, seedbox, broken videos, new drives</b></summary>
 
 - **The boot race.** A Docker bind mount is a snapshot of what was mounted when the container
-  started. If Plex starts before the pool is mounted, or mergerfs restarts while Plex runs, Plex
+  started. If Plex or Jellyfin starts before the pool is mounted, or mergerfs restarts while it runs, it
   sees an empty folder. The fix in the repo: bind the parent folder with `rslave` propagation, make
   Docker start after the pools without requiring them (`install-service.sh` writes a drop-in), and
-  qBittorrent's start-up script (`qbittorrent/custom-cont-init.d/10-pool-links.sh`) recreates the
-  old download paths as links inside the container.
+  a start-up script (`qbittorrent/custom-cont-init.d/10-pool-links.sh`) recreates the old paths as
+  links inside qBittorrent, Sonarr, Radarr and Bazarr (`/shows`, `/shows_downloads`, …; `POOL_LINKS`).
 - **Working folders stay hidden inside the pools.** Sonarr's and Radarr's downloads
   (`/storage/shows/.tv-sonarr`, `/storage/movies/.radarr`), the seedbox sync's copies in progress
   (`<library>/.seedbox-incoming`) and its copies of Sonarr's and Radarr's grabs
@@ -286,8 +325,8 @@ flowchart LR
   unless `/storage` is the big drive. If a pool isn't mounted, writes to it fall through to the SD
   card (see the boot race above and `mediamounts.py`).
 - **The seedbox.** Home is behind CGNAT and can't seed, so private-tracker downloads (PrivTracker,
-  BookTracker) happen on a seedbox. `scripts/seedbox/seedbox_sync.py` (systemd timer, every 2 min)
-  copies finished ones home and asks Sonarr/Radarr to import them (a rename: their grabs land in a
+  BookTracker) happen on a seedbox. `scripts/seedbox/seedbox_sync.py` (the `seedbox-watch`
+  service, within ~15 s of a download finishing; a timer every 15 min as the fallback) copies finished ones home and asks Sonarr/Radarr to import them (a rename: their grabs land in a
   hidden folder inside their library, never on the SD card). Root README → "Seedbox sync".
 - **Downloads from outside the bot.** The bot saves into `/storage/movies` and `/storage/shows`.
   qBittorrent's default folder (`/downloads` = `/mnt/HDD/downloads`) isn't mounted in Plex or
@@ -298,7 +337,7 @@ flowchart LR
   a half-downloaded file in the library isn't played. Every 1800 s it reads the first 16 KiB of new
   videos; an all-zero start is broken. Finished torrents get a qBittorrent re-check (downloads the
   missing pieces, deletes nothing); Sonarr/Radarr files get a re-download button (`/brokenfiles`).
-- `/plexcheck` (`mediamounts.py`) compares the filesystem the host sees with the one each container
+- `/mediacheck` (`mediamounts.py`) compares the filesystem the host sees with the one each container
   sees and offers a one-tap restart that re-binds the live pool. Its background job checks every
   `MEDIA_CHECK_INTERVAL` (600 s).
 - `scripts/drive-onboard.sh` finds every drive except the OS drive and checks it against
@@ -329,7 +368,7 @@ The AI side (local LLM, Hermes, Claude) is explained in
    `torrent2`, `magnet`, `watchlist`, `fixer`, `deploynews`, `updates_view`, `media_profile`,
    `trackers`, `renamer`, `mediamounts`, `vpn`, `streamguard`, `claude_chat`, `codex_chat`,
    `ai_usage`, `api_log`, `keys_view`, `alerts_view`, `autodiag`, `ai_mode`, `local_ai`,
-   `hermes`, `backup_check`, `pcpower`, `ghrunners`, `features`, `ai_torrents`, `discover`, `tonight`, `arr_watchlist`, `av_interview`.
+   `hermes`, `backup_check`, `pcpower`, `ghrunners`, `uplink`, `features`, `ai_torrents`, `discover`, `tonight`, `arr_watchlist`, `av_interview`.
 4. Adds the core commands that live in `gsbot2.py` itself: `/start`, `/menu`, `/help`,
    `/status`, `/services`, `/top`, `/temps`, `/downloads`, `/recent`, `/mounts`, `/alerts`,
    `/snooze`, then the generic button handler and the text handler.
@@ -355,9 +394,9 @@ The `/menu` buttons and Telegram's "/" list both come from `SECTIONS` in `menu.p
 | Area | Commands | Module |
 |---|---|---|
 | Download | `/dl`, `/ab`, `/magnet`, `/discover`, `/tonight`, `/plexwl`, `/downloads`, `/rename`, `/trackers`, `/freeleech`, `/hunt`, `/trtest` | `torrent2`, `hunt`, `magnet`, `discover`, `tonight`, `arr_watchlist`, `downloads_view`, `renamer`, `trackers` |
-| Watch | `/watchlist`, `/follow`, `/unfollow`, `/checknow`, `/stream`, `/plexcheck`, `/watchsync`, `/librarysort`, `/brokenfiles`, `/clean`, `/avprofile`, `/avsetup` | `watchlist`, `streamguard`, `mediamounts`, `watchsync_now`, `library_sort`, `brokenfiles`, `cleanup`, `media_profile`, `av_interview` |
+| Watch | `/watchlist`, `/follow`, `/unfollow`, `/checknow`, `/stream`, `/mediacheck`, `/watchsync`, `/librarysort`, `/brokenfiles`, `/clean`, `/avprofile`, `/avsetup` | `watchlist`, `streamguard`, `mediamounts`, `watchsync_now`, `library_sort`, `brokenfiles`, `cleanup`, `media_profile`, `av_interview` |
 | VPN | `/vpn` | `vpn` |
-| Pi health | `/status`, `/services`, `/diag`, `/mounts`, `/top`, `/temps`, `/fix`, `/whatsnew`, `/updates`, `/ghr`, `/whatsapp`, `/features` | `gsbot2`, `autodiag`, `fixer`, `deploynews`, `updates_view`, `ghrunners`, `whatsapp_watch`, `features` |
+| Pi health | `/status`, `/services`, `/diag`, `/mounts`, `/top`, `/temps`, `/fix`, `/whatsnew`, `/updates`, `/ghr`, `/uplink`, `/whatsapp`, `/features` | `gsbot2`, `autodiag`, `fixer`, `deploynews`, `updates_view`, `ghrunners`, `uplink`, `whatsapp_watch`, `features` |
 | AI | `/ai`, `/pc`, `/hermes`, `/exit`, `/claude`, `/btw`, `/codex`, `/usage`, `/keys`, `/apilogs` | `local_ai`, `pcpower`, `hermes`, `ai_mode`, `claude_chat`, `codex_chat`, `ai_usage`, `keys_view`, `api_log` |
 | Alerts | `/alerts`, `/snooze` | `alerts_view`, `gsbot2` |
 
@@ -376,7 +415,7 @@ Each job reads its interval from the bot's `.env`; `0` turns most of them off.
 | `deploy_news` | `deploynews` | 60 s | Posts "what's new" after an auto-update |
 | `hermes_watch` | `hermes` | 60 s | Load, RAM, heat, disks, crashes → asks Hermes for a cause |
 | `streamguard` | `streamguard` | 30 s | Who's streaming; slows qBittorrent, boosts Plex/Jellyfin and pauses Kometa/Bazarr (`STREAM_PAUSE`) meanwhile |
-| `scheduler` | `scheduler` | 300 s (`SCHEDULE_CHECK_SECONDS`) | Part-time containers run only in their window (`CONTAINER_SCHEDULE`, default Kometa 02:50 to 07:00) |
+| `scheduler` | `scheduler` | 300 s (`SCHEDULE_CHECK_SECONDS`) | Part-time containers run only in their window (`CONTAINER_SCHEDULE`, default Kometa 02:50 to 07:00), or only when you start them (`name=manual`) |
 | `rename_auto` | `renamer` | 120 s | Fixes episode names |
 | `vpn_guard` | `vpn` | 300 s | VPN up, qBittorrent behind it, no leak |
 | `safe_update_alerts` | `updates_view` | 300 s | Copies safe-update events into the alert history |
@@ -431,7 +470,7 @@ For setup, manual deploys, health checks and rollback commands, use the
 A signed push to `main` runs `scripts/pi-deploy.sh` as the repo's owner within seconds. The same
 service is the self-healing fallback: a minute after it starts, then every 5 minutes, it asks
 GitHub for `main`'s commit with one `git ls-remote` and runs the deploy only when the Pi is behind
-(a missed webhook, a power cut). A commit whose deploy failed is retried at most once an hour.
+(a missed webhook, a power cut). A commit whose deploy failed is retried at most once an hour. A deploy that only couldn't reach GitHub is different: its download gives up after 2 minutes (`PI_DEPLOY_FETCH_SECONDS`), nothing is changed, and the next 5-minute check tries again.
 Webhook and fallback share one lock, so two deploys never overlap. A push that lands during a deploy
 is queued and deployed once more when it ends (several queued pushes make one extra deploy). The Pi only pulls, with a
 read-only deploy key. The old `pi-auto-update.timer` is removed by the installer. The installer also adds the user to the `docker` group and allows
@@ -443,11 +482,11 @@ flowchart TB
     roles --> dirty{"local edits to<br/>tracked files?"}
     dirty -- yes --> failA["🚀❌ once, fallback retries in 1 h"]
     dirty -- no --> fetch["git fetch origin main"]
-    fetch -- "can't reach GitHub" --> failA
+    fetch -- "can't reach GitHub (exit 4)" --> failN["🚀❌ once, next 5-min check retries"]
     fetch --> same{"origin/main = last<br/>fully applied commit?"}
     same -- yes --> done0(["exit: nothing to do"])
     same -- no --> ff["git merge --ff-only"]
-    ff --> bot{"scripts/gsbot/<br/>changed?"}
+    ff --> bot{"scripts/gsbot/ code changed?<br/>(.md doesn't count)"}
     bot -- yes --> comp{"py_compile *.py"}
     comp -- fails --> rb["git reset --hard to old commit<br/>🚀❌ with the error"]
     comp -- ok --> cmp
@@ -457,11 +496,11 @@ flowchart TB
     up --> reat["restart anything still on an old gluetun"]
     reat --> kom{"libraries.yml changed?"} -- yes --> apply["config/kometa/apply-config.sh"]
     kom -- no --> rs
-    apply --> rs{"bot files changed and bot<br/>not already on this commit?"}
+    apply --> rs{"bot code changed and bot<br/>not already on this commit?"}
     rs -- yes --> restart["sudo systemctl restart gsbot"]
     restart --> wa{"whatsapp-bot/ changed?"}
     rs -- no --> wa
-    wa -- yes --> wrestart["npm install if package files changed,<br/>node --check, sudo systemctl restart whatsapp-bot"]
+    wa -- "whatsapp-bot/ code changed" --> wrestart["npm install if package files changed,<br/>node --check, sudo systemctl restart whatsapp-bot"]
     wrestart --> hc
     wa -- no --> hc{"what ran before<br/>still healthy?"}
     hc -- no --> back["git reset --hard to old commit, start it again<br/>↩️ on Telegram, skip that commit until main moves"]
@@ -489,7 +528,8 @@ What makes it cheap and safe:
   resolve normal sites, block an ad domain from gravity and hold every list in
   `config/pihole/adlists.txt`. If the update broke that, it's rolled back with the rest; if it was
   already wrong (a list that never loaded), you get one alert with the fix.
-  `PI_DEPLOY_PIHOLE_CHECK=on|report|off`.
+  `PI_DEPLOY_PIHOLE_CHECK=on|report|off`. It also times a cached and a new lookup against the last
+  10 deploys: a slowdown gets an alert, never a rollback (`PI_DEPLOY_PIHOLE_SPEED=on|off`).
 - **A deploy request that never arrives is reported too**: the GitHub workflow sends a Telegram
   message when it can't reach the Pi.
 - **One message per failure.** The same error is sent once, again after 6 hours, and you get
@@ -499,7 +539,8 @@ What makes it cheap and safe:
 
 **Manual updates** go through `/fix → ⬆️ Update` (`fixer.apply_update`): same refusal on local
 edits, compiles every `.py` first, backs up the running files, then restarts. `/fix → ⏪ Rollback`
-restores that backup.
+goes back one update (to the commit before the latest merge or manual update) and holds automatic
+deploys until the next merge.
 
 **Container image updates** are separate from code updates: Watchtower at 04:00 for labelled
 containers, or `scripts/safe-update.sh` (one container at a time, see section 9). `/updates` shows
@@ -525,7 +566,7 @@ ask before changing anything.
 | **Boot order** | The mount race | Docker waits for the mergerfs pools but starts without them; `nofail` on every drive |
 | **pi-deploy.sh** | Bad merges and half-applied updates | Compile check and rollback, health check after the update with rollback to the commit before, retry of unfinished applies, VPN reattach, clearing old containers that hold gluetun's ports |
 | **safe-update.sh** | A broken new image | Updates one container at a time, checks running, health, ports, DNS through Pi-hole, VPN IP ≠ home IP, the tunnel; a broken one goes back to its old image and the run stops |
-| **Weekly maintenance** | Drift | `pi-weekly-maintenance.sh` (cron, Sunday 03:00): apt upgrade, image pulls (safe mode optional), prune, remount fstab drives, rotate logs |
+| **Weekly maintenance** | Drift | `pi-weekly-maintenance.sh` (cron, Sunday 03:00): apt upgrade, image pulls (safe mode optional), prune (old images, build cache), remount fstab drives, SD card clean-up (old logs and runner logs into `/opt/logs/archive`, apt and pip caches, old crash reports, journal capped), rotate logs |
 | **Bot watchers** | Problems nobody saw | `autodiag`, `vpn_guard`, `plexcheck`, `slow_alert_job`, `fast_plex_job`, `hermes_watch` (section 7) work out the likely cause and send it with buttons: 🔌 Mount, 🔄 Restart, 📜 Logs, 🔵 Explain |
 | **Hermes** | Anything else | Investigates with read-only tools on its own; any change needs your ✅ |
 | **`/fix`** | The bot's own bugs | Records each unhandled exception, one alert per distinct error, live log, update, restart, rollback |
@@ -577,8 +618,8 @@ Crucial checks run on the Pi's own runners; optional ones run on the PC or GitHu
 
 The PC isn't always on, so the checks are split. **Crucial** ones guard the Pi and run on the Pi's own
 runners (`scripts/ci/install-pi-runner.sh`, label `pi`): the scripts tests, the bot tests, the Pi-hole test and
-picc (the scripts tests go to NpuLaptop's `pad-ci` runners while it's online). The AI review and merge gate run on a second Pi runner (`scripts/ci/install-pi-gate-runner.sh`, label
-`pi-gate`), from `main`'s copy only. **Optional** ones guard Hermes and the cluster and run on the PC's runners
+picc (the scripts tests go to NpuLaptop's `pad-ci` runners while it's online, else to the PC's `pc-ci` runners while `PC_CI=on`). The AI review, merge gate and PR updater run on a second Pi runner (`scripts/ci/install-pi-gate-runner.sh`, label
+`pi-gate`), from `main`'s copy only. **Optional** ones guard Hermes, the cluster and the WhatsApp bot and run on the PC's runners
 (`hermes/ci/install-ci-runner.sh`, label `pc-ci`) or GitHub's (`hermes-image`, `compose-smoke`, `ps1-check`).
 Dependabot's PRs run on `pc-ci-dep`: a fresh runner for every job, so outside code can't leave anything behind.
 
@@ -590,7 +631,7 @@ Telegram message if an optional check later fails on `main` or on a merged PR.
 **When GitHub's runners or Codex run out.** `scripts/ci_switch.py` runs on the Pi every 10 minutes
 (`sudo bash scripts/install-ci-switch.sh`, as the owner with their `gh` sign-in) and flips three repo variables:
 - `HOSTED_CI`: when GitHub refuses a job for billing (spending limit reached), `off`. `build`, `smoke` and `parse`
-  then run on the PC's runners as far as they can: the Hermes tests (Python 3.13, like the image) and a check
+  then run on the PC's runners as far as they can: the Hermes tests (Python 3.15, like the image) and a check
   that the Dockerfile's files are there; the compose file check and the containers a change affects; the
   firmware tests and the PowerShell 7 parse (plus a check for syntax Windows PowerShell 5.1 can't read). What
   needs Docker or Windows (the image build, starting the containers, the 5.1 parse) is left with a "Waiting for
@@ -602,13 +643,18 @@ Telegram message if an optional check later fails on `main` or on a merged PR.
 - `PAD_CI`: `on` while a `pad-ci` runner on NpuLaptop is online, so the `scripts` check runs there and the Pi's
   runner is free. `off` when it goes offline; a scripts check still waiting for it is started again on the Pi.
   Unset until NpuLaptop's runner is set up (`sudo bash hermes/ci/install-ci-runner.sh --pad`).
+- `PC_CI`: `on` while one of the PC's `pc-ci` runners is online (and `MAINTENANCE` has no `pc`). With NpuLaptop
+  off, the `scripts` check then runs on the PC instead of waiting for the Pi's one runner; NpuLaptop still goes
+  first when it's on. The short `secrets` and `lists` jobs go to the PC with it (never to NpuLaptop), so the
+  Pi's runner keeps only the bot and Pi-hole tests. `off` when the PC goes away; a check still waiting for
+  it is started again.
 
 Each flip is a Telegram message. Set a variable by hand and it sticks until something newer happens;
 `CI_SWITCH=off` stops the flipping. `python3 scripts/ci_switch.py --status` shows what it sees.
 
 | Check | Tier | Runs on |
 |---|---|---|
-| `scripts`, `pi`, `pihole`, `lists`, `test` (picc) | crucial | Pi (`scripts` on NpuLaptop while `PAD_CI=on`) |
+| `scripts`, `secrets`, `pi`, `pihole`, `lists`, `test` (picc) | crucial | Pi (`scripts` on NpuLaptop while `PAD_CI=on`; `scripts`, `secrets` and `lists` on the PC while `PC_CI=on`) |
 | `helm`, `terraform`, `compile` | optional | PC |
 | `build`, `smoke`, `parse` | optional | GitHub (the PC while `HOSTED_CI=off`) |
 
@@ -616,18 +662,22 @@ Each flip is a Telegram message. Set a variable by hand and it sticks until some
 |---|---|
 | `bot-check.yml` (Bot compiles) | Every bot module compiles and the tests pass |
 | `bot-pi-test.yml` | Bot tests on a self-hosted runner on the Pi |
-| `pi-checks.yml` | The scripts tests (`scripts/tests`, `hermes/ci/tests`) and shell syntax, on the Pi (on NpuLaptop while `PAD_CI=on`). The `lists` job checks new blocklists when a PR changes `config/pihole/` (`scripts/pihole_list_vet.py`) |
-| `ci-alert.yml` | Telegram when an optional check fails on `main` or on a merged PR |
+| `pi-checks.yml` | The scripts tests (`scripts/tests`, `hermes/ci/tests`, all of them each time) and shell syntax, on the Pi (on NpuLaptop while `PAD_CI=on`, else on the PC while `PC_CI=on`). A PR that only touches the bot, whatsapp-bot, picc or docs runs just the old-script-path test (`scripts/ci/scripts_check_scope.py`). The `lists` job checks new blocklists when a PR changes `config/pihole/` (`scripts/pihole_list_vet.py`) |
+| `ci-alert.yml` + `.github/scripts/resume-gate.sh` | Telegram when an optional check fails on `main` or on a merged PR; when one of the Pi's check workflows finishes on a PR whose merge gate is waiting (status `ai-review-gate` pending), re-runs that gate |
 | `ci-weekly.yml` | Sundays on the Pi gate runner: one Telegram message on the week's CI: PRs the gate holds, checks failing now or often, PC checks skipped while the PC was off, runners whose jobs got no runner, Codex asks and reviews on the Pi (Run workflow → dry run to preview) |
 | `compose-smoke.yml` | Starts the services a change touches (`scripts/ci/affected.py`) with dummy env files |
 | `checks.yml` | Helm, Terraform and compose-sync checks, plus the PowerShell 7 parse, on the PC |
 | `picc-check.yml` | picc's tests, on the Pi |
+| `whatsapp-bot-test.yml` | The WhatsApp bot's tests (`npm test` in `whatsapp-bot/`), on the PC |
 | `ps1-check.yml` | PowerShell scripts parse |
 | `hosted-probe.yml` | One line on GitHub's runners: do they take jobs again? Started by `scripts/ci_switch.py` while `HOSTED_CI=off` |
 | `hermes-image.yml` | Builds the Hermes SSH tool image when `hermes/ssh-mcp/` changes |
 | `hermes-health.yml` | On the PC's own runner: Hermes is Ready after each Argo CD sync (one timed question), hourly check, Telegram when down |
-| `ai-review.yml` + `.github/scripts/ai-review-gate.sh` | AI review of every PR; merges a clean one by itself, after its checks pass with no open Codex comments (risky PRs also wait for a Codex review), unless it touches protected paths |
-| `docs-sync.yml` | After a merge, a no-AI check (`scripts/docs_check.py`) finds docs pointing to things that are gone; Claude opens a docs-only PR when the docs no longer match and merges it (`DOCS_SYNC_AUTOMERGE=off` to stop) |
+| `ai-review.yml` + `.github/scripts/ai-review-gate.sh` | AI review of every PR; merges a clean one by itself, after its checks pass with no open Codex comments (risky PRs also wait for a Codex review), unless it touches protected paths. While the Pi's checks are still queued it ends instead of holding the Pi's gate runner, and `ci-alert.yml` wakes it (`GATE_PARK`) |
+| `pr-update.yml` | On the Pi gate runner: when `main` changes, merges it into your open PRs and pushes only the ones in conflict (`PR_UPDATE=all` pushes every one); Claude on the Pi fixes a conflict (cheapest model, conflicted spots only), and one it can't fix gets a PR comment and Telegram (`PR_UPDATE=conflicts` or `off`) |
+| `docs-sync.yml` | After a merge (one run per burst), a no-AI check (`scripts/docs_check.py`) finds docs pointing to things that are gone and `scripts/docs_targets.py` picks the docs to look at; Claude opens a docs-only PR when the docs no longer match and merges it (`DOCS_SYNC=off` stops the PRs, `DOCS_SYNC_AUTOMERGE=off` the merge) |
+| `public-docs-sync.yml` | Last job of docs-sync when docs changed, copies the docs to the public `homelab-as-code`, cleaned (`scripts/public_docs_sync.py`) and leak-checked, as a PR there you merge (`PUBLIC_DOCS_SYNC=off` to stop) |
+| `public-live-data.yml` | On the Pi gate runner, every 30 minutes: counts-only live figures (`.github/scripts/live-snapshot.py`) for the public demo site, on `homelab-as-code`'s `live-data` branch (`PUBLIC_LIVE_DATA=off` to stop) |
 | `issue-first-look.yml` | On the Pi gate runner: each issue you open (the bot's `/fix` → Report too) gets one comment with a summary, the likely cause with `file:line` pointers and a next step, from free Gemini (label `no-first-look` to skip) |
 
 **The AI gate never merges by itself** when a PR touches `.github/`, `.gitignore`, the deploy
@@ -650,15 +700,15 @@ Add it to `docker-compose.yml` like its neighbours, mirror it in Helm, merge: th
      if Watchtower should update it
    - `mem_reservation`, `mem_limit`, `cpus`, `cpu_shares`, `logging: *logging`,
      `restart: unless-stopped`
-   - `healthcheck:` and `security_opt: [no-new-privileges:true]`, or a reason listed in
-     `scripts/tests/test_compose_hardening.py` (the test fails without one)
+   - `healthcheck:`, `security_opt: [no-new-privileges:true]` and `cap_drop: *cap_drop`, or a reason
+     listed in `scripts/tests/test_compose_hardening.py` (the test fails without one)
    - config under `/mnt/HDD/appdata/<name>`, media under `/storage`
    - if it must go through the VPN: `network_mode: "service:gluetun"`, the `depends_on` block
      the other VPN containers use, and publish its port on **gluetun**, not on itself
 2. **New role?** Add a line to `ROLE_TABLE` in `scripts/roles.sh` (and to `ALL_ROLES`).
 3. **Secrets?** Put them in a git-ignored env file with a `.example` template, list it in
    `.gitignore` and in `CLAUDE.md`'s secrets list.
-4. **Mirror it in Helm**: `helm/pi-stack/values.yaml` (the healthcheck as `probe:`). Then
+4. **Mirror it in Helm**: `helm/pi-stack/values.yaml` (the healthcheck as `probe:`, `cap_drop` as `capDrop:`). Then
    `python3 helm/pi-stack/ci/check-compose-sync.py` must pass.
 5. **Check**: `docker compose config` locally; CI runs the smoke test for the services you touched.
 6. **Should the bot watch it?** Containers with a restart policy are already covered by `/diag`.
@@ -704,8 +754,8 @@ The full checklist is in `CLAUDE.md` → "Adding a gsbot feature".
 | Bot silent | `systemctl status gsbot`, `journalctl -u gsbot -n 100` | systemd restarts it every 10 s; a missing `TELEGRAM_BOT_TOKEN` stops it at start |
 | Downloads stuck, no internet in qBittorrent | `/vpn`, `docker logs gluetun --tail 50` | VPN down: check `vpn.env`, try `/vpn` → Reconnect or another country |
 | "port is already allocated" on deploy | The deploy message names the program | Something outside Docker holds the port (e.g. a jackett or qbittorrent system service): `sudo systemctl disable --now <it>` |
-| Plex doesn't see new files | `/plexcheck` | Container bound to an old or empty pool: restart it from the button |
-| Jellyfin: "EBML header parsing failed", "0x00 at pos 0" | `/brokenfiles` → 🔄 Check now | The file's start is empty (unfinished or damaged download): the bot re-checks the torrent or offers a Sonarr/Radarr re-download |
+| Plex doesn't see new files | `/mediacheck` | Container bound to an old or empty pool: restart it from the button |
+| Jellyfin: "EBML header parsing failed", "0x00 at pos 0" | `/brokenfiles` → 🔍 Check the whole library | The file's start is empty (unfinished or damaged download): the bot re-checks the torrent or offers a Sonarr/Radarr re-download |
 | A download that didn't come from the bot won't play | `/librarysort` → 🔄 Check now | It sat in qBittorrent's default folder; the bot moves it into Movies/Shows (not Sonarr/Radarr categories, nor tagged `no-library`) |
 | A drive missing | `/diag`, `lsblk -f`, `dmesg` | USB disconnect or under-voltage; 🔌 Mount from `/diag`; filesystem errors need `fsck` |
 | A container keeps restarting | `/diag` → 📜 Logs → 🔵 Summarize | Out of memory (raise its `mem_limit`), missing folder, port in use |

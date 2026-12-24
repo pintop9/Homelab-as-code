@@ -75,6 +75,7 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | `vpn` | Gluetun, kill switch built in | with the downloader |
 | `dns` | Pi-hole for the house | Pi |
 | `ai-memory` | kagent-db (Postgres + pgvector) | Pi |
+| `monitoring` | Grafana + VictoriaMetrics + node-exporter + container stats, CI runners, seedbox and uplink exporters | Pi |
 
 ## 🐳 Services
 
@@ -85,7 +86,8 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | qBittorrent / Jackett / FlareSolverr | 8080 / 9117 / 8191 (via the VPN) | downloads and indexers |
 | Pi-hole | 53, 8053 | ad blocking |
 | kagent-db | 5432 (password) | Hermes's memory |
-| Kometa, watchsync, cloudflared, Gluetun, Watchtower | none | collections, watch sync, tunnel, VPN, image updates |
+| Grafana | 3000 (password) | dashboards: the Pi and each container |
+| Kometa, watchsync, cloudflared, Gluetun, Watchtower, socket-proxy | none | collections, watch sync, tunnel, VPN, image updates, Docker access for updates |
 
 <details>
 <summary><b>All services, with roles</b></summary>
@@ -104,6 +106,13 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | Gluetun | vpn | — | the VPN; starts first, the three above wait for it |
 | Pi-hole | dns | 53, 8053 | ad blocking for the house |
 | Watchtower | every machine | — | nightly rebuilds of the pinned image versions (new app versions come as Dependabot PRs) |
+| socket-proxy | every machine | — | the filtered Docker API Watchtower uses, on a network with no internet |
+| Grafana | monitoring | 3000 | dashboards |
+| VictoriaMetrics, node-exporter, docker-stats | monitoring | 127.0.0.1 only | keep 90 days of numbers: the Pi's, and each container's |
+| socket-proxy-ro | monitoring | — (internal) | docker-stats' read-only way to Docker |
+| ci-runners | monitoring | 127.0.0.1 only | the repo's CI runners and jobs, read from GitHub every minute ("CI runners" dashboard) |
+| seedbox-exporter | monitoring | 127.0.0.1 only | the seedbox sync's copies, disk use and errors ("Seedbox" dashboard) |
+| uplink-exporter | monitoring | 127.0.0.1 only | the Pi's way out, probed every 30 s: router, internet, DNS, the Cloudflare tunnel, Jellyfin from outside, re-sent packets ("Uplink" dashboard) |
 
 The recovery script's built-in default stack (Portainer, Pi-hole, NGINX…) is only
 used when no compose file exists yet.
@@ -184,12 +193,13 @@ Only `TELEGRAM_BOT_TOKEN` is needed to start. Each other key turns on the featur
 | `TELEGRAM_ALLOWED_USER_ID` | owner-only commands (`/fix`, `/claude`, `/vpn`…) | your numeric id: message @userinfobot |
 | `JACKETT_API_KEY` | `/dl` search | Jackett web UI (`http://<pi>:9117`) → "API Key" box, top right |
 | `QBIT_USER`, `QBIT_PASS` | downloads, `/downloads` | qBittorrent web UI (`http://<pi>:8080`) → Tools → Options → Web UI |
-| `PLEX_TOKEN` | `/plexcheck`, `/stream`, rescans | Plex Web → any movie → ⋯ → Get Info → View XML → `X-Plex-Token=…` at the end of the address |
+| `PLEX_TOKEN` | `/mediacheck`, `/stream`, rescans | Plex Web → any movie → ⋯ → Get Info → View XML → `X-Plex-Token=…` at the end of the address |
 | `JELLYFIN_API_KEY` | Jellyfin in `/stream`, rescans | Jellyfin → Dashboard → API Keys → + |
 | `TMDB_API_KEY` | `/discover`, `/tonight` | themoviedb.org → Settings → API → "API Key" (same key as Kometa's `tmdb: apikey`) |
 | `ANTHROPIC_API_KEY` | the Claude fallback for `/ai` (and `/claude` only with `CLAUDE_AUTH=key`) | console.anthropic.com → API Keys → Create Key (`sk-ant-…`). `/claude` normally uses the `claude` CLI installed on the Pi with its own login (`claude` → /login); see `scripts/gsbot/README.md` section 8. |
 | `GITHUB_TOKEN` | `/fix` → Report opens a GitHub issue | github.com → Settings → Developer settings → Fine-grained tokens → this repo, Issues: read and write |
 | `GHR_GITHUB_TOKEN` | `/ghr` (self-hosted runners, their jobs and logs; falls back to `GITHUB_TOKEN`) | same page → this repo, Administration: read-only and Actions: read-only (gsbot README → section 22) |
+| `UPLINK_HEARTBEAT_URL` | `/uplink` outside heartbeat (optional; pings stop when the Pi is gone) | healthchecks.io (or similar) → new check, period 5 min → its ping URL. Secret: never printed (gsbot README → section 25) |
 | `JACKETT_ADMIN_PASSWORD` | `/trackers` logins | only if you gave Jackett an admin password |
 | `LOCAL_AI_URL`, `HERMES_URL` | `/ai`, `/hermes` | not keys: the address of your PC (`scripts/gsbot/README.md` → 10 and 13) |
 
@@ -220,7 +230,8 @@ the seedbox's control panel. See [Seedbox sync](#set-it-up-once-the-seedbox-is-o
 `LOCAL_AI_URL` (Ollama on the PC, tried first) and `ANTHROPIC_API_KEY` (console.anthropic.com, the backup);
 the installer copies both from `scripts/gsbot/.env`. `whatsapp-bot/install.sh` creates the file and fills in
 `CHROMIUM_PATH`. The WhatsApp login itself is in `whatsapp-bot/session/` (git-ignored, treat it like a
-password). See [whatsapp-bot/README.md](whatsapp-bot/README.md).
+password). Voice notes are optional: `WHISPER_URL` points at Whisper on the PC (pc/whisper/).
+See [whatsapp-bot/README.md](whatsapp-bot/README.md).
 
 #### GitHub repo secrets (AI code review)
 
@@ -233,7 +244,7 @@ Telegram message. See [AI code review](#-ai-code-review--auto-merge).
 #### Hermes on the PC
 
 Hermes needs no API key (it runs on local Ollama). Its GitHub token and SSH key are
-Kubernetes secrets that `hermes/wsl/setup.sh` asks for: see [hermes/README.md](hermes/README.md).
+Kubernetes secrets that `hermes/install.sh` (Linux) and `hermes/wsl/setup.sh` (Windows) ask for: see [hermes/README.md](hermes/README.md).
 
 </details>
 
@@ -257,6 +268,7 @@ almost all of them; later the mini PC takes media + downloads and the Pi stays t
 | `vpn` | Gluetun: everything of the downloader goes through it, kill switch built in | with the downloader |
 | `dns` | Pi-hole for the whole house | Pi |
 | `ai-memory` | **kagent-db**: Postgres + pgvector, Hermes's chats and memory (compose profile `hermes`). The installer makes its password. | Pi (always on) |
+| `monitoring` | **Grafana** on :3000 fed by VictoriaMetrics: CPU, memory, temperature, disks and each container, kept 90 days. About 250 MB. The installer makes its password. | Pi |
 
 Watchtower runs on every machine that has containers.
 
@@ -298,13 +310,13 @@ that must be healthy first (= `depends_on: service_healthy`). Details and instal
 
 The media apps and the media drives move to the mini PC; the Pi keeps the bot, the auto-update,
 Pi-hole and Hermes's memory. The bot on the Pi reaches the mini PC over SSH, so Telegram works as
-before (`/services` lists both machines, `/diag`, `/plexcheck`, `/vpn`, `/stream`, `/watchsync`, drive alerts
+before (`/services` lists both machines, `/diag`, `/mediacheck`, `/vpn`, `/stream`, `/watchsync`, drive alerts
 and the new-video scan look at the mini PC).
 
 | Machine | Roles |
 |---|---|
 | Mini PC | `media-server`, `downloader` (+ `vpn`) |
-| Pi | `agent`, `dns`, `ai-memory` |
+| Pi | `agent`, `dns`, `ai-memory`, `monitoring` |
 
 1. **Mini PC:** Debian 13 (server, no desktop), a fixed address in the router (e.g. `192.168.1.4`),
    `sudo apt install git openssh-server mergerfs`.
@@ -474,7 +486,8 @@ internet"). The VPN stays for downloads and searches only.
 - **If the house loses internet:** set the router's DNS back to automatic, then check `docker logs pihole --tail 30`.
 - **Backup:** every Sunday, Pi-hole's own Teleporter export (blocklists, allow/deny lists, groups, clients,
   settings and the admin password) goes to another drive, `/mnt/Crucial_SSD/backups/pihole`, keeping the last 8.
-  It refuses a folder on the HDD Pi-hole lives on, and sends a Telegram message when a backup fails.
+  It refuses a folder on the HDD Pi-hole lives on, and sends a Telegram message when a backup fails
+  (also when the export hangs: it gives up after 5 minutes, `PIHOLE_BACKUP_EXPORT_TIMEOUT`).
   Set it up once on the Pi (`--dir /mnt/<drive>/backups/pihole` for another folder, `--remove` to stop it):
   ```bash
   cd ~/homelab-as-code && sudo bash scripts/install-pihole-backup.sh
@@ -493,7 +506,7 @@ internet"). The VPN stays for downloads and searches only.
   cd ~/homelab-as-code && sudo bash scripts/install-pihole-list-health.sh
   ```
 - **New blocklists are checked on the PR first:** a PR that changes `config/pihole/` runs `scripts/pihole_list_vet.py`
-  (the `lists` check, on the Pi's runner, required by the merge gate). Every list in `config/pihole/adlists.txt` must
+  (the `lists` check, on the Pi's runner or the PC's with `PC_CI`, required by the merge gate). Every list in `config/pihole/adlists.txt` must
   download as a real list (not a web page, not near empty), and none may block a domain in `config/pihole/never-block.txt`.
   It needs no Pi-hole and changes nothing. Try a list before you add it, from anywhere:
   ```bash
@@ -616,12 +629,54 @@ The first pass can take a few minutes on a big library; after that it only copie
 </details>
 
 
+### 📺 German live TV in Jellyfin
+
+Kan 11, Channel 12, Channel 13, Now 14, i24NEWS and more under **Live TV** in Jellyfin. Free: no subscription, account or TV tuner. Turn it on once with `python3 livetv/setup.py`.
+
+<details>
+<summary><b>Setup, limits and fixing a channel</b></summary>
+
+#### Turn it on (you, once, on the Pi)
+```bash
+cd ~/homelab-as-code
+python3 livetv/setup.py
+```
+It tests every channel from the Pi, copies `livetv/germany.m3u` into Jellyfin's config folder, adds it as an
+M3U tuner and adds the TV guide. It uses `JELLYFIN_API_KEY` from the bot's `scripts/gsbot/.env`; when that's empty it asks for one
+(Jellyfin → Dashboard → **API Keys** → **+**). Then open Jellyfin → **Live TV** → **Channels**.
+
+By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/`, then Jellyfin → Dashboard →
+**Live TV** → **+** next to Tuner Devices → **M3U Tuner** → File or URL: `/config/livetv/germany.m3u` → Save.
+
+#### Good to know
+- **Where it comes from:** public web streams listed by [iptv-org](https://github.com/iptv-org/iptv). Nobody
+  promises they stay up, and an address can change without notice. Channel 12 and the Knesset Channel come
+  from the FreeTV app's servers, not the channel's own, so they are the likeliest to stop.
+- **Germany only:** some channels may be blocked outside Germany. The Pi fetches them over the home connection
+  (Jellyfin isn't behind the VPN).
+- **TV guide:** the setup also adds what's on now and next, about three days ahead, from a public guide feed
+  (`GUIDE_URL` in `livetv/setup.py`). Jellyfin downloads it itself once a day. Each channel's `tvg-id` in
+  `livetv/germany.m3u` is that feed's id for the channel, which is how Jellyfin matches them: a channel with
+  the wrong id shows no programmes. `LIVETV_GUIDE_URL=none` in `.env` leaves the guide out. By hand: Dashboard →
+  **Live TV** → **+** next to TV Guide Data Providers → **XMLTV** → the feed's address.
+- **Recordings:** go to `/mnt/Giant/Recordings` (inside Jellyfin: `/recordings`), the one folder besides its
+  config that Jellyfin may write; the library itself stays read-only. The setup points Jellyfin there
+  (`LIVETV_RECORDINGS=none` leaves the setting alone). To record, your Jellyfin user needs "Allow Live TV
+  recording management" (Dashboard → Users → the user). Recording copies the stream as it is, so it costs the
+  Pi little; an hour is roughly 1–2 GB.
+- **Which channels work right now:** `python3 livetv/setup.py --check` (changes nothing).
+- **A channel stopped, or you want another one:** change its address in `livetv/germany.m3u` (look in iptv-org's
+  list), merge, and run `python3 livetv/setup.py` again. A merge alone doesn't update Jellyfin's copy.
+- **Off:** `python3 livetv/setup.py --remove`.
+
+</details>
+
 ### 📂 Hidden download folders inside the libraries
 
 Plex and Jellyfin scan `/storage/shows` and `/storage/movies`, and both skip any file or folder
 whose name starts with a dot. So qBittorrent's working folders stay hidden inside the libraries,
 on the pools' big drives (while the pools are mounted: a missing pool falls through to the SD card,
-and the bot's `/plexcheck` alerts you when a container falls out of sync with its pool), and never show up as half-finished episodes:
+and the bot's `/mediacheck` alerts you when a container falls out of sync with its pool), and never show up as half-finished episodes:
 
 | Folder | What's in it |
 |---|---|
@@ -651,7 +706,7 @@ the seedbox sync's `.seedbox-*` folders and Hermes's trash where they are. Sonar
 
 ### 📦 Seedbox sync (BookTracker + PrivTracker)
 
-A seedbox downloads and seeds; Sonarr, Radarr, Jackett and the bot stay on the Pi and send to it. The Pi looks every 2 minutes and pulls a copy over SFTP, has Sonarr/Radarr import it with a rename (no second copy), and cleans up PrivTracker torrents once they're safe to delete.
+A seedbox downloads and seeds; Sonarr, Radarr, Jackett and the bot stay on the Pi and send to it. The Pi starts pulling a copy over SFTP within seconds of a download finishing, has Sonarr/Radarr import it with a rename (no second copy), and cleans up PrivTracker torrents once they're safe to delete.
 
 <details>
 <summary><b>How it works and setup</b></summary>
@@ -664,12 +719,12 @@ SFTP on port 22 doesn't count against it, so keep `SEEDBOX_TRANSFER=rclone`).
 ```
 Sonarr / Radarr / the bot (via Jackett, on the Pi) → .torrent uploaded to the seedbox's qBittorrent
 BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + seeds (fast, connectable)
-        → the Pi looks every 2 min and pulls a copy over SSH (outbound: CGNAT doesn't matter)
+        → the Pi notices within ~15 s and pulls a copy over SSH (outbound: CGNAT doesn't matter)
         → /storage/movies, /storage/shows, audiobooks → Plex + Jellyfin rescan
         → Sonarr / Radarr grabs: hidden folder inside their library → the app imports it with a rename
 ```
 
-`scripts/seedbox/seedbox_sync.py`, run by the `seedbox-sync` systemd timer:
+`scripts/seedbox/seedbox_sync.py`, run by the `seedbox-sync` systemd timer and the `seedbox-watch` service:
 
 - **What it copies:** finished torrents (`progress = 1`) that aren't synced yet. It goes by the
   seedbox's qBittorrent **category**, or by the tracker if there's none:
@@ -678,11 +733,11 @@ BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + se
   |---|---|
   | `bkt` | `/mnt/HDD/downloads/audiobooks` (where `/ab` saves too) |
   | `pt-movies` | `/storage/movies` |
-  | `pt-shows` | `/storage/shows` |
+  | `pt-shows` | `/storage/shows` (inside the show's own folder, `SEEDBOX_SHOW_FOLDERS`; one whole season lands as `<Show>/Season N`, not under its release name) |
   | `pt` | `/mnt/HDD/downloads/seedbox` (sort by hand) |
   | `tv-sonarr` / `radarr` | `/storage/shows/.seedbox-tv-sonarr` / `/storage/movies/.seedbox-radarr`, then Sonarr/Radarr import it |
   | `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other` | sent by the bot with `QBIT_SEEDBOX=on`: the library folders, or `/mnt/HDD/downloads/seedbox` |
-  | `pt-hunt` / `seed` | **never copied**: seed-only (`SEEDBOX_SEED_ONLY`). The bot's 🏹 Hunt grabs use `pt-hunt` |
+  | `pt-hunt` / `seed` | **never copied**: seed-only (`SEEDBOX_SEED_ONLY`). 🏹 Hunt grabs use `pt-hunt`, the bot's 🌱 Seed only answer uses `seed` |
 
   Other categories stay on the seedbox. Change the table with `SEEDBOX_DEST`.
 - **Why Sonarr/Radarr grabs land inside the library:** Sonarr and Radarr import into `/shows` and
@@ -691,11 +746,22 @@ BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + se
   a big file on the USB drives, with two copies on disk meanwhile.
   From the hidden `.seedbox-tv-sonarr` / `.seedbox-radarr` folders, on the same pool and the same
   mount, the import is a rename: one copy, nothing left behind.
-- **When it looks:** every 2 minutes (`SEEDBOX_EVERY_MIN`, then `sudo bash scripts/seedbox/install.sh`
-  again). A quiet run is one call to the seedbox's qBittorrent and writes nothing to the SD card.
+- **When it looks:** the `seedbox-watch` service asks the seedbox's qBittorrent every 15 seconds
+  what changed (`/sync/maindata`: a few hundred bytes while nothing does) and starts the sync as soon
+  as a torrent reaches 100 %. The seedbox can't call the Pi (CGNAT), so the Pi asks. The timer still
+  runs every 15 minutes as the fallback (`SEEDBOX_WATCH_FALLBACK_MIN`). `SEEDBOX_WATCH=off` turns the
+  watcher off and the timer back to every 2 minutes (`SEEDBOX_EVERY_MIN`). After changing these, run
+  `sudo bash scripts/seedbox/install.sh` again (the bot's `/steps` offers it after a merge that changes
+  it). The watcher starts again on its own when a deploy changes `seedbox_sync.py`.
+  Logs: `journalctl -u seedbox-watch -u seedbox-sync -n 50`.
 - **How it copies:** **rclone** over SFTP by default. It copies several files, and big files in
   several streams, at once, so all 4 Pi cores share the encryption and the NL→home latency matters
-  less. **rsync** (`SEEDBOX_TRANSFER=rsync`) uses one stream, but resumes a half-copied file.
+  less. It also sends bigger SFTP packets (`SEEDBOX_SFTP_CHUNK=255k`, rclone's own is 32k, so far
+  fewer round trips) and, on a CPU without AES instructions like the Pi 4's, prefers the ChaCha20
+  cipher, which that CPU encrypts much faster (`SEEDBOX_SFTP_CIPHERS=auto`). An rclone too old for
+  these flags just copies without them. If copies fail with "failed to send packet", set
+  `SEEDBOX_SFTP_CHUNK=128k` or `off`. **rsync** (`SEEDBOX_TRANSFER=rsync`) uses one stream, but resumes a half-copied file.
+  A copy still running after 6 hours is stopped and the next run picks it up (`SEEDBOX_COPY_TIMEOUT_MIN=360`).
   - It copies into a hidden staging folder inside the destination, `<library>/.seedbox-incoming`
     (same drive; `SEEDBOX_INCOMING` stages elsewhere, but only ever on the big drive), and moves the
     result in when complete, so Plex and Jellyfin never see half a folder.
@@ -714,11 +780,14 @@ BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + se
   - it's older than 30 days, **or** the seedbox is ≥ 80% full (measured with `du` over SSH;
     qBittorrent's free space is the shared disk)
   - Seed-only categories (`SEEDBOX_SEED_ONLY`, default `pt-hunt,seed`) have no Pi copy, so they skip
-    the "synced" rule. The hit-and-run and age/disk rules still apply.
+    the "synced" rule. The hit-and-run and age/disk rules still apply. Public seed-only torrents follow
+    the same rules, but only when clearly public. Unclear ones (no tracker yet, a private tracker in the
+    magnet) are kept, like private ones.
 - **Dry run first.** It starts with `SEEDBOX_DELETE_DRY_RUN=true`: it only reports, in Telegram and
   in `~/.local/state/seedbox-sync/deletions.log`. Set it to `false` once its picks look right.
 - **Public downloads leave once the Pi has them.** A public torrent (bot grabs, Sonarr/Radarr grabs) is
   deleted from the seedbox with its files, once its copy is complete on the Pi (Sonarr/Radarr: once imported).
+  A 🌱 Seed only grab isn't copied, so it keeps seeding and isn't stopped or deleted by this.
   `SEEDBOX_PUBLIC_DELETE=on` (the default), `dry` only reports, `off` keeps them. PrivTracker and
   BookTracker aren't touched by this.
 - **Nearly-full warning.** At 90% of `SEEDBOX_QUOTA_GB` you get one Telegram message (again every 24 h
@@ -726,8 +795,10 @@ BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + se
   which switch would free space. `SEEDBOX_QUOTA_WARN_PCT` changes the 90; `off` turns it off.
 - **When things go wrong:**
   - an unreachable seedbox or a failed copy: one Telegram message, then ✅ when it works again
+  - a torrent that can't copy yet (no path, drive not mounted): named in that message, the rest still copy
   - two runs at once: a lockfile
   - a torrent you removed by hand: forgotten
+  - a torrent grabbed again after the sync deleted it from the seedbox: copies to the Pi again
 
 #### Set it up (once the seedbox is ordered)
 
@@ -775,6 +846,7 @@ through it and upload it to the seedbox, which can't reach Jackett itself.
    Leave *Remove Completed* off unless every indexer has those set.
    Anything that isn't PrivTracker or BookTracker (public trackers) doesn't seed: the sync stops it
    once it has finished downloading, keeping its files for the copy (`SEEDBOX_STOP_PUBLIC=off` to keep it seeding).
+   Seed-only categories (🌱 Seed only, `SEEDBOX_SEED_ONLY`) are the exception: they keep seeding.
    Once the Pi has it, a public torrent is deleted from the seedbox, files included: a bot grab when its
    copy on the Pi is complete, a Sonarr/Radarr grab when their history says they imported it
    (`SEEDBOX_PUBLIC_DELETE=on`, the default; `dry` only reports, `off` keeps them). PrivTracker and
@@ -820,6 +892,12 @@ Grabs already imported stay where Sonarr/Radarr put them; nothing else moves.
 Until a copy lands, Sonarr's Activity may warn that the folder isn't there yet; the sync then asks it to
 import (`SEEDBOX_ARR_IMPORT`). The sync never deletes Sonarr/Radarr grabs that aren't PrivTracker.
 
+A release packed as RAR volumes (scene releases: `name.rar` plus `.r00`, `.r01`…, with only a sample video)
+is unpacked on the Pi right after the copy, next to its archive, with `7z` or `unrar` at low priority (`sudo apt install 7zip`).
+Sonarr/Radarr would otherwise see only the sample and never import it. The archive stays, so the copy still
+matches the torrent. An unpack that fails (damaged, a password, no room) removes what it wrote and is
+reported on Telegram. `SEEDBOX_UNPACK=off` turns it off; `SEEDBOX_UNPACK_TIMEOUT_MIN` (60) limits one archive.
+
 </details>
 
 **On the seedbox** (not this repo):
@@ -840,7 +918,7 @@ import (`SEEDBOX_ARR_IMPORT`). The sync never deletes Sonarr/Radarr grabs that a
 
 A merge to `main` reaches the Pi within seconds through a signed GitHub webhook, which runs `scripts/pi-deploy.sh`. A check every 5 minutes catches a missed webhook. If the bot or a container that was running breaks after the update, the Pi goes back to the commit before and tells you on Telegram.
 For operator commands and recovery procedures, see the [Pi deployment runbook](docs/DEPLOYMENT.md).
-The PC (Pop!_OS, and WSL on Windows) keeps its own copies of the repo up to date the same way, by fast-forward only: [pc/README.md](pc/README.md#keep-the-repos-up-to-date-pop_os-and-wsl).
+The PCs (Omarchy, WSL, and Windows itself) keep their own copies of the repo up to date the same way, by fast-forward only: [pc/README.md](pc/README.md#keep-the-repos-up-to-date-omarchy-wsl-and-windows).
 
 <details>
 <summary><b>Security, one-time setup, and PR tests on the Pi</b></summary>
@@ -881,12 +959,18 @@ the actual `git fetch` and fast-forward itself; GitHub never receives SSH access
   and a ✅ once it's fixed. A swapped-in Pi-hole that stops blocking ads goes back to the previous one.
   `PI_DEPLOY_PIHOLE_CHECK=on|report|off` (follows `PI_DEPLOY_HEALTH` when that's `report` or `off`),
   `PI_DEPLOY_PIHOLE_WAIT` seconds (60).
+- **Pi-hole lookup speed** (`pihole_check.py speed`, after the Pi-hole check): times a cached and a new
+  lookup and puts the numbers in the deploy summary. Over twice the usual (median of the last 10 deploys)
+  and over it by 10 ms cached / 75 ms new, still so 20 s later: a 🐢 Telegram alert (at most once every
+  6 hours, saying whether the upstream DNS is slow from the Pi too), then ✅ when it's back. Never rolls
+  back. `PI_DEPLOY_PIHOLE_SPEED=on|off` (off too when the Pi-hole check is off).
 - If GitHub can't deliver the deploy request (tunnel down, Pi off), the workflow sends a Telegram
   message (secrets `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`); the 5-minute check still deploys later.
   To test it: Actions → *Deploy Raspberry Pi on main push* → Run workflow with **test_alert** ticked
   (sends only a test message, no deploy request; the run fails if a secret is missing).
 - **Root steps** (`scripts/steps/`): after a deploy the bot can ask you to run one root step with a ▶️ tap
-  (restart the webhook, re-install a timer). Only steps in `scripts/steps/steps.tsv` on `main` run.
+  (restart the webhook, re-install a timer), or an admin step on your PCs (`pc/README.md` → "Admin steps
+  after your tap"). Only steps in `scripts/steps/steps.tsv` on `main` run.
   Set up once with `sudo bash scripts/install-pi-steps.sh`; details in the bot README, section 24.
 
 #### One-time setup (on the Pi)
@@ -946,8 +1030,8 @@ as the deploy (`pihole-pi-test.yml`). That's feedback on the PR: GitHub can't ma
 this plan, so `pi-deploy.sh` tests again before the swap.
 
 **Crucial checks on the Pi, optional ones on the PC:** the PC (GamingPC) isn't always on, so the checks that guard
-the Pi itself run on the Pi and every PR gets them: the scripts tests (`pi-checks.yml`; NpuLaptop's `pad-ci` runners take those while it's online, `PAD_CI`), the blocklist check (`lists`, in `pi-checks.yml`), the secret scan (`secrets`, in `pi-checks.yml`), the bot tests, the Pi-hole
-test and the picc tests (`picc-check.yml`). Hermes and cluster checks (`helm`, `terraform`, `build`, `compile`,
+the Pi itself run on the Pi and every PR gets them: the scripts tests (`pi-checks.yml`; NpuLaptop's `pad-ci` runners take those while it's online, `PAD_CI`; with NpuLaptop off the PC's `pc-ci` runners do, `PC_CI`), the blocklist check (`lists`, in `pi-checks.yml`), the secret scan (`secrets`, in `pi-checks.yml`; with `PC_CI` the PC's `pc-ci` runners take `scripts`, `lists` and `secrets`), the bot tests, the Pi-hole
+test and the picc tests (`picc-check.yml`). Hermes, cluster and WhatsApp bot checks (`helm`, `terraform`, `build`, `compile`,
 `smoke`, `parse`, the PowerShell check) stay on the PC or GitHub's runners (the PC while GitHub refuses jobs for
 billing: `scripts/install-ci-switch.sh`) and are optional: the merge gate waits
 15 minutes for them to start, then skips the ones that never started (the merge comment and Telegram say which).
@@ -957,15 +1041,23 @@ One that started is waited for, and one that failed still holds the merge. If an
 local web server use ports 47800-47899 on 127.0.0.1, the one loopback hole the runner's firewall allows.
 
 **The gate runner:** `scripts/ci/install-pi-gate-runner.sh` adds a second runner on the Pi (user `ghgate`, label
-`pi-gate`, same lockdown) for the AI review and merge gate (`ai-review.yml`), `ci-alert.yml`, the
+`pi-gate`, same lockdown) for the AI review and merge gate (`ai-review.yml`), the PR updater (`pr-update.yml`), `ci-alert.yml`, the
 [first look at new issues](#-first-look-at-new-issues) (`issue-first-look.yml`) and the Sunday CI health message on
-Telegram (`ci-weekly.yml`: held PRs, failing checks, skipped PC checks, quiet runners, Codex's week). It needs repo
+Telegram (`ci-weekly.yml`: held PRs, failing checks, skipped PC checks, quiet runners, Codex's week) and the live
+figures on the public demo site (`public-live-data.yml`, counts only, every 30 minutes). It needs repo
 secrets, so it only runs those workflows from `main` (`pull_request_target`, `workflow_run`, your own `issues`,
-`schedule`, `workflow_dispatch`; its hook refuses anything else) and never checks out PR code. Dependabot's PRs keep using the PC's `pc-ci-dep` runners. One-time setup,
-with a new runner token from Settings → Actions → Runners → New self-hosted runner:
+`schedule`, `push` to main, `workflow_dispatch`; its hook refuses anything else) and never checks out PR code. Dependabot's PRs keep using the PC's `pc-ci-dep` runners. One-time setup.
+It gets the runner token with your `gh` sign-in; without one, it asks for a new token (Settings → Actions → Runners → New self-hosted runner):
 ```bash
 cd ~/homelab-as-code && sudo bash scripts/ci/install-pi-gate-runner.sh
 ```
+
+A gate job holds its runner for up to 45 minutes while it waits for a PR's checks, so with many PRs open
+the reviews queue. `sudo bash scripts/ci/install-pi-gate-runner.sh --second` (or the bot's `/steps` →
+"Add a second gate runner") adds one more runner with the same account, hook, firewall rule and sandbox,
+so two gate jobs run at once. It registers itself with your `gh` sign-in, no token to paste. The two
+share a memory cap (1.5 GB together), and only one of them runs a review CLI (Codex or Claude on the
+Pi) at a time. Take it away again with `--second --remove`.
 
 How the Pi-hole test stays safe: the job only writes a request (the PR's image + `FTLCONF_*` lines) to
 `/var/lib/pihole-ci/<name>.env` and may start one thing, `pihole-ci-test@<name>.service` (a polkit rule), with
@@ -1016,8 +1108,10 @@ Every PR gets a free AI review ([PR-Agent](https://github.com/the-pr-agent/pr-ag
 - **Mandatory checks:** `.github/scripts/required-checks.tsv` lists the checks each changed path needs
   (`helm`, `terraform` and `scripts` always; `build` for `hermes/ssh-mcp/`, `pi` and `compile` for the bot,
   and so on), each marked crucial or optional. Crucial checks run on the Pi and must all run on the PR's
-  commit and pass: missing, skipped, failed or still running after 30 min means no merge, and you get the
-  comment and Telegram message. Optional checks run on the PC: if one hasn't started within 15 minutes
+  commit and pass: missing, skipped or failed means no merge, and you get the comment and Telegram message.
+  While one is still queued or running on the Pi, the gate doesn't hold the Pi's only gate runner for it: it
+  ends, leaving the commit status `ai-review-gate` pending ("Waiting for: ..."), and `ci-alert.yml` runs the
+  gate again when that check finishes (repo variable `GATE_PARK=off`: it waits on the runner, up to 30 min). Optional checks run on the PC: if one hasn't started within 15 minutes
   (`OPTIONAL_START_MINUTES`) because the PC is off, it's skipped and named in the merge comment; one that
   started is waited for, and one that failed still blocks.
   GitHub's own required checks aren't available on this plan, so the gate enforces them.
@@ -1050,6 +1144,14 @@ Every PR gets a free AI review ([PR-Agent](https://github.com/the-pr-agent/pr-ag
 - **Codex quiet:** when Codex hasn't started on a commit and posts no limit notice, and only Codex is still
   missing when the checks wait ends, the review on the Pi runs instead (Codex, then Claude), as at its limit.
   Quiet means `CODEX_SILENT_MINUTES` (default 15) since the commit or the newest `@codex review` ask.
+- **Main merged in:** when `main` is merged into a PR (pr-update) and the PR's own changed lines stay the
+  same, a finished Codex review or Pi review of the older commit counts for the new one, so Codex isn't asked
+  again and the Pi doesn't review again (`.github/scripts/pr-diff-id.sh`; `REVIEW_REUSE=off` stops it).
+- **Docs-only PRs:** your own PR that changes only docs (Markdown anywhere, text or pictures under `docs/`;
+  not `CLAUDE.md`/`AGENTS.md`, `.claude/`, Hermes's playbooks, `.github/`, HTML or SVG) is approved and
+  squash-merged as soon as the secret scan (`secrets`) passes, plus `scripts` when `README.md` or
+  `pi/README.md` changes (a test reads them). The AI review, Codex and the other checks aren't waited for.
+  `DOCS_FAST_MERGE=off` (or 🎛 Features → 📚 Docs-only merge) sends them through the normal gate.
 - **Signed-out reviewer on the Pi:** when Codex or Claude on the Pi is installed but signed out, you get one
   Telegram message with the fix command (`.github/scripts/backup-signin-check.sh`). It stays quiet about that
   reviewer for 24 hours, or until it's signed in again.
@@ -1061,7 +1163,8 @@ It never merges by itself when the PR:
 - changes lines that mention secrets, tokens, passwords, API keys or `ALLOWED_USER`;
 - has more than 600 changed lines (the review may have been clipped), or files without a text diff;
 - is not opened by the repo owner, or has the `no-automerge` label.
-In those cases you get "review is clean, but needs your merge" instead.
+In those cases you get "review is clean, but needs your merge" instead. `GATE_NEEDS_YOU=off` (or 🎛 Features →
+🔎 "PR needs you" messages) stops the Telegram message for these; the PR comment that mentions you stays.
 
 Setup (repo → Settings → Secrets and variables → Actions):
 
@@ -1074,6 +1177,7 @@ Setup (repo → Settings → Secrets and variables → Actions):
 | `CODEX_REVIEW` | variable | Optional. `risky` (default) waits for Codex only on risky PRs, `required` on every PR, `off` never. |
 | `CODEX_MAX_REQUESTS` | variable | Optional. How many `@codex review` asks a PR gets before the gate hands it to you (default 2). |
 | `CODEX_REASK` | variable | Optional. `off` stops the gate asking Codex to review new pushes itself (default on). |
+| `REVIEW_REUSE` | variable | Optional. `off`: after `main` is merged into a PR, Codex is asked again and the Pi reviews again even when the PR's own changes are the same (default on: the older review counts). |
 | `CODEX_SILENT_MINUTES` | variable | Optional. When the checks wait ends with only Codex missing and Codex hasn't started on the commit for this many minutes since it or the newest `@codex review` (default 15), the review on the Pi stands in for it instead of handing the PR to you. |
 | `CODEX_BACKUP` | variable | Optional. `on` (default): Codex reviews on the Pi when its GitHub review is out; `off`: hand those PRs to you. |
 | `CODEX_BACKUP_MODEL` | variable | Optional. Model for the Pi's Codex review (default: Codex's own default). |
@@ -1082,9 +1186,17 @@ Setup (repo → Settings → Secrets and variables → Actions):
 | `CODEX_GITHUB` | variable | Set by the CI switch on the Pi (`scripts/install-ci-switch.sh`): `off` while Codex is at its usage limit, so the gate goes straight to the review on the Pi; `on` once Codex reviews again. |
 | `HOSTED_CI` | variable | Set by the CI switch: `off` while GitHub refuses jobs for billing, so `compose-smoke`, `ps1-check` and `hermes-image` run on the PC (what needs Docker or Windows waits); `on` once GitHub's runners take jobs again. |
 | `PAD_CI` | variable | Set by the CI switch: `on` while NpuLaptop's CI runner (`sudo bash hermes/ci/install-ci-runner.sh --pad` in its WSL) is online, so the `scripts` check runs there and the Pi's runner is free; `off` once it goes offline, and a check still waiting for NpuLaptop starts again on the Pi. Unset until NpuLaptop's runner is set up. |
-| `CI_SWITCH` | variable | Optional. `off` stops the CI switch flipping `HOSTED_CI` / `CODEX_GITHUB` / `PAD_CI`; set them by hand then. |
+| `PC_CI` | variable | Set by the CI switch: `on` while one of the PC's `pc-ci` runners is online and `MAINTENANCE` has no `pc`. With NpuLaptop off, the `scripts` check runs on the PC instead of waiting for the Pi's one runner, and so do the `secrets` and `lists` jobs (NpuLaptop on or off); `off` once the PC goes away, and a check still waiting for it starts again. |
+| `CI_SWITCH` | variable | Optional. `off` stops the CI switch flipping `HOSTED_CI` / `CODEX_GITHUB` / `PAD_CI` / `PC_CI`; set them by hand then. |
+| `MAINTENANCE` | variable | Optional, set by hand while a machine is away (e.g. `pc,hermes`): `pc` skips the jobs on the PC's runners instead of queueing them (Dependabot's PRs still wait), `pad` keeps the scripts check off NpuLaptop, `hermes` skips hermes-health. `python3 scripts/ci_switch.py --status` shows it. Delete it when the machine is back, or use the bot: `/features` → 🛠 Away. |
 | `CODEX_TRIAGE` | variable | Optional. `off` stops the gate answering Codex comments itself (default on). |
 | `CODEX_TRIAGE_MODEL` | variable | Optional. Gemini model for that check (default `gemini-3.5-flash`). |
+| `DOCS_FAST_MERGE` | variable | Optional. `off` sends your docs-only PRs through the normal gate instead of merging them after the secret scan (default on). |
+| `GATE_NEEDS_YOU` | variable | Optional. `off` stops the "PR needs you" Telegram messages; the PR comment that mentions you stays (default on). |
+| `GATE_PARK` | variable | Optional. `off` makes the merge gate wait on the Pi's gate runner while the Pi's checks are still running, instead of ending and being re-run by `ci-alert.yml` when they finish (default on). |
+| `PR_UPDATE_TOKEN` | secret | Needed for [keeping PRs up to date](#-keeping-prs-up-to-date-with-main). A fine-grained token for this repo only: Contents read and write, Pull requests read, Workflows read and write. |
+| `PR_UPDATE` | variable | Optional. `conflicts` (default) only pushes conflict fixes; `all` also brings every clean PR up to date when `main` changes, which re-runs every open PR's checks on each merge; `off` never, and a PR in conflict goes to you. |
+| `PR_UPDATE_MODEL` | variable | Optional. Model for the conflict fixes on the Pi (default `haiku`, the cheapest). |
 
 GitHub Models (free models via `GITHUB_TOKEN`) was retired on 30 July 2026, so a provider key is needed.
 Merges made by the workflow don't fire push workflows; the gate starts `hermes-image` itself when
@@ -1093,9 +1205,48 @@ Merges made by the workflow don't fire push workflows; the gate starts `hermes-i
 </details>
 
 
+### 🔀 Keeping PRs up to date with main
+
+When `main` changes, every open PR of yours gets `main` merged in, so it's tested against the newest `main` and never sits in conflict waiting for you. A conflict is fixed by Claude Code on the Pi; one it can't fix gets a PR comment and a Telegram message.
+
+<details>
+<summary><b>How it works, and setup</b></summary>
+
+- `.github/workflows/pr-update.yml` (`.github/scripts/pr-update.py`) runs on the Pi's gate runner after every push
+  to `main`, after each of the gate's own merges, and for one PR when the gate finds it can't merge because of a
+  conflict (instead of handing it to you). By hand: Actions → pr-update → Run workflow (a PR number, or empty).
+  The docs bot's merges don't start it.
+- Only your own PRs from this repo, not drafts, without the `no-autoupdate` label. Dependabot rebases its own.
+- No conflict: the PR is left as is. Pushing it would restart all its checks, and with many PRs open each merge
+  re-ran every PR's checks on the Pi's single runners, so none finished. `PR_UPDATE=all` pushes those merges too.
+  A PR GitHub already says merges cleanly isn't even merged on the Pi, so a run after a merge takes seconds.
+  A conflict: Claude Code on the Pi (your Claude plan, `haiku` by default, no
+  API key) gets each conflicted spot as text and writes the lines that replace it, keeping both sides' changes.
+  It has no tools, runs in an empty folder and never sees a token; every other line stays as git merged it.
+  The fixed file must still parse (`.py`, `.json`, `.sh`, `.js`) with no conflict marker left, then it's pushed
+  with a PR comment naming the files. New lines added to `.env.example` files on both sides merge by themselves
+  (`merge=union` in `.gitattributes`), with no Claude at all. If both sides changed the same setting, it would be
+  in the file twice, so that PR goes to you instead.
+- Can't fix it (more than 8 files, a file deleted on one side, binary, Claude unsure, its plan limit or sign-in):
+  one PR comment that mentions you and one Telegram message, once per PR commit and `main` commit. The same
+  happens when the gate handed it a PR that then isn't updated (label, author, `PR_UPDATE=conflicts`, no token),
+  so a PR that can't merge is never left waiting without a word.
+- Each push runs the PR's checks, AI review and gate again, so the gate still decides the merge. Pushing to a PR
+  branch means anyone working on that branch pulls before their next push.
+- Setup: repo secret `PR_UPDATE_TOKEN`, a fine-grained personal access token (GitHub → Settings → Developer
+  settings → Fine-grained tokens) for this repo only, with **Contents: Read and write**, **Pull requests: Read**
+  and **Workflows: Read and write** (a merge from `main` can carry workflow changes). A push made with the
+  workflow's own token wouldn't start the PR's checks. Without it nothing is pushed; a PR in conflict gets the
+  comment instead. Claude on the gate runner is the same one the review uses (`sudo bash scripts/ci/install-gate-claude.sh`).
+  The gate runner's lockdown learns to allow `pr-update` by itself when this merges: the Pi's deploy re-applies it
+  whenever `scripts/ci/` changes.
+
+</details>
+
+
 ### 🔐 Secret scan on every PR
 
-The Pi's `secrets` check (in `pi-checks.yml`) runs [gitleaks](https://github.com/gitleaks/gitleaks) on
+The `secrets` check (in `pi-checks.yml`, on the Pi's runner or the PC's with `PC_CI`) runs [gitleaks](https://github.com/gitleaks/gitleaks) on
 every commit in a PR, then on the files as they'd be merged. A token, password or key fails the check,
 so the gate won't merge it. Found values are never printed, only the file, line, commit and kind of key.
 
@@ -1123,9 +1274,14 @@ After a PR merges, Claude checks whether the docs still match it. Only when they
 <details>
 <summary><b>Details and setup</b></summary>
 
-- `.github/workflows/docs-sync.yml` runs on every merged PR. The AI review gate starts it after its own merges
+- `.github/workflows/docs-sync.yml` runs after merged PRs. The AI review gate starts it after its own merges
   (merges made with `GITHUB_TOKEN` don't fire workflows).
 - Skipped: its own `docs/auto-*` PRs and PRs with the `no-docs` label. Docs-only PRs get only the free check.
+  Merges that only touch tests, lockfiles or `docs/images/` don't start a run.
+- One run per burst of merges: while one runs, only the newest waiting run is kept, and it covers every PR
+  merged since the last docs check (one docs PR for all of them).
+- Claude reads only the docs `scripts/docs_targets.py` picks with no AI: the README next to the changed code,
+  docs that name a changed file, setting or `/command`, the overview docs, and any the free check flagged.
 - The free check: `python3 scripts/docs_check.py` lists links, `#sections`, paths and settings the docs name that
   no longer exist, in any doc. Claude fixes them in the same PR. What's left goes in the PR and run summary,
   and Telegram tells you once (only what that merge newly broke). Real exceptions go in `scripts/docs-check.ignore`.
@@ -1136,7 +1292,7 @@ After a PR merges, Claude checks whether the docs still match it. Only when they
 - Its PRs don't start the other workflows (GitHub's rule for `GITHUB_TOKEN`), so the gate never sees them.
   Docs-only PRs need no checks, so docs-sync merges its own PR (squash) once that check has passed and deletes
   the branch. If the merge fails (a conflict), the PR stays open for you. Repo variable `DOCS_SYNC_AUTOMERGE=off`
-  turns the merge off.
+  turns the merge off, and `DOCS_SYNC=off` stops the docs PRs (both are in the bot's 🎛 Features).
 - By hand for any merged PR: Actions → docs-sync → Run workflow → the PR number.
 - Runs on Claude Haiku 5.5, the cheapest model. To use another, set the repo variable `DOCS_SYNC_MODEL`
   (for example `claude-sonnet-5-5`).
@@ -1147,6 +1303,46 @@ Setup (repo → Settings):
 |---|---|
 | Secrets and variables → Actions | `CLAUDE_CODE_OAUTH_TOKEN` (run `claude setup-token`, uses your Claude plan) or `ANTHROPIC_API_KEY`. Without either, only the free check runs. |
 | Actions → General → Workflow permissions | Tick "Allow GitHub Actions to create and approve pull requests". Without it, the branch is still pushed and the merged PR gets a link to open the PR. |
+
+</details>
+
+### 🌐 Public docs sync
+
+After each merge that changed docs (docs-sync's last job), the public copy (`homelab-as-code`) gets the same docs, cleaned first, as one PR there for you to merge. No AI.
+
+<details>
+<summary><b>Details and setup</b></summary>
+
+- `.github/workflows/public-docs-sync.yml` runs `scripts/public_docs_sync.py` on the PC runners (`pc-ci`), here
+  only: nothing runs on, or registers a runner in, the public repo.
+- Only `.md` files the public copy already has are updated, cleaned with the first copy's rules (home LAN, domain,
+  account and machine names, your name, ISP, time zone) and generic stand-ins for trackers, seedbox provider,
+  country, language, Pi user, repo name and PC model. The WhatsApp bot's README and anything under `.github/` or `.claude/` (workflows, skills) are never copied. New or removed
+  docs are listed in the PR. Links to docs the public copy hasn't got become plain text there; images aren't copied and are listed.
+- A leak check, then gitleaks on the new commit, run before anything is pushed. A hit stops the sync and
+  Telegram tells you the file, line and kind, never the value.
+- One branch there (docs/update), rebuilt each time; the open PR is updated, never merged. Its title, body and
+  commit only name the public files it changes; the full report stays in the run summary here.
+- Off: repo variable `PUBLIC_DOCS_SYNC=off`, or 🎛 Features → 🌐 Public docs PRs. Actions → public-docs-sync → Run workflow still runs it.
+
+| Where | What |
+|---|---|
+| Secrets and variables → Actions | `PUBLIC_REPO_TOKEN`: a fine-grained token for `homelab-as-code` only, with Contents and Pull requests: Read and write. Without it nothing is synced. |
+
+</details>
+
+**Live figures:** every 30 minutes `.github/workflows/public-live-data.yml` (Pi gate runner) puts a counts-only
+snapshot on the public copy's `live-data` branch for its demo site: merges per day, PR lead time, CI runs passed
+and their length, the Pi's uptime and temperature. No names, titles or addresses. GitHub starts scheduled
+runs late, so in practice it updates a few times a day (so does the hourly `hermes-health.yml`).
+
+<details>
+<summary><b>How it stays counts-only</b></summary>
+
+- `.github/scripts/live-snapshot.py` builds it and rejects any key, type or range outside its schema.
+- Before the push, the file may hold only numbers, keys and one timestamp, and the leak check above must pass.
+- One file, force-pushed as one commit with the same `PUBLIC_REPO_TOKEN`. Nothing in the public repo runs on it.
+- Off: repo variable `PUBLIC_LIVE_DATA=off`, or 🎛 Features → 📊 Public live figures.
 
 </details>
 
@@ -1177,7 +1373,7 @@ Hermes keeps its chats and memory in Postgres on the always-on Pi, so both OSes 
 <summary><b>Setup and backups</b></summary>
 
 Hermes (kagent on the PC) keeps its chats, tasks and long-term memory in Postgres. The PC
-dual-boots Pop!_OS and Windows, so the database lives here on the always-on Pi: whichever OS
+dual-boots Omarchy and Windows, so the database lives here on the always-on Pi: whichever OS
 is up, Hermes remembers the same things. Config comes from git (Argo CD) on both.
 
 One-time setup on the Pi: run `./install.sh` and also tick **ai-memory** (or
@@ -1234,6 +1430,7 @@ Every container in `docker-compose.yml` has:
 | Bazarr | 192 MB → 512 MB | 1 | low |
 | Jackett | 128 MB → 384 MB | 1 | 768 |
 | Watchtower | 64 MB → 192 MB | 0.5 | low |
+| socket-proxy | 16 MB → 64 MB | 0.25 | low |
 | Jellyfin | 512 MB → 1.5 GB | 3 | normal |
 | cloudflared (tunnel) | 48 → 192 MB | 1 | normal |
 
@@ -1299,6 +1496,12 @@ Every app that serves something has a Docker health check, and every container r
 - `docker ps` shows **healthy** or **unhealthy**, not just "up": a hung app shows, not only a crashed one.
 - The deploy check (`deploy_health.py`) rolls a merge back when an app turns unhealthy, and `safe-update.sh` waits for healthy.
 - No process inside a container can gain root through a setuid file.
+- Each container drops the Linux powers no app here uses (raw sockets, device nodes, chroot, ports below 1024).
+- Plex and Jellyfin see the media library read-only: they play files, they don't change them.
+- Watchtower no longer holds the Docker socket. It talks to `socket-proxy`, which lets through only what
+  updating needs (no `exec` into containers, no volumes, builds or secrets), on a network with no internet.
+  It still has to allow creating containers, and it can't check what's in that request, so this makes an
+  attack through Watchtower harder, not impossible.
 
 <details><summary>Which check each app gets, the exceptions, and how it's enforced</summary>
 
@@ -1311,21 +1514,157 @@ Every app that serves something has a Docker health check, and every container r
 | FlareSolverr | `/health`, asked with Python (no curl in the image) |
 | kagent-db | `pg_isready` |
 | gluetun, Pi-hole, Watchtower | their image's own check |
-| Kometa, watch sync, cloudflared | none: no server to ask (cloudflared's image has no shell) |
+| socket-proxy, socket-proxy-ro | Docker's `/_ping`, asked with wget |
+| Grafana, VictoriaMetrics, node-exporter, docker-stats, seedbox-exporter, uplink-exporter | their own HTTP check (`/api/health`, `/health`, `/`), asked with wget or Python |
+| cloudflared | `tunnel ready`: healthy while at least one connection to Cloudflare is up (its image has no shell or curl) |
+| Kometa, watch sync | none: no server to ask |
 
 Checks run every 30 s and every 5 s while an app starts, and 3 failures in a row mean unhealthy.
 `no-new-privileges` is off only for Pi-hole (FTL gets its network rights from file capabilities)
 and FlareSolverr (Chromium's sandbox helper). cloudflared also drops every Linux capability.
 
+Dropped from every container (`x-cap-drop` at the top of `docker-compose.yml`): `AUDIT_WRITE`, `MKNOD`,
+`NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SYS_CHROOT`. gluetun and Pi-hole keep them (VPN firewall, DNS on
+port 53); FlareSolverr and both socket proxies keep `SYS_CHROOT` (Chromium's sandbox, HAProxy). The rest that
+linuxserver images need to switch to user 1000 stays.
+
+Read-only media means a Plex "delete media" button or Jellyfin's "save artwork into media folders" can't
+write there. Deleting goes through Sonarr/Radarr (the bot's cleanup), which still can. One gap: Plex and Jellyfin
+bind `/storage` with `rslave` so a remounted pool shows up live, and Docker can't make such a mount read-only all
+the way down. A drive mounted or remounted under `/storage` after one of them starts is writable for that app until it
+restarts.
+
+Why not run the apps as their own user? The data drives are NTFS, mounted as user 1000: NTFS has no
+per-file owner on Linux, so a second user can't be given just its own folders. These three steps get most
+of that protection without it.
+
 `scripts/tests/test_compose_hardening.py` (Pi check `scripts`) fails when a service has neither the rule nor a
-listed reason, so a new service has to choose. The smoke test (`scripts/ci/smoke.sh`) needs each touched app to
+listed reason, so a new service has to choose. It also fails when Plex or Jellyfin mounts media writable, or
+when anything but the two socket proxies mounts the Docker socket. The smoke test (`scripts/ci/smoke.sh`) needs each touched app to
 answer *and* be healthy. The Helm chart mirrors it: `probe:` in `values.yaml` becomes startup and liveness
-probes, and containers get `allowPrivilegeEscalation: false` (`check-compose-sync.py` keeps both in step).
+probes, containers get `allowPrivilegeEscalation: false`, `capDrop:` becomes `capabilities.drop` and media
+volumes get `readOnly: true` (`check-compose-sync.py` keeps them in step). The chart has no Watchtower, so no proxy, and no monitoring.
+</details>
+
+### 📈 Monitoring: Grafana on the Pi
+
+Role `monitoring`. Open `http://<pi>:3000` (user `pi`, password: `grep GRAFANA_ADMIN_PASSWORD .env`):
+the **Raspberry Pi** dashboard opens on its own.
+
+- **The Pi:** CPU, memory, temperature, uptime, each drive's free space, network and disk activity.
+- **Containers:** memory and CPU of each one, memory against its `mem_limit`, which are stopped or unhealthy,
+  restarts in the last 24 hours.
+- **What monitoring itself costs:** its memory, CPU and disk, live.
+- **Deploys (DORA):** how often merges reach the Pi, how long from a commit to it running there, how many
+  deploys were rolled back, and how long until the next good one. Below.
+
+A second dashboard, **CI runners** (same folder), shows the repo's self-hosted runners: each one online or offline
+and busy or idle over time, jobs waiting for a runner and for how long, jobs running per runner, and for the last
+24 hours each runner's jobs, pass rate and wait before a job starts, run time per workflow, failed jobs, and which
+runner ran what. **Runner Performance** (same folder) shows the Pi's CI runner's CPU and memory, job wait and run time
+(p90) and the slowest workflows, for tuning (docs/runner-optimization.md).
+**Seedbox** shows the seedbox sync: torrents copied (and by category), their size on the Pi, the
+seedbox's disk use, how long copies take, and any sync error. `monitoring/seedbox/exporter.py` only reads the
+sync's `state.json`: no network calls.
+**Uplink** shows the Pi's way out: router, internet, DNS, tunnel, Jellyfin's public address and re-sent packets,
+probed every 30 s and named as one state (`router`, `internet`, `dns`, `tunnel`, `public`, `degraded`, `ok`).
+No alert from the exporter: one can't be delivered while the internet is down. The bot's `/uplink` reports
+incidents and can restart a stuck tunnel (gsbot README → section 25). Optional in `.env`: `UPLINK_PUBLIC_URL`
+and `UPLINK_TARGETS`.
+`monitoring/ci-runners/exporter.py` reads GitHub's API every minute, read-only, with the bot's
+`/ghr` token (`GHR_GITHUB_TOKEN`, else `GITHUB_TOKEN`, in `scripts/gsbot/.env`; it needs Administration: read-only
+and Actions: read-only). Its "GitHub access" tile says what's missing. Optional in `.env`:
+`CI_RUNNERS_POLL_SECONDS` (60) and `CI_RUNNERS_WINDOW_HOURS` (24).
+
+**Alerts to Telegram.** Grafana also watches a few plain numbers and messages you, once when one crosses its
+line and once when it's back to normal: a disk over 90% (and over 97%), a drive gone read-only, the Pi over 75°C,
+memory over 90%, load over 1.5× its cores, monitoring itself no longer collecting (each scrape job, the CI runners
+and seedbox exporters included), and CI: no runner online for 10 minutes, a job waiting over 30 minutes, or the Pi's
+memory over 85% while jobs run. Rules: `monitoring/grafana/provisioning/alerting/rules.yml`. Alerts with buttons
+(service down or a container in a crash loop, with log / restart), the bot's self-fixing jobs and deploy news stay in the bot. Nothing is sent until you add two lines to `.env`,
+then run `docker compose up -d grafana`:
+
+```
+GRAFANA_TELEGRAM_BOT_TOKEN=<a bot token: gsbot's own TELEGRAM_BOT_TOKEN works>
+GRAFANA_TELEGRAM_CHAT_ID=<your Telegram user id: gsbot's TELEGRAM_ALLOWED_USER_ID>
+```
+
+Once both are filled in and Grafana answers, the bot stops doubling these checks (`scripts/gsbot/grafana_alerts.py`,
+looked at every 5 minutes): its 💽 disk and 🔒 read-only alerts and Hermes's minute watch of load, RAM, heat and disk
+use pause, which saves the Pi that work. If Grafana stops answering for 15 minutes, or the media drives move to
+another machine (`MEDIA_HOST`), the bot checks them again. `ALERTS_VIA_GRAFANA=on|off` in `scripts/gsbot/.env`
+forces either way (default `auto`). Auto-diagnose, service down / back, the freeze watch, Plex, new videos, vanished
+mounts and Hermes's crash / OOM / under-voltage checks always stay in the bot.
+
+**When the Pi itself is down.** Grafana and the bot run on the Pi, so they can't tell you that. A timer on the
+Pi (`scripts/healthchecks-ping.sh`, outside Docker) pings a free [Healthchecks.io](https://healthchecks.io) check
+every 5 minutes; when the pings stop (power cut, frozen Pi, no internet), Healthchecks.io messages you. Set up:
+make a check there (period 5 minutes, grace 5 minutes, Telegram under Integrations), put its ping URL in
+`scripts/gsbot/.env` as `HEALTHCHECKS_PING_URL=…` (keep it private: anyone with it can ping the check), then tap
+**Run** on the bot's "Turn on the Pi's ping" card, or `sudo bash scripts/install-healthchecks-ping.sh`
+(`--remove` to stop; pause the check first or it alerts).
+Built light for a 4 GB Pi, about 250 MB in all:
+
+| part | instead of | memory cap |
+|---|---|---|
+| VictoriaMetrics (stores 90 days) | Prometheus: several times the memory for the same data | 256 MB |
+| Grafana | — | 192 MB (Go told to stay under 140) |
+| node-exporter (the Pi's numbers) | — | 64 MB |
+| docker-stats (`monitoring/docker-stats/exporter.py`, each container) | cAdvisor: 100+ MB on a Pi | 64 MB |
+| socket-proxy-ro (docker-stats' read-only way to Docker) | the Docker socket itself | 64 MB |
+| ci-runners (`monitoring/ci-runners/exporter.py`, the CI runners dashboard) | — | 64 MB |
+| seedbox-exporter (`monitoring/seedbox/exporter.py`, the Seedbox dashboard) | — | 64 MB |
+| uplink-exporter (`monitoring/uplink/exporter.py`, the Uplink dashboard) | — | 64 MB |
+
+<details><summary>How it fits together, and how to change it</summary>
+
+Only Grafana is reachable from the LAN. VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter and uplink-exporter
+answer on the Pi's 127.0.0.1 (uplink-exporter on 9104; seedbox-exporter on 9103, with the sync's state folder mounted read-only), and docker-stats reads Docker through its own proxy that allows GET on containers and nothing else.
+ci-runners mounts the bot's folder read-only and uses only the two GitHub token lines of its `.env`; it asks GitHub with
+ETags (an unchanged answer is free) and reads a finished run's jobs once, so it costs a few calls a minute out of
+the token's 5000 an hour (shared with `/ghr`). Runs still queued or running are read however old they are.
+Without that file the dashboard says "No token".
+What is collected: `monitoring/victoriametrics/scrape.yml`. Change it and merge: the deploy restarts VictoriaMetrics to read it. The data source and dashboard come from the repo
+(`monitoring/grafana/`): change `dashboards/pi.json` and merge, and the deploy brings it to the Pi within a minute.
+Edits made in Grafana's own editor aren't saved. Data lives in `/mnt/HDD/appdata/victoriametrics` and
+`/mnt/HDD/appdata/grafana`.
+
+Turn it on: tap **Run** on the bot's "Turn on monitoring" card after the merge that adds it, or `/steps`
+(root step `pi-monitoring`: `scripts/install-monitoring.sh`), or `./install.sh` and tick `monitoring`.
+Either way it writes a random `GRAFANA_ADMIN_PASSWORD` into `.env` and starts only the monitoring containers.
+`sudo bash scripts/install-monitoring.sh --remove` turns it off again (the kept numbers stay).
+`scripts/tests/test_monitoring.py` checks the exporter's output and that every number the dashboard uses is one
+the exporter makes; `scripts/tests/test_ci_runners.py` does the same for the CI runners dashboard. The Helm chart leaves monitoring out: a cluster uses kube-prometheus-stack.
+</details>
+
+#### 🚀 DORA metrics: how deploys are going
+
+The four numbers DevOps teams use to judge delivery, taken from the Pi's own deploys:
+
+| number | here |
+|---|---|
+| Deployment frequency | merges to `main` that went live on the Pi, last 7 and 30 days |
+| Lead time for changes | from a commit to it running on the Pi (median and slowest 10%) |
+| Change failure rate | deploys the Pi rolled back (health check failed, or bot code didn't compile), or left running unhealthy when it couldn't roll back |
+| Time to restore | from a failed deploy to the next deploy that went through |
+
+`scripts/pi-deploy.sh` records every deploy with `scripts/dora.py` into `.deploys/` in the repo
+(git-ignored): `history.jsonl` and `dora.prom`. node-exporter's textfile collector reads that folder, so the
+numbers reach Grafana with nothing else running. On the Pi, `python3 scripts/dora.py show` prints them.
+
+<details><summary>Details</summary>
+
+- History starts with the first deploy after this is merged; the dashboard says "no data yet" until then.
+- A squash merge's commit is dated at the merge, so for squash-merged PRs lead time counts from the merge,
+  not from the first commit on the branch.
+- Bot code that doesn't compile is retried every 5 minutes until `main` moves on; that counts as one failure.
+- Recording never stops or slows a deploy: if `dora.py` fails, the deploy goes on.
+- Tests: `scripts/tests/test_dora.py`.
 </details>
 
 ### 📅 Weekly maintenance and safe updates
 
-Every Sunday at 03:00 the Pi upgrades packages, updates images, prunes Docker and checks drives. `scripts/safe-update.sh` can update containers one at a time and roll back a broken one.
+Every Sunday at 03:00 the Pi upgrades packages, updates images, prunes Docker (old images, build cache), checks drives and frees space on the SD card (old logs into an archive, caches, the journal). `scripts/safe-update.sh` can update containers one at a time and roll back a broken one.
 
 <details>
 <summary><b>The cron job and safe updates</b></summary>
@@ -1344,6 +1683,55 @@ script: e.g. `ENABLE_TELEGRAM=true`, `TELEGRAM_BOT_TOKEN=...`, `TELEGRAM_CHAT_ID
 
 View: `sudo tail -f /opt/logs/weekly-maintenance.log`  
 Run now, from the repo: `sudo bash scripts/pi-weekly-maintenance.sh`
+
+#### 🧹 SD card clean-up (step 5b, `scripts/sd_cleanup.py`)
+
+The Pi boots from the SD card, and logs pile up there. Each weekly run, as root:
+
+- **Old logs → one archive.** In `/var/log`, `/opt/logs` and qBittorrent's log folder
+  (`/qbittorrent/appdata/qBittorrent/logs`), a log that was already rotated (`syslog.1`, `auth.log.2.gz`,
+  `qbittorrent.log.bak1`, `weekly-maintenance-<date>.log.gz` …) and is older than 7 days is gzipped into
+  `/opt/logs/archive/<YYYY-MM>/<its path>.<time>.gz`, keeping its owner, permissions and time (already
+  gzipped ones are moved as they are). Never taken: a live log (`syslog`, `qbittorrent.log`, `updates.log`),
+  the newest rotated log of each folder, anything changed in the last day, a file a program still has open,
+  the `journal/` and `pihole/` folders, databases and configs, and folders on another drive than the archive.
+  The other apps' logs (Sonarr, Radarr, Jellyfin, Plex, Jackett, Bazarr) live on the USB drive
+  (`/mnt/HDD/appdata`), not the SD card, and those apps rotate them themselves, so they're left alone.
+- **The GitHub runners' diagnostic logs** (`Runner_*.log`, `Worker_*.log` in
+  `/home/ghrunner/actions-runner/_diag` and `/home/ghgate/actions-runner/_diag`) go into the same archive,
+  with the same rules (older than 7 days, not open, not the newest; the `pages/` subfolder is left alone).
+- **Caches that rebuild themselves:** `apt-get clean` (downloaded packages that are already installed),
+  the systemd journal (the bot's log and every service's) trimmed to 200 MB with `journalctl --vacuum-size`,
+  pip's download caches (`/root/.cache/pip`, `/home/*/.cache/pip`; skipped while a file there is open or was
+  used in the last hour) and crash reports in `/var/crash` older than 7 days. Only on the SD card itself,
+  never through a link.
+- **Docker** (step 4, before this): stopped containers, images unused for 7 days, build cache unused for
+  7 days and unused networks are pruned; volumes and running containers' images never are.
+- **The archive itself is kept forever** unless you set `LOG_ARCHIVE_KEEP_DAYS` (e.g. 180).
+- **What else is big (report only):** the 3 biggest files on the SD card's own filesystem (not the USB
+  drives, `/proc`, `/sys`, `/dev`, `/run`, Docker's data or what's cleaned above). Nothing is deleted;
+  it's there so you can see what takes the space.
+- **Report:** lines in the maintenance report and the Telegram message, e.g.
+  `Docker: freed 1.2 GB (stopped containers, old images, build cache)` and
+  `SD card: freed 1.2 GB (logs 85.0 MB, runner logs 40.0 MB, journal 1.1 GB, apt 64.0 MB, caches 120.0 MB); free 3.1 GB → 4.3 GB; biggest: /var/swap 1.0 GB, …`.
+
+See what it would do first, changing nothing: `sudo python3 scripts/sd_cleanup.py --dry-run`
+(every file it would archive or delete, about how much each part would free, and the biggest files). `sudo python3 scripts/sd_cleanup.py` runs it now.
+
+Settings, in `/etc/default/pi-weekly-maintenance` like the rest:
+
+| Setting | Default | |
+|---|---|---|
+| `SD_CLEANUP` | `on` | `off` skips the whole step |
+| `LOG_ARCHIVE_DAYS` | `7` | rotated logs older than this are archived; `off` = no archiving |
+| `LOG_ARCHIVE_DIR` | `/opt/logs/archive` | where they go (only logs on the same drive are taken) |
+| `LOG_ARCHIVE_SOURCES` | `"/var/log /opt/logs /qbittorrent/appdata/qBittorrent/logs"` | folders to look in (with subfolders) |
+| `LOG_ARCHIVE_KEEP_DAYS` | `0` | delete archived logs older than this many days; `0` = keep forever |
+| `JOURNAL_MAX_SIZE` | `200M` | the journal's size cap; `off` leaves it alone |
+| `RUNNER_DIAG_DIRS` | `"/home/ghrunner/actions-runner/_diag /home/ghgate/actions-runner/_diag"` | runners' diagnostic log folders to archive from; `off` = none |
+| `SD_CACHES` | `on` | `off` leaves pip caches and crash reports alone |
+| `SD_BIG_FILES` | `on` | `off` skips the biggest-files report |
+| `PRUNE_IMAGES` | `true` | step 4: `false` keeps old images and build cache |
 
 #### 🛟 Safe container updates (one at a time, with rollback)
 
@@ -1438,7 +1826,7 @@ One script turns a fresh SD card into a working Pi: packages, drives, Docker, fi
 7. Create a `docker-compose.yml` only if none exists (never overwrites)
 8. Pull the images in `DOCKER_IMAGES`
 9. Start the containers (`docker compose up -d --remove-orphans`)
-10. Basic hardening: UFW firewall (deny in, allow SSH, web and service ports) and fail2ban; then a Python venv in `/home/<user>/venv` (alias `activate-venv`)
+10. Basic hardening: UFW firewall (deny in, allow SSH, web and service ports) and fail2ban; then a Python venv in `/home/<user>/venv` (alias `activate-venv`). Also raises the inotify watch limit so Plex and Jellyfin notice new files (on a Pi that is already set up: `sudo bash scripts/install-inotify-limits.sh`, or the bot's `/steps`)
 11. Install the weekly maintenance cron job, then write Samba's `smb.conf`
 12. Enable SSH, avahi, Samba and fail2ban
 13. Print a final report
@@ -1455,8 +1843,11 @@ One script turns a fresh SD card into a working Pi: packages, drives, Docker, fi
 - Pull images from Compose file, extra list, and all running containers
 - `docker compose pull && up -d --remove-orphans` (rolling zero-downtime update), or **safe mode**
   (below) when you choose it
-- Docker prune: stopped containers, dangling images, unused networks
+- Docker prune: stopped containers, images and build cache unused for 7 days, unused networks
 - fstab drive mount verification + auto-remount
+- SD card clean-up: old rotated logs and runner diagnostic logs gzipped into `/opt/logs/archive`, `apt-get clean`,
+  journal capped at 200 MB, pip caches and old crash reports deleted, the 3 biggest files reported
+  (`scripts/sd_cleanup.py`, see "SD card clean-up" above)
 - Disk space check with % threshold warning (default 85%)
 - Log rotation (archive + gzip when > 2000 lines)
 - Full text report saved to `/opt/logs/last-maintenance-report.txt`
@@ -1530,6 +1921,7 @@ Edit **Section 3** of `pi-recovery-setup.sh` before first run:
 | `/var/log/pi-recovery-setup.log` | Full recovery run log |
 | `/opt/logs/weekly-maintenance.log` | Ongoing weekly cron log (rotated) |
 | `/opt/logs/last-maintenance-report.txt` | Latest maintenance summary |
+| `/opt/logs/archive/<YYYY-MM>/` | Old rotated logs, gzipped by the SD card clean-up (kept unless `LOG_ARCHIVE_KEEP_DAYS` is set) |
 | `/etc/fstab.bak.*` | Timestamped fstab backups |
 
 #### Troubleshooting
@@ -1566,13 +1958,15 @@ Where everything lives in the repo.
 │                                npu-agent/ (small standby on the laptop's NPU)
 ├── cloudflared/              ← tunnel.env.example (Cloudflare Tunnel token for Jellyfin from anywhere)
 ├── watchsync/                ← setup.sh + watchsync.env.example: watch progress Jellyfin ⇄ Plex
-├── qbittorrent/              ← VPN + qBittorrent files: vpn.env (git-ignored), vpn.env.example, start-up script
+├── livetv/                   ← free German channels for Jellyfin Live TV: germany.m3u + setup.py
+├── qbittorrent/              ← VPN + qBittorrent files: vpn.env (git-ignored), vpn.env.example, start-up script (also Sonarr, Radarr, Bazarr)
 ├── config/kometa/            ← Kometa config template (real config.yml is not in git)
 ├── scripts/
 │   ├── pi-recovery-setup.sh  ← first-boot provisioning script
 │   ├── pi-weekly-maintenance.sh
 │   ├── pi-deploy.sh          ← auto-update: runs on a GitHub webhook after each merge (install-auto-update.sh)
 │   ├── safe-update.sh        ← one-at-a-time container updates with rollback
+│   ├── sd_cleanup.py         ← weekly SD card clean-up: old logs and runner logs into /opt/logs/archive, apt and pip caches, old crash reports, journal cap, biggest files
 │   ├── perf-snapshot.sh      ← measure CPU/load/temperature before and after a change
 │   ├── move-hidden-folders.py ← one-time move of download folders out of the libraries
 │   ├── seedbox/              ← seedbox sync: copies finished downloads home (systemd timer)
@@ -1584,7 +1978,7 @@ Where everything lives in the repo.
 ├── picc/                     ← Pi Command Center: terminal dashboard (containers, services, jobs, ports)
 ├── kagentdb/                 ← Postgres for Hermes's memory: env template, nightly backup
 ├── whatsapp-bot/             ← WhatsApp group bot: tag it and it translates English ↔ another language (see its README)
-├── pc/                       ← LAN PC helpers: power, Windows / Pop!_OS switch, Ansible jobs, repo auto-update
+├── pc/                       ← LAN PC helpers: power, Windows / Omarchy switch, Ansible jobs, repo auto-update, Whisper (voice notes)
 └── pi/                       ← config/smb.conf, scripts/fix-plex-mergerfs.sh,
                                  index.html (interactive documentation site)
 ```

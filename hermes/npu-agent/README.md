@@ -7,7 +7,7 @@ Hermes's small standby on the laptop (NpuLaptop, 192.168.1.11), for when the mai
 
 | | Main Hermes | NPU agent |
 |---|---|---|
-| Model | `qwen3:8b` in Ollama (GPU) | Phi-4-mini, int4 AWQ, in OVMS on the NPU (`ovms/README.md`) |
+| Model | `qwen3.5:9b` in Ollama (GPU) | Phi-4-mini, int4 AWQ, in OVMS on the NPU (`ovms/README.md`) |
 | Manifests | `hermes/manifests` via Argo CD | this overlay, `kubectl apply` (no Argo CD) |
 | Agents | `hermes`, `coder` | `npu-agent` only (short prompt, 10 tools; A2A `/agents/kagent/npu-agent`) |
 | Tools | everything | pi_checkup, system_check, log_search, network_check, media_apps, stack_info, recall, remember, hermes_help; restart_container with the owner's Allow tap |
@@ -21,7 +21,7 @@ Hermes's small standby on the laptop (NpuLaptop, 192.168.1.11), for when the mai
 powershell -ExecutionPolicy Bypass -File hermes\wsl\install.ps1 -NpuAgent
 ```
 
-No admin needed, except once for the firewall rule it prints (OVMS from WSL only). It registers two
+No admin needed, except once for the firewall rules it prints (OVMS from WSL and the Pi only). It registers two
 logon tasks: "NPU agent OVMS" (`ovms/start-ovms.ps1`) and "NPU agent WSL" (keeps WSL running).
 At the end the NPU agent works with its **own** memory (kagent's bundled DB in minikube) and its controller
 is still running: that's safe, it only writes to its own database.
@@ -60,7 +60,7 @@ while the main Hermes is **not** connected, and its controller ends at 0 replica
 
 ```bash
 bash hermes/npu-agent/shared-db.sh check     # read-only: who is connected to kagent-db, schema versions
-bash hermes/npu-agent/shared-db.sh connect   # use-shared-db.sh (never --migrate), then controller -> 0
+bash hermes/npu-agent/shared-db.sh connect   # use-shared-db.sh, then controller -> 0
 bash hermes/npu-agent/shared-db.sh test      # controller -> 1, one chat through A2A, controller -> 0
 bash hermes/npu-agent/shared-db.sh stop      # controller -> 0
 ```
@@ -90,7 +90,9 @@ Before the very first `connect`, take a dump on the Pi (ask the owner first: it 
 ## What keeps the two hard rules
 
 - **No double Telegram replies:** the Pi's bot only talks to `HERMES_URL` (the main Hermes). The NPU agent
-  opens nothing to the LAN: no 8083/8084 relay, no firewall rule for them, A2A only on WSL's 127.0.0.1.
+  opens nothing to the LAN for the agent: no 8083/8084 relay, no firewall rule for them, A2A only on WSL's
+  127.0.0.1. The one LAN opening is the model server (OVMS :8765), for the Pi only: the bot's daily
+  check that the backup model still answers (`scripts/gsbot/backup_check.py`).
   Nothing here touches gsbot or `HERMES_URL`. Failover is a later change.
 - **One writer to the Pi's DB:** the controller stays at 0 replicas except inside `shared-db.sh
   connect/test`, which check `pg_stat_activity` first and scale back to 0 on exit.

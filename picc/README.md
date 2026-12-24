@@ -23,7 +23,11 @@ picc                     # start it
 - No sudo needed (only if `python3-venv` is missing, the installer installs it).
 - `picc` runs the code from the repo, so merges to `main` update it with the normal auto-deploy.
   Re-run `picc/install.sh` only when `picc/requirements.txt` changes.
-- Remove: `picc/install.sh --uninstall`.
+- Drive health (SMART) needs root. If your user's sudo asks for a password, run this once on the Pi:
+  `picc/install.sh --smart` (or tap it in the bot's `/steps`). It asks for your password, then lets your user run only picc's read-only
+  `smartctl` commands on `/dev/sdX` and NVMe drives without one (`/etc/sudoers.d/picc-smart`), and
+  installs `smartmontools` if it's missing. Works the same when picc runs on the PC over SSH.
+- Remove: `picc/install.sh --uninstall` (also removes that rule).
 
 ## On the PC, when the Pi needs help (WSL)
 
@@ -160,7 +164,7 @@ Overview, Containers, Services, Scheduled, Listeners, Pi-hole and Storage: what 
 
 - **Storage:** every drive, partition and mergerfs pool: what it is (SD card, USB HDD and model, pool
   of N folders), size, used, free and inodes. Highlight one for drive health (SMART: pass/fail,
-  temperature, hours, bad sectors; needs `smartmontools` and passwordless sudo) or, for a pool, how
+  temperature, hours, bad sectors; if it says it needs root, run `picc/install.sh --smart` once on the Pi) or, for a pool, how
   full each folder in it is. `f` lists the files over 100 MB, `d` the biggest folders two levels
   down; both run with `nice`/`ionice` so Plex and downloads don't stutter. On a big file: scan its
   folder, or delete it (dangerous: you see the full path and type `confirm`; system files and
@@ -213,7 +217,7 @@ picc runs as your normal user:
 - **Services, timers and root's crontab** need root to change: picc runs those through `sudo -n`. If
   sudo wants a password, picc steps aside, lets sudo ask for it in the terminal, then runs the action.
 - **Reading** root's crontab and every port's owner also needs root. With passwordless sudo (the
-  default `pi` user has it), picc uses `sudo -n` for exactly two reads: `crontab -l` and `ss -tulpnH`.
+  default `pi` user has it), picc uses `sudo -n` for three reads: `crontab -l`, `ss -tulpnH`, and `smartctl` for drive health.
   Without it, those show what your user can see, and nothing breaks. Ports still get named: picc reads
   each socket's user from `/proc/net` and the running programs from `ps`, and names the program when
   only one fits (Samba, avahi and cloudflared, for example). The details say when it was worked out this way.

@@ -13,7 +13,7 @@ Two machines on the home LAN, plus GitHub:
 
 - **The Pi** (`192.168.1.3`, always on): the media stack in `docker-compose.yml` and the
   Telegram bot `gsbot` (a systemd service, not a container).
-- **The LAN PC** (`192.168.1.2`, the gaming PC, dual-boots Pop!_OS and Windows, often off):
+- **The LAN PC** (`192.168.1.2`, the gaming PC, dual-boots Omarchy and Windows, often off):
   the GPU. Ollama serves the models, and Hermes (kagent on minikube) uses them. On Windows,
   Hermes runs in WSL (section 8).
 - **GitHub:** the source of truth. The Pi and Hermes both deploy themselves from `main`.
@@ -29,7 +29,7 @@ flowchart LR
     end
 
     subgraph PC["💻 LAN PC · GPU · often off"]
-        ollama["Ollama :11434<br/>qwen3:8b (also Hermes)"]
+        ollama["Ollama :11434<br/>qwen3.5:9b (Hermes + Coder)"]
         subgraph MK["minikube"]
             kagent["kagent 1.0<br/>Agent hermes<br/>A2A :8083"]
             tools["MCP tool servers<br/>hermes-ssh · playwright"]
@@ -179,7 +179,7 @@ Tools in `hermes/ssh-mcp/server.py`:
 
 | No approval (read-only) | Needs ✅ Allow |
 |---|---|
-| `list_hosts`, `pi_checkup`, `ssh_diagnose` (also the system, storage and /var/log checks), `container_check`, `log_search`, `library`, `web_read`, `http_request`, `recent_commits`, `preview_issue`, GitHub read tools, `browser_navigate` / `browser_find`, read-only `ssh_run` commands | `ssh_confirm` (the changes `ssh_run` holds), `restart_container`, `remove_media`, `restore_media`, `file_issue`, `http_send` |
+| `list_hosts`, `pi_checkup`, `ssh_diagnose` (also the system, storage and /var/log checks), `security_audit`, `container_check`, `log_search`, `library`, `web_read`, `http_request`, `recent_commits`, `preview_issue`, GitHub read tools, `browser_navigate` / `browser_find`, read-only `ssh_run` commands | `ssh_confirm` (the changes `ssh_run` holds), `restart_container`, `remove_media`, `restore_media`, `file_issue`, `http_send` |
 
 ### A request with an approval
 
@@ -258,7 +258,7 @@ flowchart LR
 
 ## 8. Hermes on Windows (dual boot)
 
-The PC dual-boots Pop!_OS and Windows. Whichever one is running serves the same Hermes, on the
+The PC dual-boots Omarchy and Windows. Whichever one is running serves the same Hermes, on the
 same address: `HERMES_URL=http://192.168.1.2:8083` doesn't change. On Windows, Hermes runs in
 WSL 2 (Debian, systemd on, NAT networking), set up by one command:
 `hermes\wsl\install.ps1`, which runs `hermes/wsl/setup.sh` inside WSL.
@@ -270,7 +270,7 @@ flowchart LR
     subgraph WIN["🪟 Windows · 192.168.1.2"]
         fw["Windows firewall<br/>'Hermes A2A': 8083 from the Pi only<br/>'Hermes Ollama': 11434<br/>Wi-Fi profile: Private"]
         proxy["netsh portproxy<br/>0.0.0.0:8083 → 127.0.0.1:18083<br/>(IP Helper service)"]
-        ollama["Ollama for Windows :11434<br/>GPU · qwen3:8b"]
+        ollama["Ollama for Windows :11434<br/>GPU · qwen3.5:9b"]
         task["Task Scheduler 'Hermes WSL'<br/>at startup + logon: keeps WSL running,<br/>restarts it within 5 min"]
 
         subgraph WSL["WSL 2 · Debian · NAT networking"]
@@ -284,7 +284,7 @@ flowchart LR
     end
 
     pi -- "A2A :8083" --> fw --> proxy -- "localhost" --> a2a --> kagent
-    kagent -- "model calls to 192.168.49.1:11434" --> relay --> ollama
+    kagent -- "model calls via think-switch, then 192.168.49.1:11434" --> relay --> ollama
     pi -- "/ai :11434" --> fw --> ollama
     task -. starts .-> WSL
     argo -- "syncs hermes/manifests from main" --> kagent
@@ -303,7 +303,7 @@ Why it's built this way (each was found while testing on the PC):
 - **Private network.** Windows had the home Wi-Fi as Public, which blocked the Pi. The installer
   switches it to Private.
 - **The Ollama relay.** Git says the cluster finds Ollama at the minikube bridge
-  (`00-ollama-bridge.yaml`, the same as on Pop!_OS, and Argo CD keeps it that way). On Windows,
+  (`00-ollama-bridge.yaml`, the same as on Omarchy, and Argo CD keeps it that way). On Windows,
   Ollama runs outside WSL, so a `socat` relay on the bridge forwards those calls to Windows.
 - **Same config on both systems.** Each one has its own Argo CD, syncing `hermes/manifests`
   from `main`.

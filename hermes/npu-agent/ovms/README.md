@@ -60,8 +60,16 @@ small). A longer window costs a longer first compile and more NPU memory, not sp
 
 ## Run it / check it
 
-- Task Scheduler "NPU agent OVMS" runs `start-ovms.ps1` at logon (hidden). It binds OVMS to
-  Windows's WSL adapter only (`vEthernet (WSL ...)`), never the LAN, and restarts it if WSL's address
-  moves. gRPC is on 127.0.0.1:8766 (Hyper-V reserves 9256-10155 on this laptop).
+- Task Scheduler "NPU agent OVMS" runs `start-ovms.ps1` at logon (hidden). OVMS listens on every
+  address, and the firewall lets in only WSL's adapter (rule "NPU agent OVMS (WSL)", for the agent in
+  minikube) and the Pi (rule "NPU agent OVMS (Pi)", for the bot's daily backup check,
+  `scripts/gsbot/backup_check.py`). So a new WSL address after a restart changes nothing for the Pi.
+  `-Bind wsl` keeps the old WSL-adapter-only setup; while a `netsh` portproxy holds 8765 (an older
+  hand-made relay), it stays on the WSL adapter too and says so in `start-ovms.log`.
+  gRPC is on 127.0.0.1:8766 (Hyper-V reserves 9256-10155 on this laptop).
+- A PC set up before the Pi rule: in an Administrator PowerShell, run step 4's firewall command that
+  `install.ps1 -NpuAgent` prints when not elevated (it also deletes the old portproxy on 8765), then
+  `Stop-ScheduledTask 'NPU agent OVMS'; Start-ScheduledTask 'NPU agent OVMS'`.
+- From the Pi: `curl http://<NpuLaptop>:8765/v2/models/phi4/ready` (200 = ready).
 - Logs: `%USERPROFILE%\hermes-npu\logs\ovms-npu-agent.log`, `start-ovms.log`.
 - From WSL: `curl http://$(ip route | awk '/^default/{print $3}'):8765/v2/models/phi4/ready`

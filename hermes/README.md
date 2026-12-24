@@ -1,8 +1,8 @@
 # Hermes: the IT agent for this Pi
 
-Hermes is an IT/DevOps agent that runs on the LAN PC (pop-os, 192.168.1.2). It runs on
-[kagent](https://kagent.dev) 1.0 in minikube, with the `qwen3:8b` model in Ollama (a second agent,
-the Coder, runs `qwen3.5:9b` and opens pull requests for the bot; `/hermes status` switches). It reaches the
+Hermes is an IT/DevOps agent that runs on the LAN PC (Omarchy, 192.168.1.2). It runs on
+[kagent](https://kagent.dev) 1.0 in minikube, with the `qwen3.5:9b` model in Ollama — the same model
+as the Coder agent, which opens pull requests for the bot; `/hermes status` switches. It reaches the
 Pi over SSH through a small MCP tool server. The Telegram bot talks to it with `/hermes`; see
 `scripts/gsbot/hermes.py` and section 13 of `scripts/gsbot/README.md`.
 
@@ -28,20 +28,21 @@ What every file in `hermes/` is: installer config, the kagent manifests, the SSH
 |---|---|
 | `kagent/kagent-config.yaml`, `kagent/kagent-values.yaml` | kagent CLI install config: Ollama as default provider, gRPC reflection on. |
 | `manifests/00-ollama-bridge.yaml` | Namespace `ollama` + an ExternalName Service: `ollama.ollama.svc:11434` is `host.minikube.internal:11434`, Ollama on the minikube host (`192.168.49.1`). All in git, so Argo CD keeps it. |
-| `manifests/01-modelconfig.yaml` | kagent ModelConfigs. `hermes3-ollama` (old name, kept): model `qwen3:8b`, `num_ctx` 16384 (the whole model stays on the GPU; see "Context window"), temperature 0.6, top_p 0.95, top_k 20 (Qwen's settings for thinking mode). `coder-ollama`: the Coder's model, `qwen3.5:9b`, same settings but `num_ctx` 24576 (see "Context window"). |
-| `manifests/02-ssh-mcp.yaml` | Namespace `hermes-tools`: host inventory ConfigMap (`pi`), the `hermes-ssh` MCP server Deployment/Service, and the kagent RemoteMCPServer. It mounts the Secret `hermes-ssh-key` (not in git). |
+| `manifests/01-modelconfig.yaml` | kagent ModelConfigs. `hermes3-ollama` (old name, kept) and `coder-ollama`: both agents run `qwen3.5:9b` with the same settings — `num_ctx` 24576, temperature 0.6, top_p 0.95, top_k 20 (Qwen's settings for thinking mode; see "Context window"). One shared model, so switching agents in `/hermes status` doesn't reload Ollama. |
+| `manifests/02-ssh-mcp.yaml` | Namespace `hermes-tools`: host inventory ConfigMap (`pi`), the `hermes-ssh` MCP server Deployment/Service, and the kagent RemoteMCPServer. It mounts the Secret `hermes-ssh-key` (not in git). Also `think-switch` (ConfigMap with a copy of `think-switch/think_switch.py`, Deployment, Service `think-switch.hermes-tools:11434`): Hermes's way to Ollama, see "Keep the load small". |
+| `think-switch/think_switch.py` | A small proxy in front of Ollama for Hermes's ModelConfig: a user message whose last line is `/no_think` (the bot's quick-ask mark) goes to Ollama with `"think": false` and Qwen's non-thinking sampling; the marks are removed before the model sees them; an answer that comes back with no text and no tool call (all of it in the thinking, which kagent drops) is asked once more with thinking off (`RESCUE_EMPTY=off` turns that off); everything else passes through. Its log (`kubectl -n hermes-tools logs deploy/think-switch`) has one line per model call: answer and thinking sizes, tool calls, token counts, rescues, never text. Standard library only; runs from the ConfigMap on the tool server's image. After editing it: `python3 hermes/think-switch/embed.py`. Tests: `hermes/ci/tests/test_think_switch.py`. |
 | `manifests/03-harness.yaml` | kagent Harness (golang-adk image, Agent Substrate worker pool). |
 | `manifests/04-agenttemplate.yaml` | **The agents' instructions and tool bindings.** Hermes: ConfigMap `hermes-prompt` (system prompt with a topic index; the playbooks themselves are in `ssh-mcp/playbooks/`) + AgentTemplate `hermes-it`. The Coder: ConfigMap `coder-prompt` + AgentTemplate `coder-it`. `hermes/ci/check-templates.py` (CI) checks that every prompt and reference exists, that every bound tool server and `hermes-ssh` tool really exists (a misspelt tool would otherwise just be missing at runtime), and that tools which change something are only bound with approval. |
 | `manifests/04a-agenttemplate-k8s-only.yaml` | Old first version that manages the cluster only. Not applied; kept for reference. |
 | `manifests/05-agent.yaml` | The Agents `hermes` (ops) and `coder` (bot code): template + harness. The bot's `/hermes status` picks which one gets your messages; automatic alerts always go to `hermes`. |
 | `manifests/06-playwright-mcp.yaml` | Headless browser MCP server (Playwright MCP, pinned image) in `hermes-tools` + RemoteMCPServer `playwright`. Isolated profile, no screenshots to the model, `--snapshot-mode none`. |
 | `manifests/07-github-mcp.yaml` | GitHub's hosted MCP server as RemoteMCPServer `github`: read-only, toolsets repos/issues/pull_requests/actions. The token comes from Secret `github-mcp` in `kagent` (not in git). |
-| `ssh-mcp/server.py` | The MCP tool server: `list_hosts`, `pi_checkup` (the whole Pi in one call, PROBLEM / WARNING / OK verdicts), `system_check` (hardware and power, processes, OOM kills, boots, clock, timers, security, containers, web UI endpoints), `container_check` (one container in depth: state, CPU samples against its limit, the busiest processes and threads, CPU throttling, the gluetun network it depends on, recent logs grouped by repeated error, and a RESTART verdict: won't help / stopgap only / may help / not needed, so Hermes explains the cause instead of restarting), `log_search` (a phrase in the journal and container logs), `ssh_diagnose` (Hermes's one named-check tool: the plain checks, the `system_check` and `storage_diagnose` checks and a `/var/log` file as `check="log_file"`; Hermes and the Coder are bound to it instead of those three, which stay on the server (the NPU agent binds `system_check`)), `storage_diagnose`, `library`, `ssh_read_log`, `web_read` (text-only page fetch, capped, internal IPs blocked), `http_request` (curl for URLs and APIs: GET / HEAD / OPTIONS, headers, timeout; status, timing, key headers and a capped, redacted body), `recent_commits` (last N commits of main, from the Pi's checkout), `media_apps` (Sonarr/Radarr/qBittorrent APIs; API keys are read and used on the Pi only), `network_check` (VPN leak check, internet, DNS/Pi-hole, Cloudflare tunnel, ping, port, TLS certificate: trusted, right name, days to expiry; `ssh-mcp/pi_scripts/cert_check.py`), `stack_info` (compose layout without env values, image ages, Watchtower, apt, auto-deploy), `remember`/`recall` (long-term notes in `~/.hermes/notes.jsonl` on the Pi; `recall` ranks them by meaning with `nomic-embed-text` in Ollama, so "downloads stuck" finds a note about gluetun losing the VPN, and falls back to matching words when the PC's Ollama doesn't answer. Env: `EMBED_MODEL` (empty = words only), `OLLAMA_URL`, `RECALL_MIN_SCORE`), `hermes_help` (fixed help text: abilities and approvals), `playbook` (the detailed steps for one topic, such as storage or network, read from `ssh-mcp/playbooks/<topic>.md` when Hermes needs them), `ssh_run` (any command: read-only ones run at once and their output is redacted, changes are held with a request id for the approval-gated `ssh_confirm`, a few are always refused; pending requests live in the pod's memory for 15 min, so `hermes-ssh` stays at 1 replica; cases in `ssh-mcp/tests/test_gate.py`), and the approval-gated `ssh_confirm`, `restart_container`, `remove_media`, `restore_media`, `forget`, `http_send` (POST / PUT / PATCH / DELETE). For the Coder: `code_files`, `code_search`, `code_read`, `stage_edit`, `show_change`, `discard_change` and the approval-gated `open_pr` (see "The Coder"). The scripts the new checks run on the Pi are plain files in `ssh-mcp/pi_scripts/` (test one with `ssh pi@<pi> python3 - <check> < ssh-mcp/pi_scripts/system_check.py`). Baked into the `hermes-ssh-mcp` image (`ssh-mcp/Dockerfile`), built by `.github/workflows/hermes-image.yml`. |
+| `ssh-mcp/server.py` | The MCP tool server: `list_hosts`, `pi_checkup` (the whole Pi in one call, PROBLEM / WARNING / OK verdicts), `system_check` (hardware and power, processes, OOM kills, boots, clock, timers, security, containers, web UI endpoints), `container_check` (one container in depth: state, CPU samples against its limit, the busiest processes and threads, CPU throttling, the gluetun network it depends on, recent logs grouped by repeated error, and a RESTART verdict: won't help / stopgap only / may help / not needed, so Hermes explains the cause instead of restarting), `log_search` (a phrase in the journal and container logs), `ssh_diagnose` (Hermes's one named-check tool: the plain checks, the `system_check` and `storage_diagnose` checks and a `/var/log` file as `check="log_file"`; Hermes and the Coder are bound to it instead of those three, which stay on the server (the NPU agent binds `system_check`)), `security_audit` (SSH logins and failed logins, open ports, sshd settings, users, security updates), and the new `ssh_diagnose` checks for time sync, OOM kills, timers, container health, reboots and the boot disk, `storage_diagnose`, `library`, `ssh_read_log`, `web_read` (text-only page fetch, capped, internal IPs blocked), `http_request` (curl for URLs and APIs: GET / HEAD / OPTIONS, headers, timeout; status, timing, key headers and a capped, redacted body), `recent_commits` (last N commits of main, from the Pi's checkout), `media_apps` (Sonarr/Radarr/qBittorrent APIs; API keys are read and used on the Pi only), `network_check` (VPN leak check, internet, DNS/Pi-hole, Cloudflare tunnel, ping, port, TLS certificate: trusted, right name, days to expiry; `ssh-mcp/pi_scripts/cert_check.py`), `stack_info` (compose layout without env values, image ages, Watchtower, apt, auto-deploy), `remember`/`recall` (long-term notes in `~/.hermes/notes.jsonl` on the Pi; `recall` ranks them by meaning with `nomic-embed-text` in Ollama, so "downloads stuck" finds a note about gluetun losing the VPN, and falls back to matching words when the PC's Ollama doesn't answer. Env: `EMBED_MODEL` (empty = words only), `OLLAMA_URL`, `RECALL_MIN_SCORE`), `hermes_help` (fixed help text: abilities and approvals), `playbook` (the detailed steps for one topic, such as storage or network, read from `ssh-mcp/playbooks/<topic>.md` when Hermes needs them), `ssh_run` (any command: read-only ones run at once and their output is redacted, changes are held with a request id for the approval-gated `ssh_confirm`, a few are always refused; pending requests live in the pod's memory for 15 min, so `hermes-ssh` stays at 1 replica; cases in `ssh-mcp/tests/test_gate.py`), and the approval-gated `ssh_confirm`, `restart_container`, `remove_media`, `restore_media`, `forget`, `http_send` (POST / PUT / PATCH / DELETE). For the Coder: `code_files`, `code_search`, `code_read`, `stage_edit`, `show_change`, `discard_change` and the approval-gated `open_pr` (see "The Coder"). The scripts the new checks run on the Pi are plain files in `ssh-mcp/pi_scripts/` (test one with `ssh pi@<pi> python3 - <check> < ssh-mcp/pi_scripts/system_check.py`). Baked into the `hermes-ssh-mcp` image (`ssh-mcp/Dockerfile`), built by `.github/workflows/hermes-image.yml`. |
 | `npu-agent/` | The NPU agent: a small standby on the laptop (Phi-4-mini on the NPU), for when this PC is off. See its [README](npu-agent/README.md). |
 | `ssh-mcp/playbooks/` | **Hermes's per-topic playbooks** (containers, system, logs, storage, ssh, downloads, network, stack, memory, library, github, web, issues, improve): which check answers which question and how to read it. Hermes opens one with `playbook(topic)` the first time a chat touches that topic, so they stay out of the fixed prompt. The prompt keeps a one-line index of them; `ssh-mcp/tests/test_playbook.py` checks that the index, the files and the tool bindings agree. Edit a playbook here; it ships with the tool server image. |
 | `ssh-mcp/requirements.txt` | Its Python deps (pinned; installed into the image by `ssh-mcp/Dockerfile`). |
 | `ssh-mcp/known_hosts` | The Pi's SSH host key (public), so the tool server verifies the host. |
-| `ollama/hermes3-it.Modelfile` | Rollback only. `hermes3-it` = `hermes3:8b` with a fixed chat template (its stock template drops the system prompt when tools are sent). qwen3:8b's stock template doesn't, so it needs no Modelfile. |
+| `ollama/hermes3-it.Modelfile` | Rollback only. `hermes3-it` = `hermes3:8b` with a fixed chat template (its stock template drops the system prompt when tools are sent). qwen3.5:9b's stock template doesn't either, so it needs no Modelfile. |
 | `evals/run_evals.py`, `evals/questions.json` | Fixed questions that score Hermes (right tools, tone, length). Approval requests are always denied, so a run never changes the Pi. See "Measure it". |
 | `ci/install-ci-runner.sh` | Runners on the PC for the everyday GitHub checks (label `pc-ci`). See "Checks on the PC instead of GitHub's minutes". |
 | `ci/hermes-health.py`, `ci/install-pc-runner.sh` | Hermes's health check after each deploy and every hour, run by `.github/workflows/hermes-health.yml` on a runner on the PC; fixes a broken model link itself (`ci/hermes-heal.sh`), Telegram when it's still down. See "Health check after each deploy". Tests: `python3 -m unittest discover -s hermes/ci/tests`. |
@@ -54,12 +55,12 @@ What every file in `hermes/` is: installer config, the kagent manifests, the SSH
 
 ## Two agents: Hermes and the Coder
 
-Hermes (`qwen3:8b`) runs the Pi's IT; the Coder (`qwen3.5:9b`) makes small fixes to the bot as pull requests. `/hermes status` picks which one you talk to.
+Hermes (`qwen3.5:9b`) runs the Pi's IT; the Coder (the same model) makes small fixes to the bot as pull requests. `/hermes status` picks which one you talk to.
 
 <details>
 <summary><b>Details</b></summary>
 
-- **Hermes** (`hermes`, `qwen3:8b`): ops. Checks and fixes the Pi; gets every automatic alert.
+- **Hermes** (`hermes`, `qwen3.5:9b`): ops. Checks and fixes the Pi; gets every automatic alert.
 - **The Coder** (`coder`, `qwen3.5:9b`): small fixes to the Telegram bot's code (`scripts/gsbot/`),
   delivered as pull requests that the owner approves and merges.
 
@@ -79,7 +80,9 @@ requests × 3 rounds (tool choice only, the tools weren't run):
 | time per request | 2.7–21.8 s | 2.2–42.5 s (the 42.5 s one included a 26 s first read of the prompt) |
 | loading the model | 5.7–9.4 s | 9.1–12.4 s |
 
-Pull both models on each OS before using an agent there (the installers do it).
+2026-12-19: Hermes moved from `qwen3:8b` to `qwen3.5:9b` at 24k context (its table numbers at 24k: 6.7 GB, 84% on GPU), the Coder's model and settings, so the two agents share one loaded model. qwen3.5 has no `/think`/`/no_think` soft switch: thinking is set per API call (Ollama's `think` field), which kagent never sends, so Ollama thinks on every ask. Since 2026-12-22 Hermes reaches Ollama through `think-switch` (`think-switch/think_switch.py`), which turns the bot's `/no_think` mark on a quick ask into `"think": false`; see "Keep the load small".
+
+Pull the models on each OS before using an agent there (the installers do it).
 
 ### Context window
 
@@ -94,10 +97,11 @@ Measured with `qwen3.5:9b`, the window ~85% full of real bot code:
 | 24576 | 6.7 GB | 84% | 1,462 tok/s | 25.6 tok/s |
 | 32768 | 6.9 GB | 81% | 1,382 tok/s | 20.5 tok/s |
 
-Hermes has 16k (32k until 2026-12-13). At 16k `qwen3:8b` takes 6.3 GB and runs 100% on the GPU; 32k
-needs ~1.2 GB more KV cache, so part of the model ran on the CPU and he wrote more slowly. The 16k
-became enough once the playbooks left the prompt (2026-12-12). If replies come back "conversation
-full" too often, set `num_ctx` back to "32768" in `01-modelconfig.yaml`.
+Hermes runs the same 24k since 2026-12-19 (at 16k `qwen3:8b` took 6.3 GB and ran 100% on the GPU;
+`qwen3.5:9b` at 24k takes 6.7 GB, 84% on the GPU — part of the model on the CPU, comfortable with
+32 GB RAM, writing ~26 tok/s by the table above). The extra room also means the two agents share
+one loaded model. If Hermes feels slower than the room is worth, set his `num_ctx` back to
+"16384" in `01-modelconfig.yaml`.
 
 **Automatic handover.** The bot reads each reply's size from kagent's `kagent.dev/a2a/usage`
 metadata and the limit from `num_ctx` in `01-modelconfig.yaml`. When your chat's conversation passes
@@ -171,13 +175,16 @@ and `qwen3.5:9b`). Task: change the reply to `/hermes answer` when there's no op
 
 ## Roll back to the previous model
 
-Pull `hermes3:8b`, create `hermes3-it` from the Modelfile, and point the ModelConfig back at it.
+Point `hermes3-ollama` back at `qwen3:8b` (the installers still pull it), or all the way to `hermes3-it`.
 
 <details>
 <summary><b>Details</b></summary>
 
-The installers provision `qwen3:8b` and `qwen3.5:9b`; they do not download the larger rollback model. To roll back,
-first pull and create it on the PC running Ollama:
+The installers provision `qwen3:8b` and `qwen3.5:9b`, so the first rollback needs no download: set
+`model: qwen3:8b` and `num_ctx: "16384"` in `01-modelconfig.yaml` and apply it
+(`kubectl apply -f hermes/manifests/01-modelconfig.yaml`); the bot's `/no_think` switching comes
+back by itself, since its gate keys off the model name. For the `hermes3-it` rollback the
+installers do not download the model: pull and create it on the PC running Ollama:
 
 ```bash
 ollama pull hermes3:8b
@@ -195,7 +202,7 @@ kubectl apply -f hermes/manifests/01-modelconfig.yaml
 
 ## Set it up (scripted)
 
-Linux: `bash hermes/install.sh --install-tools --firewall`. Windows: `hermes\wsl\install.ps1` in an Administrator PowerShell. Safe to re-run.
+Linux (Pop!_OS/Ubuntu with apt, Arch/Omarchy with pacman): `bash hermes/install.sh --install-tools --firewall`. Windows: `hermes\wsl\install.ps1` in an Administrator PowerShell. Safe to re-run.
 
 <details>
 <summary><b>Details</b></summary>
@@ -208,7 +215,7 @@ All the steps below, automated and safe to re-run (they skip what's done):
 | Windows (WSL 2) | `powershell -ExecutionPolicy Bypass -File hermes\wsl\install.ps1` (Administrator PowerShell), see "Windows (WSL)" below |
 | Terraform for the cluster part (Linux) | first `hermes/install.sh --no-cluster` (tools, model, SSH key, minikube, start at boot), then `cd hermes/terraform && terraform init && terraform apply` |
 
-- **Linux (`install.sh`):** installs the tools (with `--install-tools`, checksums verified), builds the model, starts minikube, installs kagent, creates the SSH key and copies it to the Pi, applies the manifests, and sets up start-at-boot. It finds the PC's LAN address itself (`LAN_IP` to override).
+- **Linux (`install.sh`):** installs the tools (with `--install-tools`, checksums verified; apt on Pop!_OS/Ubuntu, pacman on Arch/Omarchy, where Ollama is `ollama-cuda` with an NVIDIA GPU; you're added to the `docker` group: log out and in, then run it again), builds the model, starts minikube, installs kagent, points cluster DNS at the Pi-hole, creates the SSH key and copies it to the Pi, asks once for the GitHub token (Enter skips), sets up Hermes's memory on the Pi (`SHARED_MEMORY=no` skips it), applies the manifests, sets up Argo CD, waits for the agent to be Ready, and sets up start-at-boot. It finds the PC's LAN address itself (`LAN_IP` to override).
 - **Windows (`wsl/install.ps1` + `wsl/setup.sh`):** the same steps inside WSL 2 with Docker Engine (no Docker Desktop), Ollama on Windows for the GPU, and Argo CD. Details in "Windows (WSL)" below.
 - **Linux start-at-boot:** systemd user units.
 - **Windows start-at-boot:** the Task Scheduler task "Hermes WSL" (`wsl/keep-wsl-running.ps1`) keeps WSL running from Windows startup and starts it again within 5 minutes if it stops; systemd inside WSL starts minikube and the port-forwards. On a laptop, turn sleep off when plugged in.
@@ -245,9 +252,10 @@ cd hermes/kagent
 OLLAMA_API_KEY=ollama kagent --config kagent-config.yaml install --namespace kagent   # key is a placeholder; local Ollama ignores it
 kubectl rollout status deployment/kagent-controller -n kagent --timeout=600s
 cd ../..
+# Cluster DNS → the Pi-hole (router as fallback): the "cluster DNS" block of hermes/install.sh
 
 # 4. SSH key for the Pi (never commit the private key)
-ssh-keygen -t ed25519 -N '' -C hermes-agent@pop-os -f ~/.ssh/hermes_pi_ed25519
+ssh-keygen -t ed25519 -N '' -C hermes-agent@omarchy -f ~/.ssh/hermes_pi_ed25519
 ssh-copy-id -i ~/.ssh/hermes_pi_ed25519.pub pi@192.168.1.3        # asks for the Pi password once
 ssh-keyscan -t ed25519 192.168.1.3 > hermes/ssh-mcp/known_hosts      # check it matches the Pi's key
 kubectl create namespace hermes-tools
@@ -255,7 +263,7 @@ kubectl -n hermes-tools create secret generic hermes-ssh-key \
   --from-file=id_ed25519=$HOME/.ssh/hermes_pi_ed25519 --from-file=known_hosts=hermes/ssh-mcp/known_hosts
 
 # 5. Apply in order (00 finds Ollama by name: host.minikube.internal)
-for f in 00-ollama-bridge 01-modelconfig 02-ssh-mcp 03-harness 06-playwright-mcp 04-agenttemplate 05-agent; do
+for f in 00-ollama-bridge 01-modelconfig 02-ssh-mcp 03-harness 06-playwright-mcp 07-github-mcp 04-agenttemplate 05-agent; do
   kubectl apply -f hermes/manifests/$f.yaml
 done
 kubectl -n hermes-tools rollout status deploy/hermes-ssh --timeout=240s
@@ -267,6 +275,16 @@ read -rsp 'GitHub token: ' T && kubectl -n kagent create secret generic github-m
 kubectl apply -f hermes/manifests/07-github-mcp.yaml
 kubectl get remotemcpserver github -n kagent    # ACCEPTED True, tools discovered
 # then bind the GitHub tools in 04-agenttemplate.yaml (see the github block there) and re-apply it
+
+# 5c. Argo CD follows main (read-only deploy key; reuse ~/.ssh/argocd_homelab-as-code_ed25519 if it exists)
+kubectl create namespace argocd
+kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.3/manifests/install.yaml
+ssh-keygen -q -t ed25519 -N '' -C "argocd-hermes@$(hostname) (read-only deploy key)" -f ~/.ssh/argocd_homelab-as-code_ed25519
+cat ~/.ssh/argocd_homelab-as-code_ed25519.pub   # add it on GitHub: homelab-as-code → Settings → Deploy keys, write access OFF
+kubectl -n argocd create secret generic repo-homelab-as-code --from-literal=type=git \
+  --from-literal=url=git@github.com:your-github-user/homelab-as-code.git --from-file=sshPrivateKey=$HOME/.ssh/argocd_homelab-as-code_ed25519 \
+  --dry-run=client -o yaml | kubectl label --local -f - argocd.argoproj.io/secret-type=repository -o yaml | kubectl apply -f -
+kubectl apply -f hermes/argocd/hermes-app.yaml
 
 # 6. Start at boot (user units, no sudo)
 mkdir -p ~/.config/systemd/user/hermes-a2a.service.d
@@ -289,7 +307,7 @@ On the Pi: set `HERMES_URL=http://192.168.1.2:8083` in `scripts/gsbot/.env`.
 
 Tool server code: merge to `main` and Argo CD rolls out the new image. Instructions and tool bindings: `kubectl apply` the changed manifest.
 
-The repo folder itself (on Pop!_OS and in WSL) follows `main` by itself once you run `bash pc/install-auto-update.sh` there: see [pc/README.md](../pc/README.md#keep-the-repos-up-to-date-pop_os-and-wsl).
+The repo folder itself (on Omarchy and in WSL) follows `main` by itself once you run `bash pc/install-auto-update.sh` there: see [pc/README.md](../pc/README.md#keep-the-repos-up-to-date-omarchy-wsl-and-windows).
 
 <details>
 <summary><b>Details</b></summary>
@@ -321,26 +339,18 @@ The PC dual-boots. Both OSes run the same Hermes:
 - **Memory:** chats, tasks, sessions and long-term memory are in one Postgres + pgvector on the
   Pi (`kagent-db` in the root `docker-compose.yml`, root README → "Hermes memory on the Pi").
 - **Address:** Windows relays its LAN address `:8083` to Hermes in WSL, so the A2A port is on the
-  same LAN address as on Pop!_OS. The bot's `HERMES_URL` stays the same.
+  same LAN address as on Omarchy. The bot's `HERMES_URL` stays the same.
 
-**Memory on the Pi, once per OS** (Pop!_OS; on Windows `wsl/setup.sh` runs it as step 5b):
+**Memory on the Pi, once per OS** (`install.sh` and `wsl/setup.sh` run it as step 5b):
 
 ```bash
 bash hermes/kagent/use-shared-db.sh          # --undo: back to this OS's own database
 # "pending-install"? The kagent CLI's install timed out in helm while kagent came up fine:
 bash hermes/kagent/use-shared-db.sh --fix-pending
-# Pop!_OS only, once: bring its earlier chats along. REPLACES the Pi's memory (asks; backup first)
-bash hermes/kagent/use-shared-db.sh --migrate
 ```
 
-`--migrate` copies, it doesn't merge: kagent numbers task events per database, so both OSes
-start at 1 and a merge would drop one side's events. It backs up the Pi's memory to
-`~/kagent-db-backup-<time>.sql.gz` on the Pi, stops kagent's controller, and copies this OS's
-bundled database in one transaction (all or nothing).
-
-**Only Pop!_OS's history is migrated.** `--migrate` refuses inside WSL, so Windows' older chats
-never replace the shared memory. Anything already on the Pi (for example chats made from Windows
-after its switch) is replaced too, but kept in that backup file.
+Each OS's own earlier chats are never copied to the Pi: kagent numbers task events per database,
+so both OSes start at 1 and a copy or merge would drop or replace one side's events.
 
 **Windows' older chats** (from before its switch) stay in WSL's bundled database. To see them, in WSL:
 
@@ -365,7 +375,7 @@ How it works (kagent 1.0):
   `vectorEnabled: true`, and restarts the controller. The controller runs kagent's migrations
   on the Pi as the owner; at runtime it uses the read/write login only.
 - **The bundled database stays,** because Substrate (kagent's sandbox runtime) uses it too.
-  This OS's earlier chats stay there; `--undo` shows them again, `--migrate` (Pop!_OS only) copies them over.
+  This OS's earlier chats stay there; `--undo` shows them again.
 - **Long-term memory** is Hermes's own notes (`remember` / `recall` / `forget` in `ssh-mcp/server.py`,
   stored on the Pi), searched by meaning with `nomic-embed-text`. kagent's built-in memory
   (Harness `spec.kagent.memory.modelConfigRef`, table `kagent.memory`, `vector(768)`) stays off on
@@ -395,7 +405,7 @@ powershell -ExecutionPolicy Bypass -File hermes\wsl\install.ps1
     startup and at logon, holds a hidden `wsl.exe` open in it (WSL stops a distro soon after its last `wsl.exe`
     ends, even while systemd services run), and starts it again within 5 minutes if it stops. If WSL won't
     start from a task before sign-in on that PC, the script switches the task to start at logon and says so.
-- `wsl/setup.sh` (runs inside WSL, the same steps as on Pop!_OS):
+- `wsl/setup.sh` (runs inside WSL, the same steps as on Omarchy):
   - Docker Engine (no Docker Desktop), kubectl, minikube, helm and the kagent CLI, with
     checksums checked;
   - minikube, then finds the address where Ollama on Windows answers from inside the cluster;
@@ -403,7 +413,7 @@ powershell -ExecutionPolicy Bypass -File hermes\wsl\install.ps1
   - the SSH key for the Pi (asks for the Pi's password once) and the GitHub token (asked, never
     echoed);
   - the manifests, Argo CD with its own read-only deploy key (printed at the end: add it on
-    GitHub), and the same systemd user units as on Pop!_OS.
+    GitHub), and the same systemd user units as on Omarchy.
 - The relay (`hermes-ollama-relay`, user unit, `wsl/ollama-relay.sh`) forwards to Ollama on Windows. It
   listens on 11435, and the system unit `hermes-ollama-redirect` turns the cluster's `192.168.49.1:11434`
   into 11435. Git's address stays as it is.
@@ -487,6 +497,19 @@ Read-only GitHub tools for commits, files, issues, PRs and Actions, with a few q
   invalid argument, then fetched all 30 commits (28 KB) and lost the turn. `recent_commits(n)` replaces it.
 - Issues take `state="OPEN"` (uppercase); pull requests take `state="open"` (lowercase).
 
+### GitHub tools missing ("Bad Request" on initialize)
+
+If `kubectl -n kagent get remotemcpserver github` isn't Accepted and the controller logs
+`calling "initialize": sending "initialize": Bad Request`, the `authorization` value in Secret `github-mcp`
+is badly formatted. GitHub answers 400 ("Authorization header is badly formatted") for a doubled
+`Bearer Bearer`, a stray newline or quotes, or a value that isn't a GitHub token. A wrong or expired token gives
+401 instead. Hermes then runs without its GitHub tools ("failed to discover MCP tools; omitting toolset").
+Check the shape without showing the token:
+`kubectl -n kagent get secret github-mcp -o jsonpath='{.data.authorization}' | base64 -d | sed -E 's/[A-Za-z0-9_]{5,}/<tok>/g' | od -c | head`
+(it should read `B e a r e r   < t o k >` with no `\n`). Recreate it with one `Bearer `:
+`read -rsp 'GitHub token: ' T && kubectl -n kagent create secret generic github-mcp --from-literal=authorization="Bearer $T" --dry-run=client -o yaml | kubectl apply -f -; unset T`
+then copy it to `hermes-tools` again (below) so `file_issue` uses the same token.
+
 </details>
 
 ## Filing GitHub issues
@@ -560,7 +583,7 @@ Argo CD syncs `hermes/manifests` from `main`. Hand-made Secrets stay out of git 
 - `argocd/hermes-app.yaml`: Application `hermes` syncs `hermes/manifests` from main (automated,
   selfHeal, no prune). It lives outside `manifests/` so it does not manage itself.
 - The repo is read through a read-only deploy key whose private half exists only in the Argo
-  Secret `repo-homelab-as-code`. Hand-made Secrets (`hermes-ssh-key`, `github-mcp` in kagent and its copy in hermes-tools)
+  Secret `repo-homelab-as-code`. The installers keep it in `~/.ssh/argocd_homelab-as-code_ed25519` and reuse it on every OS of the PC. Hand-made Secrets (`hermes-ssh-key`, `github-mcp` in kagent and its copy in hermes-tools)
   are not in git and Argo never touches them.
 - `00-ollama-bridge.yaml` has no EndpointSlice (Argo excludes those by default, so a rebuilt cluster
   had none): the ExternalName Service points at `host.minikube.internal` instead. An old EndpointSlice
@@ -574,17 +597,27 @@ Argo CD syncs `hermes/manifests` from `main`. Hand-made Secrets stay out of git 
 
 The everyday GitHub checks run on runners on the PC (`ci/install-ci-runner.sh`, label `pc-ci`), so they
 don't use the repo's paid Actions minutes. PC off: they wait until it's back, for up to 24 hours. After that GitHub cancels them, and you
-re-run them from the PR's Checks tab.
+re-run them from the PR's Checks tab. With NpuLaptop off, the `scripts` check also goes to these runners (`PC_CI`), not the Pi's one runner.
 
-They live in WSL, so they only run while WSL does, and Windows doesn't keep WSL running by itself. Once, in an
-Administrator PowerShell on the PC, from the repo folder:
+GamingPC (the gaming PC) dual-boots, so it gets the runners in both OSes, and the checks run on whichever
+one is booted. Both sets carry the same labels; their names differ (`pc-ci-<host>-1` in WSL,
+`pc-ci-<host>-<distro>-1` on native Linux), so one OS never takes over the other's runners. The set for the OS
+that's off shows as offline on GitHub, which is fine. Once in each OS, from the repo folder:
+
+- **Native Linux (Omarchy, Pop!_OS, Ubuntu):** `git pull && sudo bash hermes/ci/install-ci-runner.sh` (installs
+  what it needs with apt or pacman). The runners start at boot by themselves, before anyone signs in.
+- **Windows (WSL):** the same command inside WSL. WSL only runs while something keeps it up, so once, in an
+  Administrator PowerShell on Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File hermes\wsl\keep-wsl-running.ps1
 ```
 
-It ends with `OK WSL <distro> stays running`. Check it any time with `-Status` (the distro should say `running`);
-`-Remove` takes the task away.
+It ends with `OK WSL <distro> stays running`, and from then on WSL starts at Windows startup. Check it any time
+with `-Status` (the distro should say `running`); `-Remove` takes the task away.
+
+GitHub drops a runner that's been offline for 14 days. Booted into one OS that long? The other OS's runners
+fail to start until you run `sudo bash hermes/ci/install-ci-runner.sh --reregister` there (asks for a new token).
 
 <details>
 <summary><b>Details</b></summary>
@@ -598,10 +631,16 @@ It ends with `OK WSL <distro> stays running`. Check it any time with `-Status` (
   `hermes-image` and `Compose smoke test` (they need Docker) and `PowerShell scripts parse`
   (needs Windows PowerShell 5.1). While GitHub refuses jobs for billing they run on the PC's runners as far as
   they can (no Docker or Windows there; the rest waits), see README → "PR tests on the Pi".
-- Set it up once, inside WSL, from the repo folder: `sudo bash hermes/ci/install-ci-runner.sh` (asks for a
+- Set it up once, inside WSL or on native Linux, from the repo folder: `sudo bash hermes/ci/install-ci-runner.sh` (asks for a
   runner token: GitHub → Settings → Actions → Runners → New self-hosted runner). It installs `uv`,
-  `pwsh`, `gh` and `jq`, and 3 runners (`--count 2..6`). `--refresh` rewrites the hooks, the firewall rule and the services, `--remove` takes them
+  `pwsh`, `gh` and `jq` (apt in WSL, Ubuntu or Pop!_OS, pacman on Arch/Omarchy), and 3 runners (`--count 2..6`). Already set up
+  before the Dependabot runners existed? Run it again without `--refresh` (it asks for a token) to add them. `--refresh` rewrites the hooks, the firewall rule and the services, `--remove` takes them
   away. After a change to the installer, run it again with `--refresh`.
+- Why not runners in minikube (Actions Runner Controller) so one setup covers both OSes: minikube would still
+  have to run in each OS, ARC keeps a GitHub App or token with admin rights on the repo stored on the PC for
+  good, its job pods need Docker-in-Docker (close to root) for anything Docker, and it holds memory on a
+  gaming PC all day. The same locked-down systemd runners in each OS need only a one-time token, use nothing
+  while idle and start at boot.
 - NpuLaptop (the NPU laptop): `sudo bash hermes/ci/install-ci-runner.sh --pad` instead. It sets up 2 runners with
   label `pad-ci`, for the `scripts` check only (no Dependabot runners). The Pi's CI switch sends that check there
   while they're online (README → `PAD_CI`).
@@ -638,12 +677,13 @@ when Hermes goes down or comes back.
 
 - Why on the PC: only the PC sees minikube. The Pi's runner can't reach the LAN (on purpose: it runs PR code).
   On 2026-12-11 minikube lost internet, the agent didn't come back after a sync, and nothing said so for a day.
-- Set it up once, inside WSL, from the repo folder: `sudo bash hermes/ci/install-pc-runner.sh` (asks for a
+- Set it up once, inside WSL or on native Linux, from the repo folder: `sudo bash hermes/ci/install-pc-runner.sh` (asks for a
   runner token: GitHub → Settings → Actions → Runners → New self-hosted runner). `--remove` takes it away.
 - Only `hermes-health.yml` from `main` runs there: the workflow has no pull_request trigger, the job checks
   the ref, and the runner's root-owned hook (`/etc/hermes-ci/job-started.sh`) refuses anything else.
   The runner's user `hermesci` has no sudo, docker or kubeconfig: it reads hermes-status (127.0.0.1:18084)
-  and asks one question over A2A (127.0.0.1:18083), like the Pi's bot does. Its service can't see the
+  and asks one question over A2A (127.0.0.1:18083), like the Pi's bot does. On native Linux it uses this
+  PC's LAN address instead (:8084 and :8083). Its service can't see the
   Windows drives (`/mnt/c` and the rest of `/mnt` are hidden, except WSL's
   `/mnt/wsl/resolv.conf` when `/etc/resolv.conf` links to it, so DNS still works).
 - After a merge that changes `hermes/manifests` (or after `hermes-image` pins a new tool image, also from a manual run) it waits up
@@ -656,14 +696,15 @@ when Hermes goes down or comes back.
   ⚠️ when Hermes answers but the answer fails the question's check, which isn't counted as down);
   while Hermes is down it asks every hour, so ✅ only comes once Hermes answers again.
 - Model not reachable (`connection refused`, `503`): the alert also names the broken hop and the fix:
-  Ollama on Windows, the relay in WSL (`hermes-ollama-relay`), or the bridge redirect (`hermes-ollama-redirect`).
-- It fixes that link itself first. Every hour it checks Ollama on Windows and the relay (two HTTP GETs), and
+  Ollama on Windows (or Ollama on this PC, natively), the relay in WSL (`hermes-ollama-relay`), or the bridge
+  redirect (`hermes-ollama-redirect`).
+- It fixes that link itself first. Every hour it checks Ollama (on Windows, or on this PC natively) and the relay in WSL (two HTTP GETs), and
   when one is down, or the question fails on the model, it asks the root helper `hermes-heal`
   (`ci/hermes-heal.sh`) to start the `Hermes Ollama` task, restart the relay or restart the redirect, waits up to
   2 min, checks again and asks the question again. No message when that works (it's in the run's summary and
   `fixes` in the state file); the 🩺 alert comes only when it didn't, with what was tried.
   The runner still has no sudo: the helper listens on `/run/hermes-heal.sock` (group `hermesci` only), takes
-  one of three words (`relay`, `redirect`, `ollama`), runs one fixed command for it, at most once per 10 min,
+  one of four words (`relay`, `redirect`, `ollama`, or `host` on native Linux: restarts `ollama.service`), runs one fixed command for it, at most once per 10 min,
   from a root-owned copy in `/usr/local/libexec/hermes-heal`. Install or update it after a change:
   `sudo bash hermes/ci/install-pc-runner.sh --refresh`. Its log: `journalctl -u 'hermes-heal@*'`.
 - The question is `who-are-you` from `evals/questions.json` (no tools, cheap), in a fresh conversation.
@@ -715,7 +756,7 @@ python3 hermes/evals/run_evals.py --url http://192.168.1.2:8083 --only raid,cras
 python3 hermes/evals/run_evals.py --url http://192.168.1.2:8083 --no-think off   # every ask thinks (the "before")
 ```
 
-Quick asks (marked ⚡) go out the way the bot sends them, without qwen3's thinking step (see "Keep the
+Quick asks (marked ⚡) go out the way the bot sends them, without the thinking step (see "Keep the
 load small").
 
 Each line also shows the tokens Hermes read and wrote in his largest model call and how many tool
@@ -765,7 +806,7 @@ and each prompt line costs time on the 8 GB GPU and room in the window. Bind onl
   Start-Sleep 5; Invoke-RestMethod http://127.0.0.1:11434/api/version
   ```
 
-  `/hermes status` then shows `qwen3:8b (6.3 GB, 100% on GPU)` after his next reply. (On 2026-12-13
+  `/hermes status` then shows `qwen3.5:9b (6.7 GB, 84% on GPU)` after his next reply. (On 2026-12-13
   the PC had no "Hermes Ollama" task, so the task-only restart left Ollama stopped.)
 - 2026-12-17: quick asks skip qwen3's thinking step. For a short status check or lookup ("is jellyfin up?",
   "what's downloading?", "help", "did my merge deploy?") the bot ends the message with qwen3's
@@ -774,9 +815,36 @@ and each prompt line costs time on the 8 GB GPU and room in the window. Bind onl
   several lines) keeps thinking on: those asks end with `/think`, so an earlier `/no_think` in the
   same chat doesn't carry over. The list
   lives in `scripts/gsbot/hermes_quick.py`; the bot hides the switch in job cards and chat titles,
-  and only adds it for qwen3 models (not the Coder's qwen3.5). `HERMES_NO_THINK=off` in the bot's
+  and only adds it where the model can use it (a qwen3 model, or a ModelConfig whose host is `think-switch`; see 2026-12-22). `HERMES_NO_THINK=off` in the bot's
   `.env` turns it off. Compare with the evals: `--no-think off` is the "before" (every ask thinks),
   a default run the "after"; the last lines give quick asks' median time apart from the rest.
+- 2026-12-19: Hermes moved from `qwen3:8b` (16k, 100% on the GPU) to `qwen3.5:9b` at 24k — the
+  Coder's model and settings, so both agents share one loaded model and switching agents no longer
+  reloads. He keeps the first-try tool-choice edge measured above (18/18 vs 12/18), but he thinks
+  on every ask now: qwen3.5 has no `/think`/`/no_think` soft switch, so quick status asks got
+  slower. Watch the evals' quick-ask median after the switch; if status checks feel slow, the
+  rollback above is one ModelConfig edit (and `/no_think` comes back with it).
+- 2026-12-22: quick asks skip thinking again, on qwen3.5. Ollama decides thinking per request (its
+  `think` field, on by default for qwen3.5), and kagent never sends it, so Hermes's ModelConfig now
+  points at `think-switch` (`think-switch.hermes-tools.svc:11434`, in `02-ssh-mcp.yaml`) instead of
+  Ollama. The bot marks quick asks `/no_think` and the rest `/think` as before; the proxy removes the
+  marks and sends a quick ask (and the tool calls that follow it) with `"think": false` and Qwen's
+  non-thinking sampling (temperature 0.7, top_p 0.8; `THINK_OFF_OPTIONS` in its Deployment, `{}` keeps
+  the ModelConfig's). Everything else thinks as before. The Coder still talks to Ollama directly and
+  gets no marks. Measure it with the evals: `--no-think off` (every ask thinks) is the "before", a
+  default run the "after". Back out: Hermes's host back to `http://ollama.ollama.svc.cluster.local:11434`.
+  Why not more context or less memory: flash attention and the q8_0 cache are already on, and the
+  context isn't what spills to the CPU (16k: 6.5 GB, 85% on the GPU; 24k: 6.7 GB, 84%; see "Context
+  window"). qwen3.5's attention is mostly linear, so a longer chat costs little memory; the ~6.6 GB
+  model (with its vision part) is what doesn't fit beside what the GPU keeps for itself.
+- 2026-12-22: empty answers with thinking on. The owner's eval runs that day (on qwen3.5, through
+  think-switch): with every ask thinking, 13 of 24 answers came back empty, mostly after a tool call;
+  the default run had 3 empty, all thinking asks. The Dec 17 run on qwen3:8b had none. Asked directly,
+  Ollama answered every time, so the reply was likely all thinking (or a tool call written inside the
+  thinking), which kagent drops (`go/adk/pkg/models/ollama_adk.go` reads only `content` and
+  `tool_calls`). think-switch now holds back thinking-only chunks and, when an answer ends with nothing
+  else, asks once more with thinking off; its log shows each call's sizes, so the next eval run says
+  whether that was the cause.
 - Next idea: merge overlapping checks.
 
 </details>
