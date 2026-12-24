@@ -22,9 +22,9 @@ flowchart TB
             pi_disk[("USB drives<br/>mergerfs /storage")]
         end
 
-        subgraph PC["💻 GamingPC · RTX 4060 laptop · often off<br/>dual boot: Windows ⇄ Pop!_OS"]
+        subgraph PC["💻 GamingPC · RTX 4060 laptop · often off<br/>dual boot: Windows ⇄ Omarchy"]
             pc_win["Windows<br/>Ollama · Apollo · WSL 2 → minikube → kagent Hermes"]
-            pc_pop["Pop!_OS<br/>Ollama · minikube → kagent Hermes"]
+            pc_omarchy["Omarchy<br/>Ollama · minikube → kagent Hermes"]
             pc_ci["WSL 2<br/>CI runners pc-ci · pc-ci-dep · hermes-pc"]
         end
 
@@ -50,9 +50,9 @@ flowchart TB
     pi_sys -- "SFTP pull" --> sb
     pi_dock -- "Jellyfin from anywhere" --> cf
     gh -- "webhook → pi-deploy.sh" --> pi_sys
-    pi_sys -- "/hermes · /ai" --> pc_win & pc_pop
-    pc_win & pc_pop -- "SSH tools" --> PI
-    pc_win & pc_pop -- "memory" --> pi_dock
+    pi_sys -- "/hermes · /ai" --> pc_win & pc_omarchy
+    pc_win & pc_omarchy -- "SSH tools" --> PI
+    pc_win & pc_omarchy -- "memory" --> pi_dock
     pc_ci & pi_sys -- "runs jobs" --> gh
     pi_sys -. "PC off" .-> ai
     hh -- "game stream" --> pc_win
@@ -63,7 +63,7 @@ flowchart TB
 | Machine | Hardware | OS | Main job |
 |---|---|---|---|
 | 🍓 Raspberry Pi | Pi 4, SD card + USB drives | Raspberry Pi OS Trixie (Debian 13), ARM64 | always on: media stack, DNS, bot, deploys, CI |
-| 💻 GamingPC | Gaming laptop, RTX 4060 (8 GB) | Windows (WSL 2 Debian) and Pop!_OS, dual boot | GPU: Ollama, Hermes, game streaming, CI |
+| 💻 GamingPC | Gaming laptop, RTX 4060 (8 GB) | Windows (WSL 2 Debian) and Omarchy, dual boot | GPU: Ollama, Hermes, game streaming, CI |
 | 💻 NpuLaptop | laptop with an NPU | Windows + WSL 2 | standby Hermes when GamingPC is off |
 | 🖥️ Mini PC *(planned)* | i5 with Quick Sync, 2-bay enclosure | Debian 13 server | media apps and drives, once moved off the Pi |
 | 🎮 Handheld | Anbernic RG40XX H *(model not in the repo)* | *(not in the repo)* | Moonlight client, pc-remote jobs, game save backups to the Pi |
@@ -71,7 +71,7 @@ flowchart TB
 
 ## 🍓 Raspberry Pi
 
-Always on. Roles `agent`, `dns`, `ai-memory`, `media-server`, `downloader`, `vpn` (`scripts/roles.sh`).
+Always on. Roles `agent`, `dns`, `ai-memory`, `monitoring`, `media-server`, `downloader`, `vpn` (`scripts/roles.sh`).
 
 <details>
 <summary><b>▸ Details: everything on the Pi</b></summary>
@@ -127,7 +127,7 @@ flowchart TB
 
 | Layer | What |
 |---|---|
-| Containers | Gluetun, qBittorrent, Jackett, FlareSolverr, Sonarr, Radarr, Bazarr, Plex, Jellyfin, Kometa, watchsync, cloudflared, Pi-hole, kagent-db, Watchtower |
+| Containers | Gluetun, qBittorrent, Jackett, FlareSolverr, Sonarr, Radarr, Bazarr, Plex, Jellyfin, Kometa, watchsync, cloudflared, Pi-hole, kagent-db, Watchtower, socket-proxy, and with the monitoring role Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter |
 | Host services | gsbot, deploy webhook + auto-update, seedbox-sync, pc-remote, Samba, weekly maintenance, Pi-hole backup, Pi-hole list check, picc |
 | CI | two self-hosted runners: `pi` (tests on the Pi) and `pi-gate` (AI review and merge gate) |
 | Storage | OS on the SD card; data on USB drives, shows and movies on mergerfs pools under `/storage` |
@@ -137,15 +137,15 @@ flowchart TB
 
 ## 💻 GamingPC (the GPU PC)
 
-Dual-boots Windows and Pop!_OS. Whichever is up serves the same Hermes on the same port.
+Dual-boots Windows and Omarchy. Whichever is up serves the same Hermes on the same port.
 
 <details>
-<summary><b>▸ Details: Windows and Pop!_OS</b></summary>
+<summary><b>▸ Details: Windows and Omarchy</b></summary>
 
 ```mermaid
 flowchart TB
     subgraph WIN["🪟 Windows"]
-        oll["Ollama · GPU<br/>qwen3:8b"]
+        oll["Ollama · GPU<br/>qwen3.5:9b"]
         apollo["Apollo<br/>Moonlight host"]
         ssh["OpenSSH :2222<br/>pc-power (forced command)"]
         tasks["Task Scheduler<br/>Hermes WSL · Hermes Ollama"]
@@ -163,7 +163,7 @@ flowchart TB
         end
     end
 
-    subgraph POP["🐧 Pop!_OS"]
+    subgraph OMARCHY["🐧 Omarchy"]
         oll2["Ollama · GPU"]
         mk2["minikube → kagent · MCP · Argo CD"]
         ssh2["OpenSSH :22<br/>pc-power"]
@@ -181,9 +181,9 @@ flowchart TB
 | Layer | What |
 |---|---|
 | Hardware | Gaming laptop, RTX 4060 with 8 GB (the model has to fit in VRAM) |
-| Windows | Ollama, Apollo (game streaming), OpenSSH for `/pc`, WSL 2 Debian with minikube, kagent, MCP servers and Argo CD |
-| Pop!_OS | the same Hermes stack natively, OpenSSH for `/pc`, repo auto-update |
-| CI | runners in WSL: `pc-ci` (everyday checks), `pc-ci-dep` (Dependabot, a fresh runner per job), `hermes-pc` (Hermes health). They run only while WSL does |
+| Windows | Ollama, Apollo (game streaming), OpenSSH for `/pc`, repo auto-update (Task Scheduler), WSL 2 Debian with minikube, kagent, MCP servers and Argo CD |
+| Omarchy | the same Hermes stack natively, OpenSSH for `/pc`, repo auto-update |
+| CI | runners in WSL: `pc-ci` (everyday checks), `pc-ci-dep` (Dependabot, a fresh runner per job), `hermes-pc` (Hermes health). They run only while WSL does. With NpuLaptop off, `pc-ci` also takes the `scripts` check, and it takes `secrets` and `lists` (`PC_CI`) |
 | Control | `/pc` reboots into the other OS; Ansible jobs (`pc/ansible/`) from the handheld |
 
 </details>
@@ -200,7 +200,7 @@ A small standby Hermes for when GamingPC is off.
 | Hardware | laptop with an NPU |
 | OS | Windows + WSL 2 (Debian), set up by `hermes\wsl\install.ps1 -NpuAgent` |
 | Apps | OVMS serving Phi-4-mini (int4) on the NPU; minikube + kagent with one agent, `npu-agent` (10 tools), controller at 0 replicas until needed |
-| Reach | local only (A2A on WSL's localhost) |
+| Reach | local only (A2A on WSL's localhost); OVMS :8765 also from the Pi, for the bot's daily backup check |
 | CI | optional `pad-ci` runners (`hermes/ci/install-ci-runner.sh --pad`) for the `scripts` check while online |
 
 </details>

@@ -6,7 +6,9 @@ A Raspberry Pi home media server kept as code:
 - `docker-compose.yml`: the whole stack in one file, grouped network / media / misc. Gluetun (VPN)
   starts first; qBittorrent, Jackett and FlareSolverr use its network (`network_mode: service:gluetun`,
   `depends_on` healthy). Every service has a `healthcheck` and `no-new-privileges`, or a reason in
-  `scripts/tests/test_compose_hardening.py`; mirror it in the chart (`probe:`, `allowPrivilegeEscalation`). `qbittorrent/` only holds `vpn.env`, its template and qBittorrent's start-up script. App data lives in
+  `scripts/tests/test_compose_hardening.py`, and `cap_drop: *cap_drop` unless that test lists what it keeps.
+  Plex/Jellyfin mount media `:ro`; only `socket-proxy` (and its read-only twin `socket-proxy-ro`, for monitoring) mounts the Docker socket; Watchtower goes through `socket-proxy`.
+  Mirror it in the chart (`probe:`, `allowPrivilegeEscalation`, `capDrop`, `readOnly`). `qbittorrent/` only holds `vpn.env`, its template and the start-up script that qBittorrent, Sonarr, Radarr and Bazarr share (`10-pool-links.sh`, links per `POOL_LINKS`). App data lives in
   `/mnt/HDD/appdata/*`; media is on mergerfs pools under `/storage`.
 - `scripts/`: rebuild (`pi-recovery-setup.sh`) and weekly maintenance scripts. `pi/scripts/` only
   holds `fix-plex-mergerfs.sh`.
@@ -14,15 +16,29 @@ A Raspberry Pi home media server kept as code:
   `/opt/logs/safe-update/*.json`); the weekly script asks to use it when run by hand.
 - Roles: each machine runs one or more roles (`scripts/roles.sh`, chosen with `./install.sh`, stored as
   `PI_ROLES` + `COMPOSE_PROFILES` in the repo's `.env`). Every compose service has `profiles: [<role>]`.
+- `monitoring/`: role `monitoring` (Grafana :3000, VictoriaMetrics, node-exporter, `docker-stats/exporter.py`
+  behind a read-only Docker proxy). Dashboard JSON in `monitoring/grafana/dashboards/`: every `pi_*` metric it
+  uses must be in the exporter's `METRICS` or `scripts/dora.py` (`scripts/tests/test_monitoring.py`). Not in the Helm chart.
+  DORA metrics: `pi-deploy.sh` records each deploy with `scripts/dora.py` into the repo's git-ignored `.deploys/`,
+  which node-exporter's textfile collector reads; recording never stops a deploy (always `|| true`).
+  `ci-runners/exporter.py` feeds `dashboards/ci-runners.json` (GitHub runners and jobs, read-only, the bot's `/ghr`
+  token from `scripts/gsbot/.env`, never printed); its `pi_ci_*` metrics are checked by `scripts/tests/test_ci_runners.py`.
+  `seedbox/exporter.py` (container seedbox-exporter, :9103) reads the seedbox sync's `state.json` for `dashboards/seedbox.json`;
+  every `pi_seedbox_*` the dashboard uses must be in its `METRICS` (`scripts/tests/test_monitoring.py`).
+  `uplink/exporter.py` (container uplink-exporter, host network, 127.0.0.1:9104) probes the router, the internet, DNS, the tunnel and
+  Jellyfin's public address for `dashboards/uplink.json`; its `classify()` decides the state, and `/status` gives the same as JSON.
 - `helm/pi-stack/`: the same stack as a Helm chart. When you change a service in `docker-compose.yml`,
   change `helm/pi-stack/values.yaml` too: `python3 helm/pi-stack/ci/check-compose-sync.py` must pass (CI runs it).
 - `hermes/`: the Hermes AI agent. Setup: `hermes/install.sh` (Linux), `hermes/wsl/install.ps1` (Windows, WSL 2),
   `hermes/terraform/` (cluster part as code).
 - `scripts/gsbot/`: the Telegram bot (python-telegram-bot). `gsbot2.py` is the entry point.
 - Health check-up: `scripts/health_sweep.py` (read-only: every container's state and grouped log errors,
-  failed services, bot tracebacks, journal errors, pools, disks; `--json` for tools). Known-harmless lines go
+  failed services, bot tracebacks, journal errors, pools, disks, the uplink's state and incidents; `--json` for tools). The bot
+  runs it once a day and messages only what is new (`scripts/gsbot/checkup.py`). Known-harmless lines go
   in `scripts/health-sweep.ignore`, each with a reason. The `pi-doctor` skill (`.claude/skills/pi-doctor/`)
   runs it, fixes causes on a `doctor/*` branch, tests, then merges to `main`. Nothing reaches `main` untested.
+- `livetv/`: free German channels for Jellyfin Live TV. `setup.py` copies `germany.m3u` into Jellyfin's config, adds it as an
+  M3U tuner and adds the TV guide (the owner runs it again after the list changes; a deploy doesn't).
 - `picc/`: Pi Command Center, a Textual terminal dashboard (`picc/install.sh`, then `picc`; `picc --demo` anywhere;
   on the PC: `picc/install.sh --pi user@host`, then every read runs over SSH via `remote.py`'s `SSHRunner`).
   Reads go through `source.py`'s Runner as shell strings; parsing lives in `parsers.py` (pure, tested).
@@ -79,10 +95,12 @@ a fake token a test needs goes in that file's allowlist.
 Merges to `main` deploy automatically: a GitHub webhook runs `scripts/pi-deploy.sh` on the Pi within seconds, with a 5-minute check as backup
 (`scripts/install-auto-update.sh`, README → "Auto-update the Pi on merge"). After the update `scripts/deploy_health.py` checks
 that what ran before still runs; if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`). Then `scripts/pihole_check.py` checks Pi-hole still
-answers, blocks an ad domain and has every list in `config/pihole/adlists.txt` loaded (`PI_DEPLOY_PIHOLE_CHECK=on|report|off`). Each deploy also adds any domain in `config/pihole/allowlist.txt`
+answers, blocks an ad domain and has every list in `config/pihole/adlists.txt` loaded (`PI_DEPLOY_PIHOLE_CHECK=on|report|off`), and times a cached and a new lookup against the last 10 deploys (a slowdown
+only alerts, `PI_DEPLOY_PIHOLE_SPEED=on|off`). Each deploy also adds any domain in `config/pihole/allowlist.txt`
 missing from Pi-hole's allowlist (`scripts/pihole-allowlist.sh`; only adds, never removes). Keep changes deployable: bot code must compile,
-compose files must be valid, and never commit secrets. The PC's own copies of the repo (Pop!_OS, WSL) fast-forward to `main` every 5 minutes
-(`pc/auto-update.sh`, timer from `pc/install-auto-update.sh`); steps that need sudo are listed for the owner, never run. Pi-hole goes live only after `scripts/ci/pihole-test.sh` passes
+compose files must be valid, and never commit secrets. The PC's own copies of the repo (Omarchy, WSL) fast-forward to `main` every 5 minutes
+(`pc/auto-update.sh`, timer from `pc/install-auto-update.sh`), and so do Windows copies (`pc/auto-update.ps1`, task from
+`pc/install-auto-update.ps1`; keep both scripts' rules the same); steps that need sudo are listed for the owner, never run. Pi-hole goes live only after `scripts/ci/pihole-test.sh` passes
 (keep its image pinned, `FTLCONF_*` values must read back exactly); a manual `docker compose up -d` skips that gate. For a manual update:
 
 Before `git pull` or `/fix` → Update on the Pi: stop the bot, back up the repo folder
@@ -105,8 +123,18 @@ Codex reviews are scarce: the plan's limit can run out in a few hours. The `ai-r
   can't run either; if that finds issues or can't run, review the last changes yourself and leave the merge to the owner.
   The same review on the Pi stands in when Codex just stays quiet (no review started, no limit notice) by the
   end of the gate's checks wait (`CODEX_SILENT_MINUTES`, default 15).
+  After `main` is merged into a PR with its own changes untouched, the older commit's Codex or Pi review counts
+  for the new one (`.github/scripts/pr-diff-id.sh`, `REVIEW_REUSE=off` stops it): don't ask Codex again for that.
 - Never write `@codex` in a PR's title or description: Codex answers it with a setup message.
 - `scripts/ci_switch.py` (timer on the Pi) flips repo variables `CODEX_GITHUB` (off while Codex is at its limit:
   the gate goes straight to the Pi review) and `HOSTED_CI` (off while GitHub refuses jobs for billing: the
   GitHub-runner workflows run on the PC) and `PAD_CI` (on while NpuLaptop's `pad-ci` runner is online: pi-checks'
-  `scripts` job runs there, else on the Pi). `python3 scripts/ci_switch.py --status` shows all three.
+  `scripts` job runs there) and `PC_CI` (on while one of the PC's `pc-ci` runners is online: with NpuLaptop off,
+  `scripts`, `secrets` and `lists` run there, else on the Pi). `python3 scripts/ci_switch.py --status` shows all four.
+- Repo variable `MAINTENANCE` (set by hand or with `/features` → 🛠 Away, e.g. `pc,hermes`) pauses what's away: `pc` skips jobs on the PC's
+  runners (Dependabot's PRs keep waiting for the PC), `pad` keeps the scripts check off NpuLaptop, `hermes`
+  skips hermes-health. A new job on `pc-ci` needs the same `!contains(vars.MAINTENANCE, 'pc')` (test_ci_switch checks).
+
+The scripts check runs every test (pytest) on each full run. Don't add test selection such as pytest-testmon:
+about half the tests run shell or Python scripts in a separate process, which it can't see, so a broken script
+would skip the tests that catch it.

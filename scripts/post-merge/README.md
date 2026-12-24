@@ -7,8 +7,8 @@ anything, and is safe to re-run. None of them prints a secret.
 |---|---|---|
 | Pi | `bash scripts/post-merge/pi.sh` | Checks `PLEX_TOKEN`, Radarr/Sonarr quality profile and Plex Watchlist list (#142), the router IP for Pi-hole (#138); offers to install picc (#135) and unattended-upgrades (#120) |
 | Windows (Admin PowerShell) | `powershell -ExecutionPolicy Bypass -File scripts\post-merge\windows.ps1` | Re-runs `hermes\wsl\install.ps1` and `pc\install-windows.ps1`, pulls missing Ollama models, then `wsl --shutdown` |
-| Pop!_OS | `bash scripts/post-merge/popos.sh` | Pulls Ollama models, re-runs `hermes/install.sh --firewall` and `pc/install-linux.sh` |
-| Cluster (WSL or Pop!_OS) | `bash scripts/post-merge/cluster.sh` | Deletes leftover `hermes-alt` objects (asks first), shows which agents are Ready |
+| Omarchy | `bash scripts/post-merge/omarchy.sh` | Pulls Ollama models, re-runs `hermes/install.sh --firewall` and `pc/install-linux.sh` |
+| Cluster (WSL or Omarchy) | `bash scripts/post-merge/cluster.sh` | Deletes leftover `hermes-alt` objects (asks first), shows which agents are Ready |
 
 Not scriptable:
 - **Coder's GitHub token (#124):** add Contents and Pull requests (Read and write) to the `github-mcp`

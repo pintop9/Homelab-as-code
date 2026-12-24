@@ -1,12 +1,12 @@
 # pc/: switch the dual-boot PC from Telegram (`/pc`)
 
-The PC (GamingPC, `192.168.1.2`) dual-boots Pop!_OS and Windows. The bot on the Pi can see which one
+The PC (GamingPC, `192.168.1.2`) dual-boots Omarchy and Windows. The bot on the Pi can see which one
 is running and **reboot into the other one**, restart it or shut it down. Turning it on is up to you;
 it starts your default OS, and `/pc` switches from there.
 
 ## Set up (once per OS)
 
-On **Pop!_OS**, from the repo folder:
+On **Omarchy**, from the repo folder:
 
 ```bash
 sudo bash pc/install-linux.sh
@@ -26,7 +26,7 @@ Both end with a test from the Pi. Then in Telegram: `/pc`. Undo with `--remove` 
 Both use the Hermes SSH key to the Pi (`~/.ssh/hermes_pi_ed25519`; on Windows the one inside WSL) to
 set up the Pi side, so run the Hermes installer on that OS first.
 
-## Keep the repos up to date (Pop!_OS and WSL)
+## Keep the repos up to date (Omarchy, WSL and Windows)
 
 Like the Pi's auto-update, but for the PC: every 5 minutes and 2 minutes after boot, `pc/auto-update.sh`
 fast-forwards this repo (and any other repo you add) to GitHub's `main`. Each OS has its own copy of the
@@ -57,9 +57,31 @@ bash pc/auto-update.sh --status               # what the last check did, and any
   update also keeps Windows' copy current, so there's nothing to set up on the Windows side.
 - Logs: `journalctl --user -u pc-auto-update -n 50`. Undo: `bash pc/install-auto-update.sh --remove`.
 
+### A copy that Windows itself uses
+
+A repo that Windows uses directly (on NpuLaptop, the NPU agent's copy) gets the same updates from the
+Task Scheduler task "Repo auto-update" (`pc\auto-update.ps1`, the same rules as above: default branch,
+fast-forward only, local edits and commits kept). Once, in a normal PowerShell (no Administrator), from
+the repo folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File pc\install-auto-update.ps1                # every 5 min and at logon (-Every 10)
+powershell -ExecutionPolicy Bypass -File pc\install-auto-update.ps1 -Add C:\other  # another repo too; -List, -Drop C:\other
+powershell -ExecutionPolicy Bypass -File pc\auto-update.ps1 -Status                # what the last check did, steps left for you
+```
+
+- It runs as you, hidden, while you're signed in, and catches up after the PC was off or asleep.
+- After an update it copies a new `start-ovms.ps1` to where the "NPU agent OVMS" task starts it from and
+  lists the restart (your timing). Steps that need an Administrator PowerShell (`keep-wsl-running.ps1`,
+  `/pc` power control) are listed, never run; `pc\auto-update.ps1 -Done` clears the list.
+- Telegram (optional): `TELEGRAM_BOT_TOKEN=` and `TELEGRAM_CHAT_ID=` in `%LOCALAPPDATA%\pc-auto-update\env`.
+- One side per copy: a WSL copy under `/mnt/c` is the same folder as the Windows one, so set up only one
+  of `pc/install-auto-update.sh` (in WSL) and `pc\install-auto-update.ps1` (in Windows) for it.
+- Undo: `pc\install-auto-update.ps1 -Remove`. Tests: `pc/tests/auto-update.tests.ps1` (CI: ps1-check.yml).
+
 ## How it's locked down
 
-| | Pop!_OS | Windows |
+| | Omarchy | Windows |
 |---|---|---|
 | SSH server | OpenSSH, port 22 | OpenSSH Server, port **2222** (same address) |
 | Firewall | ufw: 22 from the Pi (if ufw is on; an older allow-from-anywhere SSH rule is kept, with a warning) | "PC power (Pi)": 2222 from the Pi only, on every network profile; the default any-address OpenSSH rule is disabled (`-Remove` restores it) |
@@ -70,6 +92,8 @@ bash pc/auto-update.sh --status               # what the last check did, and any
 - On Windows, `Hermes WSL` starts the configured distro and `Hermes Ollama` starts the Ollama server at system
   startup and user logon, before sign-in. `/pc` shows WSL's state and offers start, restart, and stop
   controls. Keep the PC awake when plugged in if you need the local agent to stay reachable.
+- On Windows, `Whisper for WhatsApp` runs the Whisper server for the WhatsApp bot's voice notes, at startup and logon.
+  Set up and removed with `pc\whisper\install-whisper.ps1` (pc/whisper/).
 - A wedged WSL makes `wsl.exe` hang. `pc-power.ps1` gives each `wsl.exe` call a time limit, reports `WSL <distro> stuck`,
   and start/restart first shut WSL down (`wsl --shutdown`, or end its processes). If even the status call hangs,
   `/pc` still shows the WSL and restart buttons, and Hermes's "offline" messages carry a "Wake Hermes" button.
@@ -85,8 +109,8 @@ bash pc/auto-update.sh --status               # what the last check did, and any
 
 It sets the firmware's **one-time** next boot (UEFI `BootNext`), then reboots:
 
-- Pop!_OS → Windows: `efibootmgr -n <Windows Boot Manager>`
-- Windows → Pop!_OS: `bcdedit /set {fwbootmgr} bootsequence {<Linux entry>}`
+- Omarchy → Windows: `efibootmgr -n <Windows Boot Manager>`
+- Windows → Omarchy: `bcdedit /set {fwbootmgr} bootsequence {<Linux entry>}`
 
 The normal boot order isn't changed, so the next ordinary power-on starts your default OS again. A few
 laptops' firmware ignore `BootNext`; then the bot says the PC came back in the wrong OS, and the boot
@@ -104,6 +128,46 @@ Override the defaults with `-WslMemoryGB`, `-MinikubeCpus`, and `-MinikubeMemory
 
 For model options and a candidate to try before changing the default, see [LLM models](MODELS.md).
 
+## Admin steps after your tap (`/steps`)
+
+Some merges need a step on a PC as root in WSL (re-registering the CI runners), as Administrator on
+Windows (keep-wsl-running) or as root on Omarchy. The bot asks with one card per PC after the Pi
+deploys; ▶️ Run sends it there. It works on both PCs: the gaming PC (`gaming`) and NpuLaptop (`pad`).
+Set up once per PC. Windows: PowerShell as Administrator in the WSL copy's repo folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File pc\install-pc-steps.ps1 -Name gaming  # or -Name pad; safe to re-run
+powershell -ExecutionPolicy Bypass -File pc\install-pc-steps.ps1 -Status       # what's installed, last runs
+powershell -ExecutionPolicy Bypass -File pc\install-pc-steps.ps1 -Remove       # undo
+```
+
+Omarchy on the gaming PC, from the repo folder:
+
+```bash
+sudo bash pc/install-pc-steps.sh --name gaming   # --status, --remove
+```
+
+- Each PC gets its own key on the Pi for each OS (`~/.ssh/pc_steps_<pc>_<windows|linux>_ed25519`). On
+  Windows, in `administrators_authorized_keys`, it is locked to `C:\ProgramData\pc-steps\pc-step.ps1`;
+  on Omarchy it goes to a locked system user `pcsteps` (no password, no login of yours), locked to
+  `sudo -n /usr/local/sbin/pc-step` (a sudoers rule for that one program). Your own account gets no new
+  sudo rights. Only from the Pi's address, with no shell, forwarding or terminal. On the gaming PC it
+  reuses `/pc`'s sshd and port; NpuLaptop doesn't need `/pc`. The setup also writes the PC's address,
+  port and Wake-on-LAN details to `~/.ssh/pc_steps_hosts` on the Pi and pins its host key as
+  `pcsteps-<pc>-<os>`, so Windows and Omarchy on the same address never clash.
+- A PC script that a tap can't run (`install-windows.ps1` restarts sshd, Hermes' installers need you)
+  has a `manual` row: its card says what to run and where, with ✅ Done.
+- `pc-step.ps1` asks root in WSL (`/usr/local/lib/pc-steps/pc_step_run.py`, a root-owned copy) to
+  check the step: a `wsl` or `windows` row of `scripts/steps/steps.tsv` on main, for any PC or this
+  one, with the checkout on
+  main, on GitHub and with no local edits. A WSL step runs there as root; a Windows step comes back
+  as one repo `.ps1` with fixed flags, which `pc-step.ps1` runs with a time limit.
+- If the PC is off, ▶️ Run wakes it and waits up to 30 min. In the other OS it runs nothing.
+- Logs: `C:\ProgramData\pc-steps\logs`, `/var/log/pc-steps` in WSL and on Omarchy, one line per run in each `audit.log`.
+- After a merge changes `pc-step.ps1`, the installer or the runners, the bot asks to re-run the
+  installer (steps `win-pc-steps-refresh`, `linux-pc-steps-refresh`; they only copy the runner files).
+  `pc\install-windows.ps1` is never a step: it restarts sshd.
+
 ## Handheld remote: Ansible jobs from the Pi
 
 The Pi runs a small job service, `scripts/pc_remote.py` (port **8790**, home network only, token
@@ -114,10 +178,14 @@ fixed list. Each run is posted to the bot's Telegram chat.
 |---|---|
 | Wake | Wake-on-LAN packet from the Pi |
 | Status, Lock screen, Sleep, Install updates | Ansible playbooks in [`ansible/`](ansible/) |
-| Game night | wakes the PC, boots Windows if Pop!_OS is up, starts Apollo (`ansible/apollo.yml`) |
+| WSL status, Restart WSL, Stop WSL | Ansible playbook `ansible/wsl.yml` (Windows only; refused while Omarchy is up) |
+| Game night | wakes the PC, boots Windows if Omarchy is up, starts Apollo (`ansible/apollo.yml`) |
 | Restart, Shut down, Boot the other OS | `/pc`'s own key (`pc-power`) |
 
-Sleep, updates, restart, shut down and boot-the-other-OS need `"confirm": true`; the page asks first.
+Sleep, WSL restart/stop, updates, restart, shut down and boot-the-other-OS need `"confirm": true`; the
+page asks first. The WSL jobs run only on Windows (Hermes runs in WSL there); while the PC is in
+Omarchy they answer with an error instead of rebooting anything. WSL stop and restart go through the
+`Hermes WSL` task, which starts WSL again within 5 minutes; restart waits until it is up.
 Updates never restart the PC by themselves: the result says when a restart is needed.
 
 ### Set up
@@ -127,7 +195,7 @@ Updates never restart the PC by themselves: the result says when a restart is ne
    Ansible key `~/.ssh/pc_ansible_ed25519`, starts `pc-remote.service` and prints the token.
 3. On Windows, PowerShell as Administrator: `powershell -ExecutionPolicy Bypass -File pc\install-ansible-windows.ps1`
    (add `-EnableWakeOnLan` to turn on Wake on Magic Packet for the network card).
-   On Pop!_OS: `sudo bash pc/install-ansible-linux.sh`.
+   On Omarchy: `sudo bash pc/install-ansible-linux.sh`.
 4. Turn on Wake-on-LAN in the BIOS. Windows' Fast Startup can stop wake from a full shut down.
 
 Try a job by hand on the Pi: `~/.local/share/pc-remote/bin/pc-remote run status`.
@@ -137,7 +205,7 @@ Undo: `--remove` / `-Remove` on each installer.
 ### How it's locked down
 
 - **More access than `/pc`.** The Ansible key isn't locked to one script: on Windows it runs PowerShell as
-  your (Administrator) account, on Pop!_OS as a `pc-ansible` user with password-less sudo. It works only
+  your (Administrator) account, on Omarchy as a `pc-ansible` user with password-less sudo. It works only
   from the Pi's address (`from=`), host keys are the ones `/pc` pinned, and the private half stays on the Pi.
 - **Clients can't send commands.** The service only accepts a job id from its list; addresses outside the
   home network get 403, a wrong `X-Token` gets 401. One job runs at a time.

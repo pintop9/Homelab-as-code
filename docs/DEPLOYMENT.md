@@ -88,6 +88,7 @@ Exit codes from `pi-deploy.sh` are:
 | `0` | Up to date or deployed successfully |
 | `1` | A deploy gate or apply step failed |
 | `3` | A commit is waiting because a health check rejected it |
+| `4` | GitHub couldn't be reached in time (the download is cut off after `PI_DEPLOY_FETCH_SECONDS`, default 120); nothing changed, retried at the next 5-minute check |
 
 For a rejected commit, find out what failed before retrying the same commit:
 
@@ -143,15 +144,32 @@ gravity is blocked, and every list in `config/pihole/adlists.txt` is loaded in g
 |---|---|---|
 | `PI_DEPLOY_PIHOLE_CHECK` | `on`, `report`, `off` (`report`/`off` also follow `PI_DEPLOY_HEALTH`) | `on` |
 | `PI_DEPLOY_PIHOLE_WAIT` | Seconds DNS may take to settle | `60` |
+| `PI_DEPLOY_PIHOLE_SPEED` | `on`, `off` (off too when the Pi-hole check is off) | `on` |
 
 Run it by hand: `python3 scripts/pihole_check.py check --lan "$(hostname -I | awk '{print $1}')"`.
+
+### Pi-hole lookup speed
+
+Then `pihole_check.py speed` times lookups through 127.0.0.1: a cached one (median of 10) and a new
+one, a made-up name that has to go to the upstream (median of 5), plus a new one asked straight from
+the Pi to the first upstream. The numbers go in the deploy summary, so a change like dropping a
+blocklist or an upstream has a before and after.
+
+- The usual speed is the median of the last 10 deploys (`~/.local/state/pi-deploy-pihole-speed.json`),
+  after 3 of them.
+- Slow: over twice the usual and over it by 10 ms (cached) or 75 ms (new), and still slow when timed
+  again 20 seconds later. Then a Telegram alert, at most once every 6 hours, that says whether the
+  upstream is slow from the Pi too (the internet) or only through Pi-hole; ✅ once it's back.
+- Never rolls back and never blocks a deploy.
+
+Run it by hand: `python3 scripts/pihole_check.py speed --history /tmp/speed.json`.
 
 Health state is kept under `~/.local/state/`:
 
 ```text
 pi-deploy-applied       last commit whose apply steps completed
 pi-deploy-good          last commit accepted by the health check
-pi-deploy-rejected      commit the health check rolled back
+pi-deploy-rejected      commit the health check rolled back, or whose bot code didn't compile
 pi-deploy-before-*.json snapshot for an interrupted retry
 pi-deploy-compose-error.log  full output of the last failed docker compose up
 ```
@@ -209,7 +227,9 @@ Do not confuse container rollback with bot rollback:
 
 - `/fix -> Update` backs up the bot's running files and checks Python syntax before replacing
   them.
-- `/fix -> Rollback` restores that bot backup.
+- `/fix -> Rollback` goes back one update: to the commit before the latest update, whether a merge's
+  deploy or `/fix -> Update` made it. It then holds automatic deploys until the next merge. Outside a
+  git checkout it restores that bot backup.
 - `pi-deploy.sh` rolls the whole checkout and compose stack back after a failed health check.
 - `safe-update.sh --rollback <service>` restores the image state for one container.
 

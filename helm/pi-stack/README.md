@@ -14,8 +14,9 @@ chart and the compose file stay in sync (`ci/check-compose-sync.py`).
 | `dns` | pihole | `dns` |
 | `aiMemory` | kagent-db (Hermes's memory: Postgres + pgvector, Secret `kagent-db-env` from `kagentdb/db.env`) | `hermes` |
 
-Not in the chart: **watchtower** (pin image tags instead), the **agent** role (gsbot + auto-update
-are systemd services on the host), and **ai-agent** (Hermes: `hermes/`).
+Not in the chart: **watchtower** and its **socket-proxy** (pin image tags instead), the **monitoring** role
+(Grafana, VictoriaMetrics, node-exporter, docker-stats: a cluster uses kube-prometheus-stack), the **agent** role
+(gsbot + auto-update are systemd services on the host), and **ai-agent** (Hermes: `hermes/`).
 
 ## How compose maps to Kubernetes
 
@@ -25,10 +26,11 @@ are systemd services on the host), and **ai-agent** (Hermes: `hermes/`).
 | `depends_on: gluetun: service_healthy` | gluetun is a **native sidecar** (initContainer, `restartPolicy: Always`): the others start only after its startupProbe (gluetun's healthcheck) passes |
 | `network_mode: host` | `hostNetwork: true` |
 | `ports: 8080:8080` | `hostPort` on the node (`global.hostPorts: true`) + a ClusterIP Service with the same name (`http://qbittorrent:8080` works inside the cluster) |
-| `- /storage:/media:rslave` | hostPath + `mountPropagation: HostToContainer` |
+| `- /storage:/media:ro,rslave` | hostPath + `mountPropagation: HostToContainer` + `readOnly: true` |
+| `cap_drop` | `securityContext.capabilities.drop` |
 | `env_file: qbittorrent/vpn.env` | Secret `vpn-env` (`envFrom`) |
 | `mem_reservation` / `mem_limit` / `cpus` | `resources.requests.memory` / `limits.memory` / `limits.cpu` |
-| `qbittorrent/custom-cont-init.d` | ConfigMap from `files/10-pool-links.sh` |
+| `qbittorrent/custom-cont-init.d` | ConfigMap from `files/10-pool-links.sh` (qBittorrent, Sonarr, Radarr, Bazarr) |
 
 ## Install
 

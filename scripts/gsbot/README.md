@@ -28,10 +28,10 @@ The same groups as `/menu` (from `SECTIONS` in `menu.py`):
 
 | Group | Commands |
 |---|---|
-| ⬇️ Get media | `/dl` search and download · `/ab` audiobook · `/magnet` · `/discover` · `/tonight` · `/plexwl` · `/downloads` · `/rename` · `/trackers` · `/freeleech` · `/hunt` · `/trtest` |
-| 📺 Watch | `/watchlist` · `/follow` · `/unfollow` · `/checknow` · `/stream` · `/plexcheck` · `/watchsync` · `/librarysort` · `/brokenfiles` · `/clean` · `/avprofile` · `/avsetup` |
+| ⬇️ Get media | `/dl` search and download · `/ab` audiobook · `/magnet` · `/discover` · `/tonight` · `/plexwl` · `/downloads` · `/rename` · `/trackers` · `/freeleech` · `/hunt` · `/ratio` · `/trtest` |
+| 📺 Watch | `/watchlist` · `/follow` · `/unfollow` · `/checknow` · `/stream` · `/mediacheck` · `/watchsync` · `/librarysort` · `/brokenfiles` · `/clean` · `/avprofile` · `/avsetup` |
 | 🛡 VPN & network | `/vpn` status, country, reconnect · `/dns` Pi-hole · `/speedtest` · `/speedtest device` |
-| 🍓 Pi health | `/status` · `/docker` (`/logs`) · `/diag` · `/fix` · `/top` · `/whatsnew` · `/updates` · `/schedule` · `/keys` · `/apilogs` · `/ghr` · `/whatsapp` · `/features` · `/steps` · typed only: `/services` · `/mounts` · `/temps` |
+| 🍓 Pi health | `/status` · `/docker` (`/logs`) · `/diag` · `/fix` · `/top` · `/whatsnew` · `/updates` · `/schedule` · `/keys` · `/apilogs` · `/ghr` · `/uplink` · `/whatsapp` · `/features` · `/steps` · typed only: `/services` · `/mounts` · `/temps` |
 | 🤖 Local AI & Hermes | `/ai` local AI · `/hermes` IT agent · `/pc` · `/exit` |
 | 🟠 Claude & Codex | `/claude` · `/btw` · `/codex` · `/usage` |
 | 🔔 Alerts & help | `/alerts` · `/snooze` · `/recent` · `/help` · `/demo` |
@@ -55,10 +55,13 @@ This folder contains the Raspberry Pi Telegram bot:
 - `codex_chat.py` (`/codex`, `/co`: talk to OpenAI Codex on the Pi, see section 14)
 - `ai_usage.py` (`/usage`: Claude + Codex usage and plan limits, section 14)
 - `keys_view.py` + `keys_inventory.json` (`/keys`: every API key, token and SSH key, tracked without showing them; section 18)
+- `keys_alert.py` (a daily message before a key or token expires, or when one stops working; section 18)
+- `checkup.py` (🩺 a daily message, 09:07, with what the read-only check-up found that is new in the last 24 hours: problems, a container that restarted, a service that failed to start, log errors seen 20 times or more, one line per container. What was already in yesterday's message is only counted; nothing new means no message. When the uplink had an incident, the timeouts that are only its echo are folded into one line. No command: its button opens `/logs` → ⚠️ Errors everywhere. `CHECKUP=off`, `CHECKUP_HOUR`, `CHECKUP_MIN_COUNT`; state in `checkup_state.json`)
 - `api_log.py` (`/apilogs`: every web API call the bot makes, per service, errors; section 18)
 - `alerts_view.py` + `alert_log.py` (`/alerts`: every alert, what it watches, last fired, history; section 15)
 - `autodiag.py` (`/diag`: auto-diagnose missing drives + stopped containers, section 9)
 - `docker_api.py` (no command: reads the Pi's containers from the Docker socket, so container checks start no `docker` process; section 9)
+- `statefile.py` (no command: the background checks save their small `*.json` state files only when something changed, so a quiet round writes nothing to the SD card; still a temp file swapped in, so a power cut never leaves a half-written one)
 - `local_ai.py` (`/ai`: free local AI on a LAN PC with Claude fallback, section 10)
 - `hermes.py` (`/hermes`: Hermes IT agent on the PC investigates the Pi, ✅/❌ before any fix, section 13)
 - `backup_check.py` (no command: daily tool-call test of the backup Hermes model on NpuLaptop, one message only when it fails; off until `HERMES_BACKUP_URL`; section 13)
@@ -67,16 +70,18 @@ This folder contains the Raspberry Pi Telegram bot:
 - `speedtest.py` (`/speedtest`: internet speed straight and through the VPN, `/speedtest device`: speed between your phone/TV and the Pi; on demand only, section 19)
 - `media_host.py` (no command: where the media containers and drives are. With `MEDIA_HOST` set the bot manages a second machine over SSH; main README → "Media on a second machine")
 - `ghrunners.py` (`/ghr`: your self-hosted GitHub Actions runners, online or not, each one's last job, the failed step's log; section 22)
+- `uplink.py` (`/uplink`: the Pi's way out: router, internet, DNS, tunnel, packet loss; incident reports, tunnel self-heal, outside heartbeat; section 25)
 - `features.py` (`/features`: switch parts of the bot you don't use, like the seedbox, and the repo's CI settings on or off; section 23)
-- `rootsteps.py` (`/steps`: root steps a merge needs on the Pi, run with one tap, `.env` lines to add; section 24)
-- `pcpower.py` (`/pc`: PC and WSL status, start/restart/stop Hermes WSL, also when WSL is stuck; Hermes offline → ▶️ Wake button; switch OS, restart, shut down; section 16)
+- `rootsteps.py` (`/steps`: root steps a merge needs on the Pi or the PC, run with one tap, `.env` lines to add; section 24)
+- `pcpower.py` (`/pc`: PC and WSL status, start/restart/stop Hermes WSL, also when WSL is stuck; Hermes offline → ▶️ Wake button; switch OS, restart, shut down; a PC that is on but whose OS isn't set up yet (no SSH) is shown as on, with the set-up step; section 16)
 - `ai_torrents.py` (🧠 AI pick on `/dl` results + download monitor, section 11)
 - `hunt.py` (`/hunt`: popular PrivTracker freeleech to seed on the seedbox, most seeders first)
+- `ratio.py` (`/ratio`: private tracker ratio: the account's, read from PrivTracker / BookTracker with `PT_COOKIE` / `BKT_ID`, and the seedbox qBittorrent's share)
 - `discover.py` (`/discover`: genre → new, trending or acclaimed titles you don't have → 🤖 auto-download, section 11)
 - `tonight.py` (`/tonight`: pick a vibe → highly rated, TMDb-checked picks → 🤖 auto-download, section 11)
 - `av_interview.py` (`/avsetup`: the AI asks about your TV + sound gear, fills 🎯 My system)
 - `streamguard.py` (`/stream`: who's watching Plex/Jellyfin, home or outside, upload used, alerts; slows qBittorrent and pauses Kometa/Bazarr while you watch, section 12)
-- `seedbox_view.py` (`/uploads`: what the seedbox sync is copying to the Pi right now, per file: progress bar, copied of real size, speed, time left; plus what waits on the seedbox and what it still downloads. 🔄 Refresh / 📡 Live 2 min. Read-only: finds the rclone/rsync copy in /proc, exact sizes from the seedbox's qBittorrent via `scripts/seedbox/seedbox.env`; "copied" counts bytes really written, since rclone pre-sizes big files)
+- `seedbox_view.py` (`/uploads`: what the seedbox sync is copying to the Pi right now: the total on top, then each file by name: progress bar, copied of real size, speed, time left; plus what waits on the seedbox and what it still downloads. 🔄 Refresh / 📡 Live 2 min. Read-only: finds the rclone/rsync copy in /proc, exact sizes from the seedbox's qBittorrent via `scripts/seedbox/seedbox.env`; "copied" counts bytes really written, since rclone pre-sizes big files)
 - `scheduler.py` (`/schedule`: part-time containers run only in their time window, section 12b)
 - `vpn.py` (`/vpn`: VPN status for downloads, change location, reconnect, leak guard, disconnect/reconnect alerts; see the main README)
 - `freezewatch.py` (no command: restarts Sonarr, Radarr, Jackett, Jellyfin or Plex once when it runs but stops answering, and tells you; section 9c)
@@ -110,7 +115,7 @@ Every command is a button, so you rarely need to type one:
 - **The keyboard under the text box:** 🏠 Menu · 🔍 Download · 📥 Downloads · 📡 Status · 🛡 VPN · 🩺 Diagnose.
 - **Telegram's "/" button** lists every command with a short description (set when the bot starts).
 - **🐳 Docker** (on the home screen and in 🍓 Pi health, or `/docker`, `/logs`) lists every container, stopped first, on the Pi and the media PC. Tap one for its last 40 log lines (secrets blanked), the last hour, errors only, 200 lines as a file, a free local AI explanation, or a restart (asks first). **⚠️ Errors everywhere** runs `health_sweep.py` over the last 24 h.
-- **🧰 More tools** (in 🍓 Pi health) holds the tools used now and then: top processes, what's new, container updates, schedule, keys, API logs, GitHub runners, 🎛 Features, 🔐 Root steps, folder sizes and the mount check. `/services`, `/mounts` and `/temps` have no button, since 📡 Status already shows them, but still work typed.
+- **🧰 More tools** (in 🍓 Pi health) holds the tools used now and then: top processes, what's new, container updates, schedule, keys, API logs, GitHub runners, 🌐 Uplink, 🎛 Features, 🔐 Root steps, folder sizes and the mount check. `/services`, `/mounts` and `/temps` have no button, since 📡 Status already shows them, but still work typed.
 - **Is everything up?** 📡 Status counts every service the bot uses and lists any that is down. `/services` shows the whole list, checked right then: every container (Pi and media PC), Sonarr, Radarr, Jackett, qBittorrent, Plex, Jellyfin, Pi-hole (a real DNS lookup), Hermes, Hermes status, Ollama, the media PC over SSH, the seedbox (SSH greeting and its qBittorrent page) and Telegram, GitHub, TVmaze, PrivTracker, TMDb and Anthropic online. Each check only opens the address (no key or login is sent) and waits at most `AVAIL_TIMEOUT` seconds (default 4). Kometa and the containers in `CONTAINER_SCHEDULE` are left out, since they run on a schedule; add more names to `AVAILABILITY_SKIP` (comma-separated).
 - **Down and back-up messages.** Every 2 minutes (`AVAIL_ALERT_INTERVAL`, 0 = off) the bot runs the same checks and messages you when something stops answering for 2 checks in a row (`AVAIL_ALERT_CONFIRM`), then again when it answers, with how long it was down. Everything that changed in one round comes as one message. Two switches in 🔔 `/alerts`, both on: **🚦 Service down / back** (Docker, the Pi's apps, the seedbox, the internet) and **🖥 PC down / back** (Hermes, Ollama, the media PC, which may sleep at night). Single stopped containers are left to 🩺 auto-diagnose, which already reports them with a cause; here only "Docker isn't answering" alerts, unless `AUTODIAG_INTERVAL=0`. If Telegram can't be reached, the messages wait and go out once it can. `AVAIL_ALERT_SKIP` leaves names out of the messages but keeps them in `/services`. A "not answering" message has one row of buttons per service still down (6 rows at most, the rest behind 🚦 All services): a container, or a Pi app whose container runs on the Pi, gets **📜 log** and **🔁 Restart** (the 🐳 `/docker` screens, opened as new messages; Restart asks first), anything else gets **🔄 Check again**, which runs the `/services` checks now and answers for that one service. Nothing restarts by itself here: a running app that stops answering is the freeze watch's job.
 
@@ -193,6 +198,9 @@ so a `# comment` on the same line becomes part of the value.
 | `QBIT_USER` | qBittorrent login | none |
 | `QBIT_PASS` | qBittorrent login | none |
 
+No qBittorrent on the Pi? Leave both empty and fill in `scripts/seedbox/seedbox.env`: the bot then
+downloads on the seedbox only (see "Seedbox only" under Downloads view).
+
 These have defaults but should usually be set explicitly in real deployments:
 
 | Variable | Default |
@@ -208,9 +216,12 @@ These have defaults but should usually be set explicitly in real deployments:
 | `GSBOT_DEBUG` | off | Verbose logs (`1/true/yes/on`). |
 | `PLEX_CONTAINER` | `plex` | Container name for Plex checks/restart actions. |
 | `PLEX_CHECK_INTERVAL` | `30` | Plex up/down check interval (seconds). |
+| `PLEX_DOWN_GRACE` | `120` | Seconds Plex may be down before "🔴 Plex stopped" goes out. Back sooner in a new container (a deploy that changed Plex's settings, safe-update, Watchtower): one "♻️ Plex recreated" note under 🟢 Plex started. Back sooner in the same container (crash, restart): one "🔄 Plex restarted" alert under 🔴 Plex stopped. `0` = alert at the first check that sees it down. |
 | `ALERT_CHECK_INTERVAL` | `60` | Mounts, read-only and disk-space checks (seconds). |
+| `ALERTS_VIA_GRAFANA` | `auto` | `auto`: the read-only and disk-space checks, and Hermes's load/RAM/heat/disk watch, pause while Grafana sends those alerts (its Telegram values filled in the repo's `.env`, Grafana answering, media drives on the Pi; looked at every 5 min, 15 min without an answer hands them back). `on` = always Grafana, `off` = the bot always checks too (`grafana_alerts.py`). |
+| `GRAFANA_URL` | `http://127.0.0.1:3000` | Where `grafana_alerts.py` asks Grafana's `/api/health`. |
 | `DISK_EMERGENCY_REPEAT_HOURS` | `6` | The 🚨 disk EMERGENCY alert (98%+) is sent once, then again every this many hours while the disk stays that full (`0` = once only). |
-| `VIDEO_CHECK_INTERVAL` | `300` | New-video scan of `VIDEO_PATHS` (seconds). It walks the whole library, so it runs less often. |
+| `VIDEO_CHECK_INTERVAL` | `300` | New-video scan of `VIDEO_PATHS` (seconds). It walks the whole library at low priority (`nice`, `ionice`), so it runs less often. `/brokenfiles` reads its list for new downloads. |
 | `VIDEO_PATHS` | `/storage/movies,/storage/shows` | Paths scanned for new video alerts. |
 | `TOP_FOLDERS_PATHS` | `/,/storage/movies,/storage/shows` | Top-folder status view. |
 
@@ -228,6 +239,11 @@ These have defaults but should usually be set explicitly in real deployments:
 | `HUNT_QUERY` | `tags:FREELEECH` — PrivTracker search `/hunt` sends (`off` = newest uploads) |
 | `HUNT_CATEGORY` | `pt-hunt` — seedbox category for `/hunt` grabs; keep it in `SEEDBOX_SEED_ONLY` |
 | `HUNT_FRESH_MIN` | `30` — a `/hunt` list older than this can't be grabbed from (freeleech may have ended) |
+| `PT_COOKIE` | empty — your browser's PrivTracker `Cookie` header (`tluid=…; tlpass=…`) for `/ratio`'s account ratio (PrivTracker has no API; copy a fresh one when `/ratio` says it ran out) |
+| `PT_USERNAME` | empty — your PrivTracker username: `/ratio` reads your profile page |
+| `PT_PROFILE_URL` | `https://www.privtracker.example/profile/{user}/view` — the page `/ratio` reads |
+| `BKT_ID` | empty — a BookTracker `bkt_id` made for the Pi's home IP (not the VPN's), for `/ratio` |
+| `RATIO_CACHE_MIN` | `15` — `/ratio` reads the trackers' sites at most this often (🔄 Refresh reads now) |
 | `JACKETT_TIMEOUT` | `50` |
 | `DL_MAX_RESULTS` | `8` |
 | `DL_MAX_TOTAL_RESULTS` | `40` |
@@ -238,6 +254,8 @@ These have defaults but should usually be set explicitly in real deployments:
 | `QBIT_SHOWS_PATH` | `/shows_downloads` |
 | `QBIT_PAUSED` | `false` |
 | `QBIT_SEEDBOX` | `off` — `on`: `/dl` and pasted magnets go to the seedbox's qBittorrent instead (login from `scripts/seedbox/seedbox.env`), category `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other`; the seedbox sync copies them home. The bot still fetches the `.torrent` itself and uploads it, so private trackers (PrivTracker) work. ⬇️ Downloads lists the seedbox's torrents too, and can pause, resume and delete them |
+| `DL_ASK_COPY` | `on` — with `QBIT_SEEDBOX=on`, after 📥 in `/dl`, `/freeleech` or 🏹 Hunt the bot asks **📥 Copy to the Pi** or **🌱 Seed only**. `off`: no question (`/dl` copies, Hunt only seeds) |
+| `DL_SEED_CATEGORY` | `seed` — seedbox category for 🌱 Seed only grabs from `/dl`; keep it in `SEEDBOX_SEED_ONLY` (Hunt uses `HUNT_CATEGORY`) |
 | `QBIT_TIMEOUT` | `20` |
 | `QBIT_VERIFY_SECONDS` | `15` — after adding, wait up to this long for the torrent to appear in qBittorrent |
 | `QBIT_EXTRA_TRACKERS` | public trackers (comma-separated) appended to magnets and pushed to torrents stuck on metadata; `none` disables |
@@ -274,10 +292,17 @@ The choice is remembered per chat. 📂 Move never lists Sonarr or Radarr downlo
 place their own. Seeding and Filter show every torrent in qBittorrent (`downloads_filter.py`):
 
 - **The seedbox is listed too** when `scripts/seedbox/seedbox.env` has its qBittorrent login
-  (`DOWNLOADS_SEEDBOX=off` hides it). Its torrents are marked ☁️ seedbox, and their card's buttons
+  (`DOWNLOADS_SEEDBOX=off` hides it, except in seedbox-only mode below). Its torrents are marked ☁️ seedbox, and their card's buttons
   (⚡ force start, ⏸ pause, ▶️ resume, 🔁 recheck, 📣 reannounce, 🗑 delete) act on the seedbox's
-  qBittorrent. 🗑 Delete lists them too: **Delete + files** deletes the seedbox's files only, and the
-  copy the seedbox sync made on the Pi stays in the library. Deleting a PrivTracker or BookTracker
+  qBittorrent. 🗑 Delete lists them too. Once the seedbox sync has copied one to the Pi, you choose where
+  it goes: **☁️ Seedbox only** deletes the seedbox's torrent and files and the Pi's copy stays;
+  **🗑 Seedbox + Pi** asks once more, then deletes the seedbox's torrent and files and, only after that
+  worked, the copy the sync made on the Pi (the folder it copied into, straight inside one of the
+  `SEEDBOX_DEST` folders, and never one another torrent's copy shares). For a Sonarr/Radarr grab that
+  copy is the one in `.seedbox-tv-sonarr` / `.seedbox-radarr`: the file Sonarr/Radarr imported into the
+  library is theirs and stays (delete it in Sonarr/Radarr). With nothing on the Pi yet it's the usual
+  **Delete + files** (seedbox only). The sync forgets a torrent removed from the seedbox on its next run,
+  so grabbing it again copies it again. Deleting a PrivTracker or BookTracker
   torrent that is still seeding warns about hit-and-run first. 📂 Move and 🧹 Failed leave them out
   (the seedbox's category decides where the sync puts them). The bot refreshes the seedbox's list every `DOWNLOADS_SEEDBOX_TTL`
   seconds (default 5), in the background and asking only for what changed, so the live view never waits on it. Every PrivTracker torrent carries a 🔐 PrivTracker badge.
@@ -285,9 +310,26 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   and a torrent's details and files come from the copy the seedbox sync made on the Pi, shown as
   📂 On the Pi (the sync's record: `~/.local/state/seedbox-sync/state.json`, or `SEEDBOX_SYNC_STATE`).
   When the Pi's own qBittorrent is stopped (everything downloads on the seedbox), ⬇️ Downloads shows
-  the seedbox alone with a ⏸ note instead of an error. To keep it stopped, take it out of the VPN
-  guard's self-repair (`VPN_DEPENDENTS=jackett,flaresolverr`) and give it `scale: 0` in a
-  `docker-compose.override.yml`, so `docker compose up -d` doesn't start it again.
+  the seedbox alone with a ⏸ note instead of an error. To keep it stopped, set
+  `CONTAINER_SCHEDULE` to `qbittorrent=manual` (section 12b): it stays off until you start it in `/schedule`.
+- **Seedbox only.** Leave `QBIT_USER` and `QBIT_PASS` empty in the bot's `.env` while
+  `scripts/seedbox/seedbox.env` has the seedbox's qBittorrent login, and the bot works with the seedbox
+  alone and never mentions or calls a qBittorrent on the Pi:
+  - `/dl`, pasted magnets, followed shows, 🧠 AI picks, `/freeleech` and 🏹 Hunt send to the seedbox
+    (as with `QBIT_SEEDBOX=on`, whatever it is set to). ⬇️ Downloads, 🏷 Filter & tags, 🔁 Replace slow,
+    🗑 Delete and the WhatsApp report show and act on the seedbox's torrents, with no ⏸ note. If the
+    seedbox can't be reached, the message says so about the seedbox.
+  - The 📡 download monitor (section 11) watches the seedbox's downloads, and its buttons act there.
+  - Gone, because they work through a qBittorrent next to the files: ⚡ Speed control and 📂 Move in
+    ⬇️ Downloads, 🐢 slow mode in `/stream` (who is watching, the boost and the pausing stay),
+    `/rename` and `/librarysort` (each says why in one line, and leaves the menu and `/help`).
+  - Not checked, listed or restarted any more: the `qbittorrent` container (`QBIT_CONTAINER`) in
+    `/services`, 📡 Status, `/vpn` and its guard (Jackett and FlareSolverr are still guarded),
+    `/diag`'s stopped-container alert, `/mediacheck` and `/schedule` (a `qbittorrent=manual` entry still
+    keeps it stopped, without a row). `/speedtest` runs its VPN test in Jackett's container, `/trtest`
+    and `/fix`'s self-test check the seedbox's qBittorrent, and `/clean` joins split show folders
+    without asking a qBittorrent on the Pi whether it seeds them.
+  With `QBIT_USER` and `QBIT_PASS` set, everything works as before.
 
 - **Chips** narrow the list: 📊 status (downloading, seeding, stalled, queued, paused, forced,
   completed, errored, each with a count), 🤖 source (**tg-bot** = the bot's category or its
@@ -325,20 +367,24 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   `.torrent` (or magnet + extra trackers), uploaded, and confirmed in qBittorrent. A torrent stuck
   on *fetching metadata* gets extra trackers after 45 s and is flagged ⚠️ after 3 min with
   **🗑 remove & pick another**, which re-opens the same results (📤 marks what was already sent).
-- **🧩 Plex doesn't show new files — `/plexcheck`.** A Docker bind mount is a snapshot of
-  what was mounted when the container started. If Plex (or qBittorrent) started before the
+- **🧩 Plex or Jellyfin doesn't show new files — `/mediacheck`** (`/plexcheck`, its old name, still works). A Docker bind mount is a snapshot of
+  what was mounted when the container started. If Plex, Jellyfin (or qBittorrent) started before the
   mergerfs pool was mounted, or mergerfs was remounted later, it keeps looking at an empty
-  folder or a dead copy. Files are on disk, but Plex never sees them, even after a refresh.
-  - `/plexcheck` compares what the host sees at each pool with what each container sees
+  folder or a dead copy. Files are on disk, but the app never sees them, even after a refresh.
+  - `/mediacheck` compares what the host sees at each pool with what each container sees
     (`stat` device id), checks the media user (`MEDIA_CHECK_UID`, default 1000) can read it,
-    and flags pools mounted without `allow_other`. One tap restarts the affected container
-    (it re-attaches the current pool), then scans Plex.
+    and flags pools mounted without `allow_other`. It checks Plex and Jellyfin together
+    (`MEDIA_CHECK_CONTAINERS`, default Plex, Jellyfin and the Pi's qBittorrent); `/mediacheck jellyfin`
+    or the 📺 Only … buttons look at one of them alone. One tap restarts the affected container
+    (it re-attaches the current pool), then scans that app. 🔄 Scan libraries asks both Plex
+    (`PLEX_TOKEN`) and Jellyfin (`JELLYFIN_API_KEY`).
   - A background check (`MEDIA_CHECK_INTERVAL`, 600 s) alerts you once when a container
-    falls out of sync, and again when it's fixed.
+    falls out of sync, naming the container, and again when it's fixed. A container that is
+    stopped, or stops while it is being looked at, is "not running", never a storage alarm.
   - When a new download is announced, the bot asks Plex to scan that folder, because Plex's
     own change detection misses files on mergerfs. Needs `PLEX_TOKEN`; `PLEX_URL` defaults
     to `http://127.0.0.1:32400`.
-  - **Permanent fix:** docker-compose now binds `/storage:/media:rslave` for Plex (paths inside
+  - **Permanent fix:** docker-compose now binds `/storage:/media:ro,rslave` for Plex and Jellyfin (paths inside
     the container are unchanged) and the qBittorrent pools with `:rslave`. Run
     `sudo bash pi/scripts/fix-plex-mergerfs.sh` once: it reports problems, and `--apply` makes
     Docker wait for the pools at boot and recreates both containers. `--recover` also moves
@@ -402,6 +448,13 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     only (n)** shows just PrivTracker's results, and **🌐 All trackers** brings the rest back. The list
     counts both ("🔐 3 from PrivTracker · 🌐 5 public"). With `QBIT_SEEDBOX=on` a public grab stops
     seeding once done and is deleted from the seedbox once its copy is on the Pi (the seedbox sync).
+  - **Copy to the Pi, or seed only?** With `QBIT_SEEDBOX=on`, tapping 📥 asks one more question:
+    **📥 Copy to the Pi** (the usual: the seedbox downloads and seeds it, and the sync copies it home)
+    or **🌱 Seed only** (it stays on the seedbox to seed, category `seed`, never copied to the Pi). In
+    🏹 Hunt, 🌱 Seed only is the first button. Seed-only grabs, public ones too, keep seeding and leave
+    the seedbox by the PrivTracker clean-up rules minus the Pi copy (`SEEDBOX_DELETE_DRY_RUN` still
+    applies). Automatic grabs (followed shows, the AI pick's auto-send, Sonarr/Radarr) don't ask: they
+    copy. `DL_ASK_COPY=off` turns the question off.
   - If Jackett has an admin password, set `JACKETT_ADMIN_PASSWORD` in the bot's env.
 - **🆓 PrivTracker freeleech — `/freeleech` (or `/fl`, or 🆓 PT freeleech in ⬇️ Get media).**
   Freeleech downloads don't count against your PrivTracker ratio (uploads still do, so seed them).
@@ -424,16 +477,42 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     mostly minutes old with a few seeders; the tag search reaches older, well-seeded freeleech. If it
     finds no freeleech (the tag isn't taken), Hunt falls back to the newest uploads.
   - Keeps the freeleech ones (same test as `/freeleech`), leaves out anything over `HUNT_MAX_GB` or
-    bigger than the seedbox's free room (from the seedbox sync's last disk check), and lists the best
+    bigger than the seedbox's free room (from the seedbox sync's last disk check, used only if under 3 hours old), and lists the best
     `HUNT_LIMIT` with the most seeders first, then leechers (who you upload to).
   - The normal results list: tap a name, then 📥. Nothing is grabbed by itself.
-  - Grabs go to the seedbox only, in category `pt-hunt`. The seedbox sync treats it as seed-only
-    (`SEEDBOX_SEED_ONLY`): never copied to the Pi, deleted by the PrivTracker clean-up rules once its
-    hit-and-run is done and it's old enough or the seedbox is full (`SEEDBOX_DELETE_DRY_RUN` still applies).
+  - After 📥 the bot asks **🌱 Seed only** (first button) or **📥 Copy to the Pi**. Seed only goes to
+    the seedbox in category `pt-hunt`. The seedbox sync treats it as seed-only (`SEEDBOX_SEED_ONLY`):
+    never copied to the Pi, deleted by the PrivTracker clean-up rules once its hit-and-run is done and
+    it's old enough or the seedbox is full (`SEEDBOX_DELETE_DRY_RUN` still applies). Copy to the Pi
+    sends it like any `/dl` grab, to the movies or shows folder by its PrivTracker category.
+    `DL_ASK_COPY=off`: no question, every Hunt grab only seeds.
   - Freeleech can end at any time, and then the rest of a download counts. So the list is checked
     live, a list older than `HUNT_FRESH_MIN` minutes can't be grabbed from, and the size cap keeps
     downloads short.
   - Needs `QBIT_SEEDBOX=on`: the Pi can't seed from home.
+  - With `PT_COOKIE` set, its notes also show your PrivTracker account ratio (from `/ratio`).
+- **📊 Tracker ratio — `/ratio` (or 📊 Tracker ratio in ⬇️ Get media).** Per private tracker
+  (PrivTracker, BookTracker), two lines:
+  - **🔐 Account**: the ratio the tracker counts, read from its own site. PrivTracker has no API, so
+    the bot reads your profile page with your browser's cookie: log in at privtracker.example, open
+    DevTools → Network, click any request to privtracker.example, copy its whole `Cookie` request header
+    (`tluid=…; tlpass=…`) into `PT_COOKIE`, and your username into `PT_USERNAME`. The cookie runs out
+    now and then; `/ratio` says so, and you copy a fresh one. BookTracker: `BKT_ID`, a `bkt_id`
+    made for the Pi's home IP (Preferences → Security). The bot runs outside the VPN, so one made for
+    the VPN's IP (what Jackett uses) won't work here. Without these, the line says what to add.
+  - **☁️ Seedbox**: what the seedbox's qBittorrent uploaded and downloaded for that tracker's torrents
+    still on it, with freeleech downloads left out the way the tracker leaves them out. qBittorrent
+    doesn't know freeleech, so it's what was true when each torrent was grabbed: the bot's own grabs
+    (`/dl`, `/freeleech`, 🏹 Hunt) get a qBittorrent tag from Jackett's download factor
+    (`freeleech`, `halfleech` or `not-freeleech`); Sonarr's and Radarr's grabs are looked up in their
+    history (the Freeleech / Halfleech indexer flag) by infohash; the `pt-hunt` category is freeleech.
+    A torrent with none of these (grabbed before the tags, or by hand in qBittorrent) is counted in
+    full, and the line says how many. Only this client's share, so it's never shown as the account
+    ratio.
+  - Account numbers are read at most every `RATIO_CACHE_MIN` (15) minutes; 🔄 Refresh reads them now.
+    Read-only on the trackers; the cookie and `bkt_id` are added to `/fix`'s log redaction. When
+    BookTracker hands back a new `bkt_id`, the bot keeps it in `ratio_state.json` (git-ignored, owner-only)
+    and uses it until you put a different `BKT_ID` in `.env`.
 - **🎧 Audiobooks — `/ab <title or author>`.** Searches Jackett's audiobook category
   (`AB_CATEGORIES`, default `3030`) on every indexer, including BookTracker when logged in.
   Minimum seeders `AB_MIN_SEEDERS` (default 1). Saved to `QBIT_AUDIOBOOKS_PATH`
@@ -607,7 +686,11 @@ Needs `TELEGRAM_ALLOWED_USER_ID` (owner only).
   changes), then restarts. With auto-update on, merges deploy by themselves and you rarely need it.
   **🧪 Test branch** does the same for `GSBOT_TEST_BRANCH` (off unless set), so you can try a fix
   from an open PR before merging it.
-  **⏪ Rollback** restores the code from before the last update.
+  **⏪ Rollback** goes back one update: to the commit the Pi ran before its latest update, whether a
+  merge's automatic deploy or ⬆️ Update brought it. The confirm screen shows the commit it is on, the
+  commit it goes back to and how many commits that is. Only the code changes and the bot restarts;
+  containers stay as they are. Automatic updates then wait for the next merge, and ⬆️ Update brings the
+  newest code back. A second ⏪ goes one update further back.
 - Restart re-executes the bot process itself (works with systemd, tmux or start.sh), and the bot
   messages you "✅ Bot is back" with the build it's running.
 
@@ -938,6 +1021,12 @@ checked, and buttons. Examples:
 A container that's down because its drive is missing is listed under the drive,
 not as a separate alert.
 
+Crash-looping means 2 or more restarts since the last check, or 3 within the last 5 checks
+(an app that runs ~40 s between crashes is running at every check). If the media PC can't be
+reached (SSH or its Docker), you get one "media PC diagnostics unavailable" alert: the Pi's own
+containers are still checked, and the media PC's open problems stay open (no false ✅ Fixed)
+until it answers again.
+
 The container read is shared: autodiag, the Hermes watch and the Plex up/down check use one
 snapshot for up to 20 seconds, and the Pi's own containers are read from the Docker socket
 (`docker_api.py`) instead of starting `docker ps` / `docker inspect` each time (each costs a Pi 4
@@ -949,7 +1038,7 @@ to `/claude` to confirm and fix), 🔁 Check again, 🔕 Mute 24h.
 
 A problem has to show up twice in a row (2 minutes) before it alerts, so Watchtower's
 nightly updates stay quiet. You get **✅ Fixed** when it recovers, and a reminder every
-6 hours while it doesn't.
+6 hours while it doesn't. An alert Telegram didn't take is sent again at the next check.
 
 `/diag` runs the check right now. Settings are in `.env.example` (`AUTODIAG_*`).
 Mounting needs the bot to run as root or to have passwordless `sudo` for `mount`.
@@ -1080,7 +1169,7 @@ it also turns off `/claude` and `/co` chat mode), or after `AI_CHAT_IDLE_MIN` id
 note appears; any message or button press from you also keeps it going. When it ends, the bar is
 unpinned and its buttons go away. While Hermes chat is on, ✅/❌ approvals work as before, and a plain
 message while Hermes is asking you something answers its question. Owner only. The mode lives in
-memory, so a bot restart (every auto-deploy is one) turns it off; the pinned bar's id is kept in
+memory, so a bot restart (every code auto-deploy is one; docs-only deploys aren't) turns it off; the pinned bar's id is kept in
 `ai_mode_state.json` (git-ignored), so a few seconds after the bot starts again that bar is unpinned
 and marked "ended (bot restarted)". Without the `job-queue` extra the idle timeout and this cleanup
 don't run on a timer; they happen on your next message instead.
@@ -1374,7 +1463,7 @@ with `STREAM_PAUSE` (`off` = none). Adding `sonarr,radarr` frees more CPU, but t
 bot's Sonarr/Radarr screens then wait until the stream ends. qBittorrent is slowed (above), not paused,
 so torrents keep seeding.
 
-**Setup:** `PLEX_TOKEN` (same as `/plexcheck`) and, for Jellyfin, `JELLYFIN_API_KEY`
+**Setup:** `PLEX_TOKEN` (same as `/mediacheck`) and, for Jellyfin, `JELLYFIN_API_KEY`
 (Jellyfin → Dashboard → API Keys → +). `JELLYFIN_URL` defaults to `http://127.0.0.1:8096`.
 Jellyfin's *Known proxies* must include `127.0.0.1` (README → "Jellyfin from anywhere"), or viewers
 coming through the Cloudflare Tunnel look like they're at home.
@@ -1398,6 +1487,13 @@ stops it. Default: `kometa=02:50-07:00` (Kometa builds its collections at 03:00)
 
 - Several containers and windows: `kometa=02:50-07:00; bazarr=01:00-08:00+18:00-20:00`. A window may
   cross midnight (`22:00-06:00`). `off` = no schedule.
+- Off until you need it: `qbittorrent=manual` (no window). The container stays stopped, and
+  `/schedule` gets a ▶️ Start button for it; once started it runs until you tap ⏹ Stop there. Made for
+  the Pi's own qBittorrent while everything downloads on the seedbox: its torrents and settings stay
+  where they are. While it is off the VPN guard leaves it alone, the jobs that only look at it (library
+  sort, the stalled-download watch, the automatic rename check) skip their rounds, and ⬇️ Downloads says where to start
+  it. It is stopped at once, without waiting for it to be idle. If `docker start` can't bring it back
+  (its VPN container was recreated meanwhile), the bot makes it anew with `docker compose up -d`.
 - Stopping sets the restart policy to `no` first, so Docker doesn't start it at boot and `/diag`
   doesn't report it as a stopped container. A container still busy (over `SCHEDULE_BUSY_CPU`, 10% CPU)
   is stopped once it's idle, at most `SCHEDULE_MAX_WAIT_MIN` (180) later.
@@ -1419,8 +1515,8 @@ stops it. Default: `kometa=02:50-07:00` (Kometa builds its collections at 03:00)
 <details>
 <summary><b>Details</b></summary>
 
-Hermes is an agent that runs on the LAN PC (kagent 1.0 on minikube, model `qwen3:8b` in Ollama).
-A second agent, the Coder (`qwen3.5:9b`), makes small fixes to this bot as pull requests; pick it
+Hermes is an agent that runs on the LAN PC (kagent 1.0 on minikube, model `qwen3.5:9b` in Ollama).
+A second agent, the Coder (same model), makes small fixes to this bot as pull requests; pick it
 in `/hermes status`.
 It SSHes into the Pi with its own key and investigates: containers, mounts and mergerfs, USB errors,
 temperature/under-voltage, logs. Read-only checks run on their own. **Every command that changes
@@ -1435,10 +1531,10 @@ Commands:
 - `/hermes <problem>`: e.g. `/hermes Plex doesn't show the new episodes`. Keeps the conversation,
   and turns on Hermes chat: your next plain messages go to Hermes too, until `/exit` (section 10, sticky chat).
 - `/hermes` alone: Hermes chat on without a question yet.
-- Quick asks (a short status check like "is jellyfin up?", "what's downloading?", "help") go to Hermes
-  with qwen3's `/no_think` switch, so he answers without his thinking step; other asks end with
-  `/think`, so troubleshooting keeps it.
-  The list is in `hermes_quick.py`; `HERMES_NO_THINK=off` turns it off.
+- Quick asks (a short status check like "is jellyfin up?", "what's downloading?", "help") skip
+  Hermes's thinking step, other asks end `/think`. qwen3.5 has no such switch, so Hermes reaches
+  Ollama through `think-switch`, a proxy that turns the mark into Ollama's `think: false` (since
+  2026-12-22). The Coder gets no mark. The list is in `hermes_quick.py`; `HERMES_NO_THINK=off` turns it off.
 - `/hermes new`: fresh conversation. (At 85% full the bot does this by itself, with a handover note from Hermes: `HERMES_HANDOVER_AT`, 0 = off.)
 - `/hermes chats` (or 💬 Chats on Hermes chat's pinned bar): your recent conversations, newest first,
   each with its title (your first message in it), agent and model, when it was last used and how
@@ -1452,7 +1548,8 @@ Commands:
   PC has loaded (with how much is on the GPU). On top, a verdict ("✅ Hermes is up" or "⚠️ not fully
   up") from hermes-status on the PC (port 8084, `HERMES_STATUS_URL`): minikube, each agent's Ready,
   pods ready per namespace (with the broken ones), and Argo CD's sync, health and revision (flagged
-  when it isn't the commit the Pi is on). Tap an agent's button to send your messages (and
+  when it isn't the commit the Pi is on). A 🧯 line shows the backup model's last daily check (section 13).
+  Tap an agent's button to send your messages (and
   `/hermes ...`) to it; the bot remembers it in `hermes_agent_state.json` (git-ignored). A switch
   starts a new conversation and isn't allowed while an agent is still answering. Automatic alerts
   always go to Hermes, and ✅/❌ buttons, questions and replies to older messages go back to the agent
@@ -1550,7 +1647,9 @@ disk I/O (MB/s, busy %, I/O pressure, processes stuck on the disk) and, for a fu
 folders on it (`du`, low priority, 60 s max). Streaming alerts get the disk I/O part too.
 
 **🚨 Hermes jumps in by itself.** A light watcher in the bot (no AI, no SSH; reads `/proc`,
-`vcgencmd`, `df`, the Docker socket for container state, once a minute) and the existing alerts hand problems to Hermes.
+the kernel's temperature and `get_throttled` files, `statvfs` for disk space and the Docker socket for
+container state, once a minute, without starting a program; `vcgencmd` only where those files are
+missing, `df` only for drives on the media PC) and the existing alerts hand problems to Hermes.
 It investigates read-only, then tells you the cause and what it suggests; a fix still needs ✅.
 Each one can be switched off in `/alerts`:
 
@@ -1574,7 +1673,8 @@ Before asking Hermes, the bot collects the data itself (snapshot, top processes,
 unreliable at choosing which checks to run. Snooze (`/snooze`) pauses it.
 When the PC is off, Hermes stays quiet and only the normal alerts come. Turn the watcher off
 entirely with `HERMES_WATCH=off`. Thresholds: `HERMES_LOAD_FACTOR`, `HERMES_MEM_MIN_PCT`,
-`HERMES_TEMP_MAX`, `HERMES_DISK_MAX`, `HERMES_DISK_PATHS`.
+`HERMES_TEMP_MAX`, `HERMES_DISK_MAX`, `HERMES_DISK_PATHS`. While Grafana sends its alerts (`ALERTS_VIA_GRAFANA`),
+the watch skips load, RAM, heat and disk use and keeps under-voltage, crashes and OOM kills.
 
 **Setup on the PC** (once): kagent's API listens only inside minikube, so forward it to the LAN with a
 user service, and let only the Pi in through the firewall:
@@ -1619,12 +1719,15 @@ with one `disk_usage` tool). It passes when the model answers within `HERMES_BAC
 (default 120) with a `disk_usage` call and valid JSON arguments. Nothing is sent when it passes. When it
 fails (no answer, too slow, a server error, words instead of a tool call, the wrong tool), the bot tries
 again 10 minutes later; after `HERMES_BACKUP_TRIES` failed tries in one day (default 2) you get one
-message with the reason, and nothing more until the next day. Failures show in 🔔 `/alerts` → 📜 History,
-and the check is listed under 🛰 Automatic watchers. Main Hermes isn't touched.
+message with the reason, and nothing more until the next day (a retry that falls after midnight still
+belongs to that day's check). Failures show in 🔔 `/alerts` → 📜 History, the check is listed under
+🛰 Automatic watchers, and `/hermes status` shows the last result. Main Hermes isn't touched.
 
 It's **off until `HERMES_BACKUP_URL` is set**: the OpenAI-style base URL of the backup model, e.g.
 `http://<NPULAPTOP_IP>:8765/v3` for OVMS (the bot adds `/chat/completions`). `HERMES_BACKUP_MODEL` is the
-name the server knows the model by (default `phi4`). Before filling it in, check from the Pi:
+name the server knows the model by (default `phi4`). On NpuLaptop, the firewall rule "NPU agent OVMS (Pi)"
+lets the Pi in (`hermes\wsl\install.ps1 -NpuAgent`, step 4; `hermes/npu-agent/ovms/README.md`). Before
+filling it in, check from the Pi:
 `python3 scripts/gsbot/backup_check.py` runs the test once and prints PASS or FAIL with the reason
 (it reads `.env`). Then `/fix` → Restart.
 
@@ -1684,11 +1787,12 @@ One screen for every alert the bot can send (also 🔔 in `/menu`):
 - **📬 Your subscriptions:** the alerts you switch on/off, grouped (💾 Storage, 🎬 Media,
   🚦 Availability, 🤖 Hermes, 🚀 Updates). Each shows what it watches (disk thresholds, which paths), ✅/⬜,
   when it last fired and how often this week. Tap the buttons to switch one, or all on/off.
+  A row Grafana sends now says so (📈, see `ALERTS_VIA_GRAFANA`).
 - **🛰 Automatic watchers:** the checks that always message you, with on/off, how often they check
   (from `.env`), when they last fired, and the command for details: 🩺 auto-diagnose (`/diag`),
   🛡 VPN guard (`/vpn`), 🧱 Pi-hole guard (`/dns`), 🎬 streams (`/stream`), 📡 download monitor (`/downloads`),
-  🧩 Plex ↔ pools (`/plexcheck`), 🔭 followed shows (`/watchlist`), ✏️ auto-rename (`/rename`),
-  🧯 backup Hermes (`/hermes status`), 🐞 bot errors (`/fix`).
+  🧩 Plex ↔ pools (`/mediacheck`), 🔭 followed shows (`/watchlist`), ✏️ auto-rename (`/rename`),
+  🧯 backup Hermes (`/hermes status`), 🔑 key expiry (`/keys check`), 🐞 bot errors (`/fix`).
 - **📜 History:** the last 20 alerts from all of them, newest first, filterable by source.
   `alert_log.py` keeps 14 days in `alert_history.json` (git-ignored). The history starts when this
   version runs: older alerts weren't recorded.
@@ -1700,25 +1804,25 @@ and add it to `watchers()` in `alerts_view.py`.
 
 </details>
 
-## 16) The PC: switch Windows / Pop!_OS (`/pc`)
+## 16) The PC: switch Windows / Omarchy (`/pc`)
 
 `/pc`: see which OS the PC runs, reboot into the other one, restart or shut down.
 
 <details>
 <summary><b>Details</b></summary>
 
-`/pc` shows which OS the dual-boot PC is running, with buttons: **🔁 Reboot into the other OS**,
+`/pc` shows which OS the dual-boot PC is running, by the name each OS reports about itself (🐧 Omarchy, 🪟 Windows 11 Pro; remembered in `pc_state.json` for when that OS is off), with buttons: **🔁 Reboot into the other OS**,
 **♻️ Restart**, **⏻ Shut down** (each asks ✅ first). On Windows it also shows WSL's state and offers
 **▶️ Start Hermes WSL**, **♻️ Restart WSL**, or **⏻ Stop WSL**. After a reboot the bot tells you which OS came up.
 When the PC is off it says so: turn it on and it starts your default OS.
 
 "Reboot into the other OS" sets the firmware's one-time boot choice (UEFI `BootNext`: `efibootmgr` on
-Pop!_OS, `bcdedit /set {fwbootmgr} bootsequence` on Windows), so the normal boot order stays as it is.
+Omarchy, `bcdedit /set {fwbootmgr} bootsequence` on Windows), so the normal boot order stays as it is.
 
 **Set up once on each OS** (details and how it's locked down: [`pc/README.md`](../../pc/README.md)):
 
 ```bash
-sudo bash pc/install-linux.sh                                   # on Pop!_OS
+sudo bash pc/install-linux.sh                                   # on Omarchy
 ```
 ```powershell
 powershell -ExecutionPolicy Bypass -File pc\install-windows.ps1  # on Windows, PowerShell as Administrator
@@ -1727,7 +1831,7 @@ powershell -ExecutionPolicy Bypass -File pc\install-windows.ps1  # on Windows, P
 They make the bot's SSH key on the Pi (`~/.ssh/pc_power_ed25519`), allow it on the PC for one program
 only (`pc-power`, which accepts `status`, `wsl-start`, `wsl-stop`, `wsl-restart`, `reboot-linux`,
 `reboot-windows`, `reboot`, `shutdown`) and only
-from the Pi's address, and pin each OS's SSH host key on the Pi (`~/.ssh/pc_known_hosts`). Pop!_OS
+from the Pi's address, and pin each OS's SSH host key on the Pi (`~/.ssh/pc_known_hosts`). Omarchy
 answers on port 22, Windows on 2222 (same address). Nothing to add to `.env`.
 
 </details>
@@ -1804,7 +1908,7 @@ It holds names and places only, so it is in git. `/keys` checks each one on the 
 |---|---|
 | 🟢 | set; shows a fingerprint (`fp 3b022cef`) and since when it has this value |
 | 🟡 | rotate due (older than `rotate_days`), expires within 14 days, or its file isn't `chmod 600` |
-| 🔴 | required but missing, expired, or a private SSH key readable by others |
+| 🔴 | required but missing, expired, refused by its service (`keys_alert.py`), or a private SSH key readable by others |
 | ⚪ | optional and not set up |
 | 📍 | lives on another machine (PC, GitHub) |
 
@@ -1817,7 +1921,9 @@ It holds names and places only, so it is in git. `/keys` checks each one on the 
   file, or a private key in `~/.ssh`, that the inventory doesn't list. Add it to `keys_inventory.json`.
   A test fails if a `.env.example` gets such a line without an inventory entry.
 - **Expiry**: GitHub fine-grained tokens and Claude's `setup-token` expire. `/keys expire github_issues 2027-03-01`
-  (or `off`) stores the date in `keys_local.json` (git-ignored).
+  (or `off`) stores the date in `keys_local.json` (git-ignored), with the key's fingerprint: once the key
+  changes, that date no longer counts (it was the old key's). GitHub tokens set on the Pi need no date:
+  GitHub tells the bot (below).
 - **🐙 GitHub secrets**: names and last update of the repo's Actions secrets (GitHub never returns values).
   Needs `GITHUB_TOKEN` with **Secrets: Read** besides Issues; without it the button says so.
 - `/keys <id>`: one key's details. Ids are in `/keys`.
@@ -1832,6 +1938,38 @@ python3 scripts/gsbot/keys_view.py github_issues       # one key
 ```
 
 New key? Add a line to `keys_inventory.json` (never the value) and a `.env.example` line with an empty value.
+
+### 🔔 Key expiry alerts (`keys_alert.py`)
+
+Once a day (9:00 Pi time, `KEYS_ALERT_HOUR`) and a few minutes after the bot starts, the bot checks
+every key and sends **one message** when something reaches a new step:
+
+| Step | Message |
+|---|---|
+| 14, 7, 3 and 1 days before (`KEYS_ALERT_DAYS`) | 🟡 / 🟠 expires in N days, with the variable and file it lives in |
+| the day itself | 🟠 expires today |
+| expired | 🔴 expired, repeated every 3 days until replaced (`KEYS_ALERT_REPEAT_DAYS`) |
+| stopped working | 🔴 its service refuses it, repeated every 3 days |
+| fixed | ✅ fine again (once) |
+
+Where the dates come from:
+
+- **GitHub tokens on the Pi** (`GITHUB_TOKEN`, `GHR_GITHUB_TOKEN`): read by themselves. One call to
+  `api.github.com/rate_limit` (free, not counted) returns the token's end date in the
+  `GitHub-Authentication-Token-Expiration` header. A token with no end date has none.
+- **Everything else** (GitHub Actions secrets such as `PUBLIC_REPO_TOKEN` and `PR_UPDATE_TOKEN`, the
+  PC's cluster tokens, Claude's `setup-token`, …): no service tells its date, so set it once with
+  `/keys expire <id> YYYY-MM-DD`. Ids are in `/keys`; `/keys check` lists the keys marked `can_expire`
+  in the inventory whose date it doesn't know yet.
+- **Stopped working**: keys with a `probe` in `keys_inventory.json` get one read-only sign-in call a day
+  (GitHub, Anthropic `/v1/models`, Plex `plex.tv/api/v2/user`, TMDb `/configuration`). Only "refused"
+  (401, or 403 at Anthropic) counts; no internet or a timeout says nothing. `KEYS_ALERT_PROBE=off`
+  keeps the dates, skips these calls and forgets old "stopped working" results. A key taken out of
+  `.env` loses its result too.
+
+`/keys check` (or 🔔 **Expiry check** in `/keys`) runs it now and lists every key with a date, soonest
+first; it sends no alert. Off: 🎛 `/features` → 🔑 **Key expiry alerts** (or `KEYS_ALERT=off`). What it
+found and sent is in `keys_alert_state.json` (git-ignored, `chmod 600`): ids, dates, fingerprints, never a value.
 
 ### 📒 `/apilogs`
 
@@ -1930,6 +2068,7 @@ moved torrent is complete, the bot asks Plex to scan its folder.
 - **Wrong guess?** The message after each move has a button per torrent to switch Movies ↔ Shows.
 - **Disk space:** a move is skipped (and you're told) when the library drive would have less than
   2 GB left.
+- **Off on purpose:** while the Pi's qBittorrent is parked in `/schedule` (`qbittorrent=manual`), no rounds run.
 - `/librarysort` (📺 Watch → 📂 Library sort) shows the last moves and has 🔄 Check now.
 - `LIBRARY_SORT=0` turns it off.
 
@@ -1954,10 +2093,18 @@ the first piece arrives the file is empty data with a video name.
 - **Prevent:** the bot keeps qBittorrent's *Append .!qB extension to incomplete files* on
   (`BROKEN_QBIT_EXT=1`, checked 20 s after the bot starts and on every pass). Unfinished files are
   `name.mkv.!qB`, which Plex and Jellyfin skip; qBittorrent renames each one when it's complete.
-- **Find:** every `BROKEN_CHECK_INTERVAL` (30 minutes) one low-priority pass (`nice`, `ionice`) walks
-  `BROKEN_ROOTS` (`/storage/shows`, `/storage/movies`, on the media machine when `MEDIA_HOST` is set)
-  and reads the first 16 KiB of each video changed since the last pass; the first pass reads all of
-  them once. Files already known broken are read again each pass.
+- **Find (new downloads, automatic):** every `BROKEN_CHECK_INTERVAL` (30 minutes) one low-priority pass
+  (`nice`, `ionice`) reads the first 16 KiB of each video in `BROKEN_ROOTS` (`/storage/shows`,
+  `/storage/movies`, on the media machine when `MEDIA_HOST` is set) that is new or changed since the last
+  pass. It doesn't walk the library: it takes those videos from the 5-minute new-video scan's list
+  (`VIDEO_SNAPSHOT_FILE`). Files already known broken are read again each pass. If that list is missing,
+  unreadable or its scan hasn't run for 3 × `VIDEO_CHECK_INTERVAL` (the video scan is off or failing; the list
+  is only rewritten when it changes, so an unchanged one counts), the pass only
+  re-reads the known broken files and the log and `/brokenfiles` say why; new videos are read once the
+  list is back.
+- **Find (whole library, on demand):** 🔍 Check the whole library in `/brokenfiles` walks `BROKEN_ROOTS`
+  and reads the start of every video. `BROKEN_FULL_SCAN_HOURS=N` also does that every N hours
+  (default `0` = only when you tap it).
 - **Heal:** a file its torrent is still downloading fills in by itself. A file its torrent calls
   complete gets a qBittorrent re-check (then the torrent is started), which finds the empty pieces and
   downloads them again; nothing is deleted, at most once per torrent per 12 h
@@ -1965,48 +2112,87 @@ the first piece arrives the file is empty data with a video name.
   gets a 🗑 Re-download button: after you confirm, Sonarr/Radarr deletes that one file and searches
   again. Anything else is listed with its name.
 - When a broken file reads fine again, Jellyfin rescans (`JELLYFIN_API_KEY`) and Plex scans its folder.
-- One message when new broken files turn up. `/brokenfiles` (📺 Watch → 🩹 Broken files) lists them
-  and has 🔄 Check now. `BROKEN_CHECK=0` turns the check off.
+- One message when new broken files turn up. `/brokenfiles` (📺 Watch → 🩹 Broken files) lists them,
+  says when the whole library was last checked, and has 🔍 Check the whole library. `BROKEN_CHECK=0`
+  turns the check off.
 
-**CPU:** a directory walk every 30 minutes (names and sizes only) and 16 KiB per new file.
+**CPU:** no directory walk on its own, 16 KiB per new or broken file every 30 minutes.
 
 </details>
 
 ## 21b) Clean-up (`/clean`)
 
 `/clean` (📺 Watch → 🧹 Clean-up) finds duplicate videos, junk files, site tags in file and folder names
-(`www.UIndex.com - …`) and public torrents on the seedbox, and shows PrivTracker stats. You see each list
-first; nothing changes until you tap **Yes, delete** or **Yes, rename**.
+(`www.UIndex.com - …`), shows split across more than one folder and public torrents on the seedbox, and
+shows PrivTracker stats. You see each list first; nothing changes until you tap **Yes, delete**,
+**Yes, rename** or **Yes, join**. One exception: a file Sonarr or
+Radarr has just imported loses its site tag on its own, a minute or so after the import. `/clean` lists the
+latest clean-ups, from either way, under **🕘 Recent clean-ups**.
 
 <details>
 <summary><b>Details</b></summary>
 
-- **🔍 Duplicates, junk, site tags:** one low-priority walk (`nice`, `ionice`; names and sizes only, no file is read)
+- **🔍 Duplicates, junk, names, split shows:** one low-priority walk (`nice`, `ionice`; names and sizes only, no file is read)
   of `CLEAN_ROOTS` (default `BROKEN_ROOTS`, then `/storage/shows`, `/storage/movies`), on the media machine when
   `MEDIA_HOST` is set. Hidden folders (`.seedbox-incoming`, …) are skipped.
-  - Duplicates: the same episode (show + `SxxEyy`) or movie (title + year) more than once. The copy
-    Sonarr/Radarr tracks stays, else the biggest. A copy Sonarr/Radarr tracks is deleted through them; a copy
+  - Duplicates: the same episode (show + `SxxEyy`) or movie (title + year) more than once. The biggest
+    copy stays (same size: the one Sonarr/Radarr track, then one in their show or movie folder, then the newest). Before anything is deleted the bot
+    lists every pair, what stays and what goes, six to a page, with a 🔁 button per pair to keep another copy
+    instead. A copy Sonarr/Radarr track is deleted through them, and they rescan that folder after: they take the kept
+    copy when it is in their show or movie folder (if it isn't, Radarr is pointed at the kept movie's folder;
+    a Sonarr episode kept outside its show's folder: 🔁 that pair). A copy
     still in the Pi's qBittorrent, or a hard link, is only listed; the summary adds how much those torrent
     copies hold. Copies with one file name show their folders. A file reached by two paths (overlapping roots)
-    counts once. Extras folders, `cd1`/`part2` and different years never count as the same.
+    counts once. Extras folders, `cd1`/`part2` and different years never count as the same. Sonarr/Radarr
+    paths match whether they keep the library as `/shows` or as `/storage/shows`.
   - Junk: samples, `.exe` `.lnk` `.url` `.bat` `.cmd` `.scr`, `.!qB` parts older than 2 days that no torrent
     on the Pi owns, and empty folders. A Sonarr/Radarr show or movie folder is never removed.
+  - Split shows: Jellyfin makes one show per top folder of Shows, so a season pack saved as its own folder
+    (`Lioness.S02.1080p…` next to `Special Ops - Lioness (2023)`) is a second box (Plex joins them by its own
+    match). Found by Jellyfin's ids (TVDB/TMDB/IMDb, `JELLYFIN_API_KEY`) and by name; 📂 Join split shows moves
+    each extra folder into the show's main folder (Sonarr's, else the cleanest name) after Yes: a season pack
+    as a subfolder (Jellyfin reads `S02` in its name), a show folder's seasons merged in. A torrent in the Pi's
+    qBittorrent is moved by it (keeps seeding), the rest on the drive; nothing is overwritten, a name already
+    there stays where it was. Left alone: two Sonarr shows, several downloads in one folder, the Pi's
+    qBittorrent off. The join is remembered in `show_folders_state.json`, and new downloads (the renamer's
+    show folders, the seedbox sync's show grabs) go into the show's existing folder (`showfolders.py`).
   - A delete only removes files still the size they were in the list; Plex and Jellyfin rescan after.
   - Site tags: files and folders whose names carry `www.UIndex.com -`, `[uindex]`, `[EZTVx.to]`, `【…】` and the
-    like (the renamer's `strip_site_tags`) are listed as old → new name, so Plex and Jellyfin show the real title.
-    **✏️ Fix names** renames them in place, deepest first. A file inside a torrent on the Pi is renamed through
-    qBittorrent, so it keeps seeding. One in a Sonarr/Radarr folder is renamed on the drive, then Sonarr/Radarr
-    rescan that show or movie. Sonarr/Radarr's own show and movie folders, a torrent's download folder, a name
-    another rename would take, and everything while qBittorrent can't be reached are left as they are.
+    like (the renamer's `strip_site_tags`) are listed by their new name with only the part that changes
+    (`✂️ [eztv.io] → removed`), in up to three sections:
+    - **☁️ Remote:** copies the seedbox sync made on the Pi (its state file). Renamed on the drive, and the
+      sync's record of the copy is moved to the new name, under the sync's own lock (while a sync runs, those
+      wait: try again in a minute). Not shown when the seedbox isn't set up or is off in 🎛 Features.
+    - **🖥 Local:** files in a torrent of the Pi's qBittorrent, renamed through qBittorrent so it keeps seeding
+      (only a torrent whose own file list holds it counts). Not shown while the Pi's qBittorrent is off or not
+      answering (`qbittorrent=manual` in /schedule): it is left out, and its files count as plain library files.
+    - **📚 Library:** the rest. One in a Sonarr/Radarr folder is renamed on the drive, then Sonarr/Radarr rescan
+      that show or movie.
+    **✏️ Fix names** renames them in place, deepest first. Sonarr/Radarr's own show and movie folders, a
+    torrent's download folder, a folder that holds torrent files or seedbox copies, and a name another rename
+    would take are left as they are.
+- **🏷 Site tags on new imports (no tap):** the bot already reads Sonarr/Radarr's history every minute for
+  🍿 Ready to watch. Each newly imported file whose name has a site tag (`www.UIndex.org - Dune.2021.mkv`) is
+  renamed like ✏️ Fix names does it (inside a torrent through qBittorrent, else on the drive), together with the
+  files next to it that start with its name (subtitles, `.nfo`). Then Sonarr/Radarr rescan that show or movie,
+  Plex and Jellyfin look again, and the ready-to-watch message follows the new name. A file outside a
+  Sonarr/Radarr folder, or any file while Sonarr/Radarr can't be asked, is left as it is and listed in
+  🕘 Recent clean-ups. Needs 🍿 Ready-to-watch messages on (`READY_WATCH`). Off: 🎛 Features →
+  🏷 Clean names on import (`CLEAN_ON_IMPORT=off`). Names already in the library: 🔍 then ✏️ Fix names.
+- **🕘 Recent clean-ups:** the last renames and deletes, on import or by your tap, newest first, with the
+  files left as they are and why. Kept in `clean_state.json` next to the bot (`CLEAN_LOG_FILE`, git-ignored),
+  last 100.
 - **☁️ Public on seedbox:** every torrent the seedbox's qBittorrent shows is public (the same check as
   the seedbox sync: not private, real trackers, none PrivTracker/BookTracker), marked ✅ on the Pi or not.
+  Seed-only categories (`SEEDBOX_SEED_ONLY`) aren't listed: the sync keeps them seeding.
   Delete all, or only those on the Pi, files included; each is checked again just before. Logged to the
   sync's `deletions.log`. The sync already removes public torrents by itself once the Pi has them
   (`SEEDBOX_PUBLIC_DELETE`); this is for the rest.
 - **🔐 PrivTracker:** read-only: each PrivTracker torrent's seeding time (time active while it
   downloads), downloaded and uploaded size, ratio, and totals. Nothing here deletes them.
 
-**CPU:** only when you tap it: one directory walk at the lowest priority.
+**CPU:** the walk runs only when you tap it, at the lowest priority. On import: nothing unless a new file's
+name has a site tag; then one folder listing and the renames.
 </details>
 
 ## 21c) Sync watch progress now (`/watchsync`)
@@ -2063,19 +2249,25 @@ Then /fix → Restart.
 
 ## 23) Switch features on and off (`/features`)
 
-🧰 More tools → 🎛 Features. One screen, two parts. Tap a switch to flip it.
+🧰 More tools → 🎛 Features. One screen, three parts. Tap a switch to flip it.
 
 - 🤖 **Bot**: the seedbox, PrivTracker, Hermes, local AI, Claude, Codex, PC power, Discover, AV setup,
-  ready-to-watch messages, stream priority, WhatsApp bot watch and update news. Off hides the feature's buttons (menu and
+  ready-to-watch messages, stream priority, WhatsApp bot watch, update news, clean names on import and key expiry alerts. Off hides the feature's buttons (menu and
   Telegram's "/" list) and stops its background work. Example: seedbox off means new downloads go to the
   Pi, Downloads, `/clean`, `/status` and `/trtest` stop asking the seedbox, and 📤 Seedbox copies leaves the menu.
   Saved in `features.json` next to the bot (git-ignored, overrides the same switches in `.env`). The bot
   reads it when it starts, so tap ♻️ **Restart the bot to apply** after a change.
 - 🧪 **CI**: the repo variables the pull-request workflows read: Codex review, ask Codex again after
-  pushes, Codex and Claude reviewing on the Pi, answering Codex comments, docs auto-merge, and
+  pushes, Codex and Claude reviewing on the Pi, answering Codex comments, docs PRs, docs auto-merge,
+  docs-only merge, "PR needs you" messages, public docs PRs (to `homelab-as-code`), and
   `scripts/ci_switch.py`'s auto-switching. On removes the variable (every workflow's default is on), off
   sets it to `off`. Takes effect on the next workflow run, no restart.
   "GitHub's runners" and "Codex on GitHub" are switched by `ci_switch.py` on its own, so they are only shown.
+- 🛠 **Away**: machines CI should leave alone for now (the repo variable `MAINTENANCE`). ⏸ **Pause NpuLaptop**
+  (e.g. it is on a phone hotspot): the scripts check runs on the PC or the Pi instead. ⏸ **Pause PC**: jobs
+  for the PC's runners are skipped (Dependabot's PRs wait for it). ⏸ **Pause Hermes**: the Hermes health
+  check is skipped. Tap ▶️ **Use …** when the machine is back. Takes effect on the next workflow run;
+  a job already running there is not moved.
 
 <details><summary>Needs for the CI part</summary>
 
@@ -2086,10 +2278,11 @@ Then /fix → Restart.
 
 </details>
 
-## 24) Root steps on the Pi (`/steps`)
+## 24) Root steps on the Pi and the PC (`/steps`)
 
 Some merges need one step as root on the Pi, like restarting the deploy webhook or re-installing a
-timer. The bot asks you instead of you typing sudo:
+timer, or one on the PC: as root in WSL (Hermes) or as Administrator on Windows. The bot asks you
+instead of you typing sudo or opening an admin PowerShell:
 
 ```
 🔐 Root step for the Pi
@@ -2103,11 +2296,21 @@ Undo: Nothing to undo: it only restarts the service
 ▶️ **Run** runs that one step as root and edits the card to ✅ or ❌ with the last lines of output
 (anything that looks like a secret is hidden). The full log stays on the Pi in `/var/log/pi-steps`.
 
-- **When it asks:** after each deploy, for every step whose files changed (once per deploy), and for
+- **When it asks:** after each deploy, for every step whose files changed since the last deploy it asked
+  about (once per deploy; a deploy the bot missed, e.g. during a restart, is asked with the next one), and for
   every installer the merge changed (`scripts/install-*.sh`, `scripts/ci/install-*.sh`) that has no row
   in the list: that card runs `sudo bash <the file>` with no flags. Never asked this way:
   `install-pc-remote.sh` (prints a token) and the two gate sign-in installers.
-  🧰 More tools → 🔐 Root steps (or `/steps`) lists every step to run by hand.
+  🧰 More tools → 🔐 Root steps (or `/steps`) is the overview.
+- **The overview (`/steps`):** only what is still to do, grouped by machine (🍓 Pi, 🪟 Windows, 🐧 WSL,
+  🎮 Omarchy, 🖐 Yours for by-hand steps and `.env` settings), each with a number, when it was asked, and
+  a few words when it failed last time or was started and no result came back. Tap the number for its
+  card. A step goes on the list before its message is sent, so one whose message couldn't go out
+  (Telegram or the line was down) is still there, marked as not told. A step leaves the list by itself once it ran fine after it was asked, when nothing it installs
+  changed since it last ran fine, or when the list no longer has it; the screen says once what it took
+  off. Below: one button per machine that opens that machine's steps, numbered, with each one's last
+  run (✅ or ❌ and the date), to run any of them by hand. How to set up a PC that isn't set up for
+  steps is said in that PC's menu.
 - **Only these steps:** the list is `scripts/steps/steps.tsv` as committed on main, plus installers
   from the merged commit (never from an open PR). The list, the runner, this module and every
   `install*.sh` are owner-merge only, so a PR can't add a step or change an installer and have it merge
@@ -2115,6 +2318,16 @@ Undo: Nothing to undo: it only restarts the service
 - **If main moves on** before you tap and the step changed, the card asks again instead of running.
   The card also says when a step's script changed since its last run.
 - **`.env` settings** get a ✍️ card that says which line to add. The bot never edits `.env`.
+- **PC steps** (🔐 *Root step in WSL on the gaming PC*, 🛡 *Administrator step on Windows on
+  NpuLaptop*, 🔐 *Root step on Omarchy on the gaming PC*) come as one card per PC the step is for, and
+  go to that PC over SSH with its own key, which can only start the step runner, and only from the
+  Pi. If the PC is off, ▶️ Run wakes it (Wake-on-LAN) and waits up to 30 min. If it's in the other OS,
+  the card says so and runs nothing: switch with `/pc` first. The PC's copy of the repo must be on
+  main with no local edits; when it's behind, it runs `pc/auto-update.sh` once first. Logs:
+  `C:\ProgramData\pc-steps\logs` (Windows) and `/var/log/pc-steps` (WSL, Omarchy).
+- **🖐 Steps for you** (host `manual`): a PC script that a tap can't run (it restarts SSH, needs a
+  token or runs as you) gets a card that says what to run and where, with ✅ Done. Every PC
+  installer has a row, a step or a manual one (a test fails the PR otherwise).
 
 <details><summary>Set up once</summary>
 
@@ -2123,5 +2336,45 @@ takes it away). It adds a root service that listens on `/run/pi-steps.sock`, whi
 user can open. Until then the card says it isn't installed. `.env`: `ROOT_STEPS=off` stops the asks
 after deploys (`/steps` still works); `PI_STEPS_SOCK=` for another socket path. How the runner
 checks each request: `scripts/steps/README.md`.
+
+On each PC, once. Windows (and its WSL): PowerShell as Administrator, in the repo folder of the WSL
+copy: `powershell -ExecutionPolicy Bypass -File pc\install-pc-steps.ps1 -Name gaming` (or
+`-Name pad` on NpuLaptop; `-Status`, `-Remove`). Omarchy on the gaming PC:
+`sudo bash pc/install-pc-steps.sh --name gaming`. Each makes that PC's own key on the Pi
+for that OS (`~/.ssh/pc_steps_<pc>_<windows|linux>_ed25519`), pins its host key, writes its line in `~/.ssh/pc_steps_hosts` (address, port, user,
+Wake-on-LAN) and tests it. `/steps` shows which PCs are set up. `.env`: `PC_STEPS_HOSTS=` for
+another list path.
+
+</details>
+
+## 25) The Pi's uplink (`/uplink`)
+
+`/uplink` shows whether the Pi's way out works, part by part, and keeps a record of when it didn't.
+
+<details>
+<summary><b>Details</b></summary>
+
+- **The screen:** router, internet (three addresses by IP), DNS, the Cloudflare tunnel's connections,
+  Jellyfin's public address fetched from the Pi itself, and the share of packets the Pi had to send
+  again. One line on top names the state, worst first: the router doesn't answer, no internet, DNS
+  down, tunnel down, public address down, the line is dropping packets, all good. Below: the incident
+  that is running, and the last three. 📜 **Incidents** lists the last 15.
+- **Where it reads:** the uplink monitor (`monitoring/uplink/exporter.py`, container
+  `uplink-exporter`, role `monitoring`), once a minute. With monitoring off the screen says so.
+- **Incidents:** three bad checks in a row open one (`UPLINK_BAD_ROUNDS`), two good ones close it.
+  You get a short message when it opens, if Telegram can be reached, and a report when it is over:
+  from when to when, the worst state, how many packets were re-sent, how long the tunnel had no
+  connection. A report that can't be sent yet is kept and sent once it can.
+- **Self-healing:** when the tunnel holds no connection for 5 minutes (`UPLINK_HEAL_AFTER`) although
+  router, internet and DNS work, cloudflared is stuck and the bot restarts it, at most once per 30
+  minutes (`UPLINK_HEAL_QUIET`); `UPLINK_HEAL=off` stops that. ♻️ **Restart tunnel** does the same by
+  hand, after asking. Nothing else is restarted: a bad line isn't fixed by restarting things on the Pi.
+- **Outside heartbeat:** the Pi can't tell you that it has no internet. Make a check at a
+  dead-man's-switch service such as healthchecks.io (period 5 minutes, grace 10), put its ping
+  address in `.env` as `UPLINK_HEARTBEAT_URL=` and restart the bot. The bot pings it every 5 minutes
+  (`UPLINK_HEARTBEAT_SECONDS`); when the pings stop, that service alerts you by its own means. While
+  an incident is open the ping goes to `<address>/fail`. The address is never printed or logged.
+- **State:** `uplink_state.json` next to the bot (git-ignored): the last 50 incidents and any report
+  still waiting to be sent. `UPLINK_WATCH=off` stops the background check.
 
 </details>
