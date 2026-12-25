@@ -1112,7 +1112,8 @@ Every PR gets a free AI review ([PR-Agent](https://github.com/the-pr-agent/pr-ag
   commit and pass: missing, skipped or failed means no merge, and you get the comment and Telegram message.
   While one is still queued or running on the Pi, the gate doesn't hold the Pi's only gate runner for it: it
   ends, leaving the commit status `ai-review-gate` pending ("Waiting for: ..."), and `ci-alert.yml` runs the
-  gate again when that check finishes (repo variable `GATE_PARK=off`: it waits on the runner, up to 30 min). Optional checks run on the PC: if one hasn't started within 15 minutes
+  gate again when that check finishes. While it waits, its job shows as cancelled (grey), never as a green tick,
+  so a waiting gate doesn't look passed (repo variable `GATE_PARK=off`: it waits on the runner, up to 30 min). Optional checks run on the PC: if one hasn't started within 15 minutes
   (`OPTIONAL_START_MINUTES`) because the PC is off, it's skipped and named in the merge comment; one that
   started is waited for, and one that failed still blocks.
   GitHub's own required checks aren't available on this plan, so the gate enforces them.
