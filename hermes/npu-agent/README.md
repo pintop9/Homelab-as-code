@@ -30,7 +30,8 @@ is still running: that's safe, it only writes to its own database.
 
 Earlier installs used `hermes/backup`, `install.ps1 -Backup`, the Agent `hermes`, the tasks
 "Hermes backup OVMS/WSL", the firewall rule "Hermes backup OVMS (WSL)" and the unit `hermes-ovms-relay`.
-To move one over (safe to re-run; admin only for the firewall rule's new name, else it prints the command):
+To move one over (safe to re-run; admin only for the firewall rules, the WSL rule's new name and the
+Pi's rule for the daily backup check, else it prints the commands):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File hermes\npu-agent\rename-on-pc.ps1

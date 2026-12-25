@@ -739,6 +739,11 @@ BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + se
   | `tv-sonarr` / `radarr` | `/storage/shows/.seedbox-tv-sonarr` / `/storage/movies/.seedbox-radarr`, then Sonarr/Radarr import it |
   | `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other` | sent by the bot with `QBIT_SEEDBOX=on`: the library folders, or `/mnt/HDD/downloads/seedbox` |
   | `pt-hunt` / `seed` | **never copied**: seed-only (`SEEDBOX_SEED_ONLY`). 🏹 Hunt grabs use `pt-hunt`, the bot's 🌱 Seed only answer uses `seed` |
+- **Only video comes home.** A movie, show or audiobook torrent that holds a program (`.exe`, `.scr`, `.msi`, …) is refused whole:
+  stopped on the seedbox, never copied, and Telegram tells you. Programs you download yourself are fine in `sb-other` and `pt`
+  (`SEEDBOX_PROGRAMS_OK`); to get a refused one anyway, set its category to `sb-other` in qBittorrent; the sync then starts it seeding again. For movies and shows (`SEEDBOX_VIDEO_ONLY`) only video, subtitles and archives (zip, rar)
+  are copied; `.nfo`, pictures, samples and the rest stay on the seedbox. The bot's watch list also ignores releases uploaded more
+  than a day before the episode aired (`WATCH_EARLY_HOURS`): those are fakes.
 
   Other categories stay on the seedbox. Change the table with `SEEDBOX_DEST`.
 - **Why Sonarr/Radarr grabs land inside the library:** Sonarr and Radarr import into `/shows` and
@@ -917,7 +922,7 @@ reported on Telegram. `SEEDBOX_UNPACK=off` turns it off; `SEEDBOX_UNPACK_TIMEOUT
 
 ### 🚀 Auto-update the Pi on merge (GitHub webhook)
 
-A merge to `main` reaches the Pi within seconds through a signed GitHub webhook, which runs `scripts/pi-deploy.sh`. A check every 5 minutes catches a missed webhook. If the bot or a container that was running breaks after the update, the Pi goes back to the commit before and tells you on Telegram.
+A merge to `main` reaches the Pi within seconds through a signed GitHub webhook, which runs `scripts/pi-deploy.sh`. A check every 5 minutes catches a missed webhook, and finishes a deploy that a power cut or restart interrupted. If the bot or a container that was running breaks after the update, the Pi goes back to the commit before and tells you on Telegram.
 For operator commands and recovery procedures, see the [Pi deployment runbook](docs/DEPLOYMENT.md).
 The PCs (Omarchy, WSL, and Windows itself) keep their own copies of the repo up to date the same way, by fast-forward only: [pc/README.md](pc/README.md#keep-the-repos-up-to-date-omarchy-wsl-and-windows).
 
@@ -926,7 +931,7 @@ The PCs (Omarchy, WSL, and Windows itself) keep their own copies of the repo up 
 
 The Pi waits for an authenticated GitHub webhook: a push to `main` triggers `scripts/pi-deploy.sh`
 within seconds. The same service heals itself if a webhook is missed (Pi off, tunnel down): every
-5 minutes it checks `main`'s commit with one `git ls-remote` and deploys only when the Pi is behind.
+5 minutes it checks `main`'s commit with one `git ls-remote` and deploys only when the Pi is behind, or when a deploy was cut off by a power cut before it finished.
 That check costs almost nothing; set `PI_DEPLOY_FALLBACK_SECONDS=0` when installing to turn it off. The Pi still performs
 the actual `git fetch` and fast-forward itself; GitHub never receives SSH access to the Pi.
 
@@ -941,8 +946,8 @@ the actual `git fetch` and fast-forward itself; GitHub never receives SSH access
 - The old `pi-auto-update.timer` is removed by the installer, and its failed state is cleared.
 - **Health check and rollback** (`scripts/deploy_health.py`): after an update that recreated containers
   or restarted the bot, it watches them (up to 3 minutes, usually about 40 seconds). If a container that
-  was running before is now stopped, restarting over and over or unhealthy, or the bot won't stay up,
-  the Pi goes back to the commit it ran before, starts that again and tells you on Telegram. That commit
+  was running before is now stopped, restarting over and over or unhealthy, or the bot won't stay up
+  (or runs only in its rescue mode), the Pi goes back to the commit it ran before, starts that again and tells you on Telegram. That commit
   isn't tried again until a newer one reaches `main`, so it never loops, and it never goes back more
   than one commit. Containers that were already stopped (on purpose or not) never count, and Pi-hole
   keeps its own test. Set `PI_DEPLOY_HEALTH` in the repo's `.env`: `on` (default), `report` (tell only)
@@ -1034,7 +1039,7 @@ this plan, so `pi-deploy.sh` tests again before the swap.
 the Pi itself run on the Pi and every PR gets them: the scripts tests (`pi-checks.yml`; NpuLaptop's `pad-ci` runners take those while it's online, `PAD_CI`; with NpuLaptop off the PC's `pc-ci` runners do, `PC_CI`), the blocklist check (`lists`, in `pi-checks.yml`), the secret scan (`secrets`, in `pi-checks.yml`; with `PC_CI` the PC's `pc-ci` runners take `scripts`, `lists` and `secrets`), the bot tests, the Pi-hole
 test and the picc tests (`picc-check.yml`). Hermes, cluster and WhatsApp bot checks (`helm`, `terraform`, `build`, `compile`,
 `smoke`, `parse`, the PowerShell check) stay on the PC or GitHub's runners (the PC while GitHub refuses jobs for
-billing: `scripts/install-ci-switch.sh`) and are optional: the merge gate waits
+billing: `scripts/install-ci-switch.sh`). While the PC is away (`PC_CI=off`), a PR's `helm`, `terraform` and `compile` run on the Pi instead. They are optional: the merge gate waits
 15 minutes for them to start, then skips the ones that never started (the merge comment and Telegram say which).
 One that started is waited for, and one that failed still holds the merge. If an optional check later fails on
 `main` or on an already-merged PR, `ci-alert.yml` tells you on Telegram. Python comes from `uv`
@@ -1104,6 +1109,7 @@ Every PR gets a free AI review ([PR-Agent](https://github.com/the-pr-agent/pr-ag
 
 - **Possible issue found** (or the review failed, or another check failed) → a PR comment that mentions you,
   plus a Telegram message. Nothing is merged.
+- **A review that fails or runs over 6 minutes** → tried once more by itself; the gate reads whichever try gave a result.
 - **No issues and no security concerns** → it waits for every other check on the commit (up to 30 min),
   then merges the PR and starts the Pi deploy (`pi-webhook-deploy`), so the Pi has it within seconds.
 - **Mandatory checks:** `.github/scripts/required-checks.tsv` lists the checks each changed path needs
@@ -1186,9 +1192,9 @@ Setup (repo → Settings → Secrets and variables → Actions):
 | `CLAUDE_BACKUP` | variable | Optional. `on` (default): Claude Code reviews on the Pi when Codex can't, on GitHub or on the Pi; `off`: hand those PRs to you. |
 | `CLAUDE_BACKUP_MODEL` | variable | Optional. Model for the Pi's Claude review (default `sonnet`). |
 | `CODEX_GITHUB` | variable | Set by the CI switch on the Pi (`scripts/install-ci-switch.sh`): `off` while Codex is at its usage limit, so the gate goes straight to the review on the Pi; `on` once Codex reviews again. |
-| `HOSTED_CI` | variable | Set by the CI switch: `off` while GitHub refuses jobs for billing, so `compose-smoke`, `ps1-check` and `hermes-image` run on the PC (what needs Docker or Windows waits); `on` once GitHub's runners take jobs again. |
+| `HOSTED_CI` | variable | Set by the CI switch: `off` while GitHub refuses jobs for billing, so `compose-smoke`, `ps1-check` and `hermes-image` run on the PC (what needs Docker or Windows waits; `pihole-deploy-test` is skipped); `on` once GitHub's runners take jobs again. |
 | `PAD_CI` | variable | Set by the CI switch: `on` while NpuLaptop's CI runner (`sudo bash hermes/ci/install-ci-runner.sh --pad` in its WSL) is online, so the `scripts` check runs there and the Pi's runner is free; `off` once it goes offline, and a check still waiting for NpuLaptop starts again on the Pi. Unset until NpuLaptop's runner is set up. |
-| `PC_CI` | variable | Set by the CI switch: `on` while one of the PC's `pc-ci` runners is online and `MAINTENANCE` has no `pc`. With NpuLaptop off, the `scripts` check runs on the PC instead of waiting for the Pi's one runner, and so do the `secrets` and `lists` jobs (NpuLaptop on or off); `off` once the PC goes away, and a check still waiting for it starts again. |
+| `PC_CI` | variable | Set by the CI switch: `on` while one of the PC's `pc-ci` runners is online and `MAINTENANCE` has no `pc`. With NpuLaptop off, the `scripts` check runs on the PC instead of waiting for the Pi's one runner, and so do the `secrets` and `lists` jobs (NpuLaptop on or off); `off` once the PC goes away, and a check still waiting for it starts again; while `off`, a PR's `helm`, `terraform` and `compile` run on the Pi instead (one that waited 15 minutes for the PC starts again there). |
 | `CI_SWITCH` | variable | Optional. `off` stops the CI switch flipping `HOSTED_CI` / `CODEX_GITHUB` / `PAD_CI` / `PC_CI`; set them by hand then. |
 | `MAINTENANCE` | variable | Optional, set by hand while a machine is away (e.g. `pc,hermes`): `pc` skips the jobs on the PC's runners instead of queueing them (Dependabot's PRs still wait), `pad` keeps the scripts check off NpuLaptop, `hermes` skips hermes-health. `python3 scripts/ci_switch.py --status` shows it. Delete it when the machine is back, or use the bot: `/features` → 🛠 Away. |
 | `CODEX_TRIAGE` | variable | Optional. `off` stops the gate answering Codex comments itself (default on). |
@@ -1605,6 +1611,11 @@ make a check there (period 5 minutes, grace 5 minutes, Telegram under Integratio
 `scripts/gsbot/.env` as `HEALTHCHECKS_PING_URL=…` (keep it private: anyone with it can ping the check), then tap
 **Run** on the bot's "Turn on the Pi's ping" card, or `sudo bash scripts/install-healthchecks-ping.sh`
 (`--remove` to stop; pause the check first or it alerts).
+A Pi that is on but serves nothing alerts too: before each ping it opens Jellyfin's `/health` on the Pi and from
+outside (through Cloudflare and the tunnel, `UPLINK_PUBLIC_URL`). When one hasn't answered for 3 runs in a row
+(about 15 minutes, so a start after a power cut doesn't count), it sends a failure with what failed and
+Healthchecks.io alerts at once; the next run where both answer ends the alert.
+`HEALTHCHECKS_APP_CHECKS=off` goes back to "the Pi is on" only, `HEALTHCHECKS_FAIL_AFTER` changes the 3.
 Built light for a 4 GB Pi, about 250 MB in all:
 
 | part | instead of | memory cap |
@@ -1847,7 +1858,7 @@ One script turns a fresh SD card into a working Pi: packages, drives, Docker, fi
 7. Create a `docker-compose.yml` only if none exists (never overwrites)
 8. Pull the images in `DOCKER_IMAGES`
 9. Start the containers (`docker compose up -d --remove-orphans`)
-10. Basic hardening: UFW firewall (deny in, allow SSH, web and service ports) and fail2ban; then a Python venv in `/home/<user>/venv` (alias `activate-venv`). Also raises the inotify watch limit so Plex and Jellyfin notice new files (on a Pi that is already set up: `sudo bash scripts/install-inotify-limits.sh`, or the bot's `/steps`)
+10. Basic hardening: UFW firewall (deny in, allow SSH, web and service ports) and fail2ban; then a Python venv in `/home/<user>/venv` (alias `activate-venv`). Also raises the inotify watch limit so Plex and Jellyfin notice new files (on a Pi that is already set up: `sudo bash scripts/install-inotify-limits.sh`, or the bot's `/steps`). For a faster start after a power cut, `sudo bash scripts/install-fast-boot.sh` (or `/steps` → `pi-fast-boot`)
 11. Install the weekly maintenance cron job, then write Samba's `smb.conf`
 12. Enable SSH, avahi, Samba and fail2ban
 13. Print a final report

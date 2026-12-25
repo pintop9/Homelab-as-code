@@ -100,8 +100,9 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `scripts/pi-deploy.sh` | The auto-update: fast-forward to `main`, apply what changed, report on Telegram |
 | `scripts/install-auto-update.sh` | Installs `pi-github-webhook.service`, which runs `pi-deploy.sh` on each merge (with a 5-minute fallback check) |
 | `scripts/install-ci-switch.sh` | Installs `pi-ci-switch.timer`, which runs `ci_switch.py` every 10 minutes: moves GitHub-runner checks to the PC, and Codex review to the Pi, while they're out; the scripts check to NpuLaptop while it's online, else to the PC (with the `secrets` and `lists` checks) |
-| `scripts/install-healthchecks-ping.sh` | Installs `healthchecks-ping.timer`, which runs `healthchecks-ping.sh` every 5 minutes: pings your Healthchecks.io check, so you hear when the Pi itself is down (URL from `scripts/gsbot/.env`) |
+| `scripts/install-healthchecks-ping.sh` | Installs `healthchecks-ping.timer`, which runs `healthchecks-ping.sh` every 5 minutes: pings your Healthchecks.io check, so you hear when the Pi itself is down (URL from `scripts/gsbot/.env`); when Jellyfin hasn't answered on the Pi or from outside for 3 runs, it reports a failure instead |
 | `scripts/install-inotify-limits.sh` | Raises the inotify limits (`/etc/sysctl.d/90-media-inotify.conf`) so Jellyfin and Plex can watch every media folder. Restarts Jellyfin only when it started before the limits were raised, and not while it records or plays (the next run does it). Also a `/steps` row. |
+| `scripts/install-fast-boot.sh` | A faster start after a power cut: Docker no longer waits for the media drives (they are automounts, so an app that opens one too early waits for it), Plex and Jellyfin get the CPU before the background apps until they are ready (`scripts/boot/boot_priority.py`), and what was running is saved whenever Docker stops (`scripts/boot/docker-stopped.sh`). Counts from the next start. Run from `/steps` (`pi-fast-boot`); `--status` shows how long each app took last time, `--remove` undoes it. Logs: `/var/log/pi-boot`. |
 | `scripts/install-swap.sh` | Doubles the Pi's compressed swap (zram) to 4 GB: a drop-in in `/etc/rpi/swap.conf.d/` for every boot, plus one more zram device right away, without a reboot. Run from the bot's `/steps` (`pi-swap`); `--status` shows the size, `--remove` goes back to the default at the next reboot. |
 | `pc/auto-update.sh` | The PC's auto-update (Omarchy and WSL): fast-forwards its repos to `main` every 5 minutes (timer from `pc/install-auto-update.sh`) |
 | `pc/auto-update.ps1` | The same for a repo Windows uses itself: fast-forwards it every 5 minutes (Task Scheduler task from `pc/install-auto-update.ps1`) |
@@ -471,7 +472,7 @@ For setup, manual deploys, health checks and rollback commands, use the
 A signed push to `main` runs `scripts/pi-deploy.sh` as the repo's owner within seconds. The same
 service is the self-healing fallback: a minute after it starts, then every 5 minutes, it asks
 GitHub for `main`'s commit with one `git ls-remote` and runs the deploy only when the Pi is behind
-(a missed webhook, a power cut). A commit whose deploy failed is retried at most once an hour. A deploy that only couldn't reach GitHub is different: its download gives up after 2 minutes (`PI_DEPLOY_FETCH_SECONDS`), nothing is changed, and the next 5-minute check tries again.
+(a missed webhook), or when a deploy was cut off by a power cut before it finished. A commit whose deploy failed is retried at most once an hour. A deploy that only couldn't reach GitHub is different: its download gives up after 2 minutes (`PI_DEPLOY_FETCH_SECONDS`), nothing is changed, and the next 5-minute check tries again.
 Webhook and fallback share one lock, so two deploys never overlap. A push that lands during a deploy
 is queued and deployed once more when it ends (several queued pushes make one extra deploy). The Pi only pulls, with a
 read-only deploy key. The old `pi-auto-update.timer` is removed by the installer. The installer also adds the user to the `docker` group and allows
@@ -563,8 +564,8 @@ ask before changing anything.
 | **Compose dependencies** | Containers inside the VPN | `depends_on: gluetun (healthy, restart: true)`: they wait for gluetun and restart with it |
 | **gluetun** | A dead tunnel | `HEALTH_RESTART_VPN` restarts the VPN connection inside the container |
 | **Resource caps** | One runaway app freezing the Pi | `mem_limit` and `cpus` per container; Plex uncapped |
-| **systemd for the bot** | The bot crashing | `Restart=always`, `RestartSec=10`, no start limit. It starts without drives, Docker or VPN, because reporting them is its job |
-| **Boot order** | The mount race | Docker waits for the mergerfs pools but starts without them; `nofail` on every drive |
+| **systemd for the bot** | The bot crashing | `Restart=always`, `RestartSec=10`, no start limit. It starts without drives, Docker or VPN, because reporting them is its job. A crash while it starts opens rescue mode, so `/fix` still answers |
+| **Boot order** | The mount race | The pools are automounts, so an app that opens one too early waits for it. Docker itself waits for the pools until `scripts/install-fast-boot.sh` is run, and starts without them if one is missing; `nofail` on every drive |
 | **pi-deploy.sh** | Bad merges and half-applied updates | Compile check and rollback, health check after the update with rollback to the commit before, retry of unfinished applies, VPN reattach, clearing old containers that hold gluetun's ports |
 | **safe-update.sh** | A broken new image | Updates one container at a time, checks running, health, ports, DNS through Pi-hole, VPN IP ≠ home IP, the tunnel; a broken one goes back to its old image and the run stops |
 | **Weekly maintenance** | Drift | `pi-weekly-maintenance.sh` (cron, Sunday 03:00): apt upgrade, image pulls (safe mode optional), prune (old images, build cache), remount fstab drives, SD card clean-up (old logs and runner logs into `/opt/logs/archive`, apt and pip caches, old crash reports, journal capped), rotate logs |
@@ -621,7 +622,8 @@ The PC isn't always on, so the checks are split. **Crucial** ones guard the Pi a
 runners (`scripts/ci/install-pi-runner.sh`, label `pi`): the scripts tests, the bot tests, the Pi-hole test and
 picc (the scripts tests go to NpuLaptop's `pad-ci` runners while it's online, else to the PC's `pc-ci` runners while `PC_CI=on`). The AI review, merge gate and PR updater run on a second Pi runner (`scripts/ci/install-pi-gate-runner.sh`, label
 `pi-gate`), from `main`'s copy only. **Optional** ones guard Hermes, the cluster and the WhatsApp bot and run on the PC's runners
-(`hermes/ci/install-ci-runner.sh`, label `pc-ci`) or GitHub's (`hermes-image`, `compose-smoke`, `ps1-check`).
+(`hermes/ci/install-ci-runner.sh`, label `pc-ci`) or GitHub's (`hermes-image`, `compose-smoke`, `ps1-check`, `pihole-deploy-test`).
+While the PC is away (`PC_CI=off`), a PR's `helm`, `terraform` and `compile` run on the Pi's runner instead.
 Dependabot's PRs run on `pc-ci-dep`: a fresh runner for every job, so outside code can't leave anything behind.
 
 The tier of each check is the third column of `.github/scripts/required-checks.tsv`. The gate never skips a
@@ -636,7 +638,7 @@ Telegram message if an optional check later fails on `main` or on a merged PR.
   that the Dockerfile's files are there; the compose file check and the containers a change affects; the
   firmware tests and the PowerShell 7 parse (plus a check for syntax Windows PowerShell 5.1 can't read). What
   needs Docker or Windows (the image build, starting the containers, the 5.1 parse) is left with a "Waiting for
-  GitHub's runners" warning, and the refused runs start again on the PC. While it's off, every 3 hours `hosted-probe.yml` tries one line on GitHub's runners (a refused job costs
+  GitHub's runners" warning, and the refused runs start again on the PC (`pihole-deploy-test` is skipped instead: it needs Docker). While it's off, every 3 hours `hosted-probe.yml` tries one line on GitHub's runners (a refused job costs
   nothing). Once that runs, `on`, and the waiting runs of open PRs and of `main` start again on GitHub's runners.
 - `CODEX_GITHUB`: when Codex posts its usage-limit notice, `off`. The gate then treats Codex as at its limit on
   every PR and goes straight to the review on the Pi (Codex, then Claude). When Codex finishes a review again
@@ -648,7 +650,9 @@ Telegram message if an optional check later fails on `main` or on a merged PR.
   off, the `scripts` check then runs on the PC instead of waiting for the Pi's one runner; NpuLaptop still goes
   first when it's on. The short `secrets` and `lists` jobs go to the PC with it (never to NpuLaptop), so the
   Pi's runner keeps only the bot and Pi-hole tests. `off` when the PC goes away; a check still waiting for
-  it is started again.
+  it is started again. While it's `off`, a PR's `helm`, `terraform` and `compile` run on the Pi's runner
+  instead of waiting for the PC, and a run that has waited 15 minutes for the PC is started again there
+  (pushes to main and `pwsh` stay on the PC).
 
 Each flip is a Telegram message. Set a variable by hand and it sticks until something newer happens;
 `CI_SWITCH=off` stops the flipping. `python3 scripts/ci_switch.py --status` shows what it sees.
@@ -656,17 +660,19 @@ Each flip is a Telegram message. Set a variable by hand and it sticks until some
 | Check | Tier | Runs on |
 |---|---|---|
 | `scripts`, `secrets`, `pi`, `pihole`, `lists`, `test` (picc) | crucial | Pi (`scripts` on NpuLaptop while `PAD_CI=on`; `scripts`, `secrets` and `lists` on the PC while `PC_CI=on`) |
-| `helm`, `terraform`, `compile` | optional | PC |
+| `helm`, `terraform`, `compile` | optional | PC (a PR's on the Pi while `PC_CI=off`) |
 | `build`, `smoke`, `parse` | optional | GitHub (the PC while `HOSTED_CI=off`) |
+| `deploy-pihole` (`pihole-deploy-test.yml`) | optional | GitHub (skipped while `HOSTED_CI=off`) |
 
 | Workflow | What it checks |
 |---|---|
 | `bot-check.yml` (Bot compiles) | Every bot module compiles and the tests pass |
 | `bot-pi-test.yml` | Bot tests on a self-hosted runner on the Pi |
-| `pi-checks.yml` | The scripts tests (`scripts/tests`, `hermes/ci/tests`, all of them each time) and shell syntax, on the Pi (on NpuLaptop while `PAD_CI=on`, else on the PC while `PC_CI=on`). A PR that only touches the bot, whatsapp-bot, picc or docs runs just the old-script-path test (`scripts/ci/scripts_check_scope.py`). The `lists` job checks new blocklists when a PR changes `config/pihole/` (`scripts/pihole_list_vet.py`) |
+| `pi-checks.yml` | The scripts tests (`scripts/tests`, `hermes/ci/tests`, `hermes/status/tests`, all of them each time) and shell syntax, on the Pi (on NpuLaptop while `PAD_CI=on`, else on the PC while `PC_CI=on`). A PR that only touches the bot, whatsapp-bot, picc or docs runs just the old-script-path test (`scripts/ci/scripts_check_scope.py`). The `lists` job checks new blocklists when a PR changes `config/pihole/` (`scripts/pihole_list_vet.py`) |
 | `ci-alert.yml` + `.github/scripts/resume-gate.sh` | Telegram when an optional check fails on `main` or on a merged PR; when one of the Pi's check workflows finishes on a PR whose merge gate is waiting (status `ai-review-gate` pending), re-runs that gate |
 | `ci-weekly.yml` | Sundays on the Pi gate runner: one Telegram message on the week's CI: PRs the gate holds, checks failing now or often, PC checks skipped while the PC was off, runners whose jobs got no runner, Codex asks and reviews on the Pi (Run workflow → dry run to preview) |
 | `compose-smoke.yml` | Starts the services a change touches (`scripts/ci/affected.py`) with dummy env files |
+| `pihole-deploy-test.yml` | On GitHub's runners, only when a PR changes the deploy script or the Pi-hole scripts: the real `pi-deploy.sh` against a temp clone with real Docker (`scripts/ci/tests/test-pi-deploy-pihole.sh`): a good Pi-hole change is swapped in, a broken one keeps the live one, DNS failing after the swap rolls back. Skipped while `HOSTED_CI=off`. Not on the Pi: it needs Docker and port 53, which the live Pi-hole holds |
 | `checks.yml` | Helm, Terraform and compose-sync checks, plus the PowerShell 7 parse, on the PC |
 | `picc-check.yml` | picc's tests, on the Pi |
 | `whatsapp-bot-test.yml` | The WhatsApp bot's tests (`npm test` in `whatsapp-bot/`), on the PC |
@@ -752,7 +758,7 @@ The full checklist is in `CLAUDE.md` → "Adding a gsbot feature".
 |---|---|---|
 | A merge didn't reach the Pi | `journalctl -u pi-github-webhook -n 50` (the fallback check also deploys within 5 min) | Local edits on the Pi (`git status`, then `git stash`), GitHub unreachable, or the Pi has its own commits |
 | "🚀❌ new bot code doesn't compile" | The error in the message | Fix the code on a branch; the Pi stayed on the old commit |
-| Bot silent | `systemctl status gsbot`, `journalctl -u gsbot -n 100` | systemd restarts it every 10 s; a missing `TELEGRAM_BOT_TOKEN` stops it at start |
+| Bot silent | `systemctl status gsbot`, `journalctl -u gsbot -n 100` | A crash at start gives 🛟 rescue mode (`/fix` answers, with the error); otherwise systemd restarts it every 10 s. A missing `TELEGRAM_BOT_TOKEN` stops it at start |
 | Downloads stuck, no internet in qBittorrent | `/vpn`, `docker logs gluetun --tail 50` | VPN down: check `vpn.env`, try `/vpn` → Reconnect or another country |
 | "port is already allocated" on deploy | The deploy message names the program | Something outside Docker holds the port (e.g. a jackett or qbittorrent system service): `sudo systemctl disable --now <it>` |
 | Plex doesn't see new files | `/mediacheck` | Container bound to an old or empty pool: restart it from the button |

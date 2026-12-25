@@ -14,6 +14,8 @@ A Raspberry Pi home media server kept as code:
   holds `fix-plex-mergerfs.sh`.
   `scripts/safe-update.sh` updates containers one at a time with checks and rollback (state in
   `/opt/logs/safe-update/*.json`); the weekly script asks to use it when run by hand.
+- Start-up: `scripts/install-fast-boot.sh` (root, `/steps` row `pi-fast-boot`) lets Docker start before the media drives and gives
+  Plex and Jellyfin the CPU first (`scripts/boot/`, copied to `/usr/local/lib/pi-boot`; start times in `/var/log/pi-boot`).
 - Roles: each machine runs one or more roles (`scripts/roles.sh`, chosen with `./install.sh`, stored as
   `PI_ROLES` + `COMPOSE_PROFILES` in the repo's `.env`). Every compose service has `profiles: [<role>]`.
 - `monitoring/`: role `monitoring` (Grafana :3000, VictoriaMetrics, node-exporter, `docker-stats/exporter.py`
@@ -132,7 +134,8 @@ Codex reviews are scarce: the plan's limit can run out in a few hours. The `ai-r
   the gate goes straight to the Pi review) and `HOSTED_CI` (off while GitHub refuses jobs for billing: the
   GitHub-runner workflows run on the PC) and `PAD_CI` (on while NpuLaptop's `pad-ci` runner is online: pi-checks'
   `scripts` job runs there) and `PC_CI` (on while one of the PC's `pc-ci` runners is online: with NpuLaptop off,
-  `scripts`, `secrets` and `lists` run there, else on the Pi). `python3 scripts/ci_switch.py --status` shows all four.
+  `scripts`, `secrets` and `lists` run there, else on the Pi; off: a PR's `helm`, `terraform` and `compile` run on
+  the Pi, whose runner hook allows checks.yml and bot-check.yml). `python3 scripts/ci_switch.py --status` shows all four.
 - Repo variable `MAINTENANCE` (set by hand or with `/features` → 🛠 Away, e.g. `pc,hermes`) pauses what's away: `pc` skips jobs on the PC's
   runners (Dependabot's PRs keep waiting for the PC), `pad` keeps the scripts check off NpuLaptop, `hermes`
   skips hermes-health. A new job on `pc-ci` needs the same `!contains(vars.MAINTENANCE, 'pc')` (test_ci_switch checks).
