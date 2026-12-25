@@ -740,7 +740,9 @@ BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + se
   | `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other` | sent by the bot with `QBIT_SEEDBOX=on`: the library folders, or `/mnt/HDD/downloads/seedbox` |
   | `pt-hunt` / `seed` | **never copied**: seed-only (`SEEDBOX_SEED_ONLY`). 🏹 Hunt grabs use `pt-hunt`, the bot's 🌱 Seed only answer uses `seed` |
 - **Only video comes home.** A movie, show or audiobook torrent that holds a program (`.exe`, `.scr`, `.msi`, …) is refused whole:
-  stopped on the seedbox, never copied, and Telegram tells you. Programs you download yourself are fine in `sb-other` and `pt`
+  stopped on the seedbox, never copied, and Telegram tells you. When Sonarr or Radarr grabbed it, the sync marks it as failed there
+  (blocklisted, as Activity → Remove → Blocklist does), so they search for another release by themselves; the torrent stays on the
+  seedbox (`SEEDBOX_ARR_FAIL_FAKES=off` in seedbox.env turns this off). Programs you download yourself are fine in `sb-other` and `pt`
   (`SEEDBOX_PROGRAMS_OK`); to get a refused one anyway, set its category to `sb-other` in qBittorrent; the sync then starts it seeding again. For movies and shows (`SEEDBOX_VIDEO_ONLY`) only video, subtitles and archives (zip, rar)
   are copied; `.nfo`, pictures, samples and the rest stay on the seedbox. The bot's watch list also ignores releases uploaded more
   than a day before the episode aired (`WATCH_EARLY_HOURS`): those are fakes.
@@ -896,7 +898,7 @@ and to the 2-minute timer, once, in the repo folder on the Pi:
 Grabs already imported stay where Sonarr/Radarr put them; nothing else moves.
 
 Until a copy lands, Sonarr's Activity may warn that the folder isn't there yet; the sync then asks it to
-import (`SEEDBOX_ARR_IMPORT`). The sync never deletes Sonarr/Radarr grabs that aren't PrivTracker.
+import (`SEEDBOX_ARR_IMPORT`). The sync never deletes Sonarr/Radarr grabs that aren't PrivTracker. The one exception is a refused fake: it's blocklisted there (see *Only video comes home* above).
 
 A release packed as RAR volumes (scene releases: `name.rar` plus `.r00`, `.r01`…, with only a sample video)
 is unpacked on the Pi right after the copy, next to its archive, with `7z` or `unrar` at low priority (`sudo apt install 7zip`).
