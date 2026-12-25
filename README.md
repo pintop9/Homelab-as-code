@@ -113,6 +113,7 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | ci-runners | monitoring | 127.0.0.1 only | the repo's CI runners and jobs, read from GitHub every minute ("CI runners" dashboard) |
 | seedbox-exporter | monitoring | 127.0.0.1 only | the seedbox sync's copies, disk use and errors ("Seedbox" dashboard) |
 | uplink-exporter | monitoring | 127.0.0.1 only | the Pi's way out, probed every 30 s: router, internet, DNS, the Cloudflare tunnel, Jellyfin from outside, re-sent packets ("Uplink" dashboard) |
+| status-page | monitoring | 127.0.0.1 only | the public status page, figures only ([section](#-public-status-page)) |
 
 The recovery script's built-in default stack (Portainer, Pi-hole, NGINX…) is only
 used when no compose file exists yet.
@@ -1515,7 +1516,7 @@ Every app that serves something has a Docker health check, and every container r
 | kagent-db | `pg_isready` |
 | gluetun, Pi-hole, Watchtower | their image's own check |
 | socket-proxy, socket-proxy-ro | Docker's `/_ping`, asked with wget |
-| Grafana, VictoriaMetrics, node-exporter, docker-stats, seedbox-exporter, uplink-exporter | their own HTTP check (`/api/health`, `/health`, `/`), asked with wget or Python |
+| Grafana, VictoriaMetrics, node-exporter, docker-stats, seedbox-exporter, uplink-exporter, status-page | their own HTTP check (`/api/health`, `/health`, `/`), asked with wget or Python |
 | cloudflared | `tunnel ready`: healthy while at least one connection to Cloudflare is up (its image has no shell or curl) |
 | Kometa, watch sync | none: no server to ask |
 
@@ -1615,11 +1616,12 @@ Built light for a 4 GB Pi, about 250 MB in all:
 | ci-runners (`monitoring/ci-runners/exporter.py`, the CI runners dashboard) | — | 64 MB |
 | seedbox-exporter (`monitoring/seedbox/exporter.py`, the Seedbox dashboard) | — | 64 MB |
 | uplink-exporter (`monitoring/uplink/exporter.py`, the Uplink dashboard) | — | 64 MB |
+| status-page (`monitoring/status/server.py`, the public status page) | — | 64 MB |
 
 <details><summary>How it fits together, and how to change it</summary>
 
 Only Grafana is reachable from the LAN. VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter and uplink-exporter
-answer on the Pi's 127.0.0.1 (uplink-exporter on 9104; seedbox-exporter on 9103, with the sync's state folder mounted read-only), and docker-stats reads Docker through its own proxy that allows GET on containers and nothing else.
+answer on the Pi's 127.0.0.1 (uplink-exporter on 9104; status-page on 9105; seedbox-exporter on 9103, with the sync's state folder mounted read-only), and docker-stats reads Docker through its own proxy that allows GET on containers and nothing else.
 ci-runners mounts the bot's folder read-only and uses only the two GitHub token lines of its `.env`; it asks GitHub with
 ETags (an unchanged answer is free) and reads a finished run's jobs once, so it costs a few calls a minute out of
 the token's 5000 an hour (shared with `/ghr`). Runs still queued or running are read however old they are.
@@ -1660,6 +1662,24 @@ numbers reach Grafana with nothing else running. On the Pi, `python3 scripts/dor
 - Bot code that doesn't compile is retried every 5 minutes until `main` moves on; that counts as one failure.
 - Recording never stops or slows a deploy: if `dora.py` fails, the deploy goes on.
 - Tests: `scripts/tests/test_dora.py`.
+</details>
+
+### 🌍 Public status page
+
+One page anyone can open, with no login: is the Pi up, how busy and how warm it is, how full the disks are, the internet connection, which apps run, and the build runners. It reloads itself every minute. Part of the `monitoring` role (container `status-page`).
+
+<details>
+<summary><b>What it shows, what it leaves out, and putting it online</b></summary>
+
+- **What it shows.** CPU, memory, temperature, download and upload speed, time since the last restart; each disk and pool with how full it is; the uplink's state; each app as running, starting, unhealthy or stopped; build runners per group (online and busy) and jobs waiting; when the Pi's software was last updated.
+- **What it leaves out, on purpose.** Addresses and host names, file paths, the names of runners and machines (runners are counted per group), and anything about what is in the libraries. The apps in `STATUS_HIDE` (the download tools by default) are not named: they are counted as "Other apps". An app in `STATUS_IGNORE` (`kometa`: it runs once and stops) is left out.
+- **Why it is safe to expose.** `monitoring/status/server.py` answers `GET /`, `/status.json` and `/health` and nothing else; every other path is 404 and every other method 405. It reads nothing a visitor sends: the figures come from VictoriaMetrics through a fixed list of queries, kept for 30 seconds, so loading the page often doesn't load the Pi. No scripts, no cookies, no outside files; search engines are told not to index it. It listens on `127.0.0.1:9105` only.
+- **It does tell visitors when the Pi is down or busy.** If that is more than you want public, put Cloudflare Access (a login by email) in front of the address instead of leaving it open.
+- **Putting it online.** `dashboard.<domain>` already carries GitHub's deploy webhook on the path `/github`; leave that rule alone and first in the list. In Cloudflare: Zero Trust → Networks → Tunnels → `pi` → *Public Hostname* → Add, twice, below the `/github` rule: subdomain `dashboard`, path **`^/$`**, type **HTTP**, URL **`localhost:9105`**; and the same with path **`^/status\.json$`** if you want the figures for tools too. Nothing else on that address becomes reachable.
+- **Try it first on the Pi:** `curl -s http://127.0.0.1:9105/status.json`.
+- **Settings** (optional, in `.env`): `STATUS_TITLE`, `STATUS_HIDE`, `STATUS_IGNORE`.
+- **Stopped is not a fault.** An app that isn't running shows as "stopped" in grey and doesn't turn the headline yellow: an app that crashes is started again by Docker and shows as unhealthy or starting.
+
 </details>
 
 ### 📅 Weekly maintenance and safe updates

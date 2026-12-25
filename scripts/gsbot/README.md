@@ -30,7 +30,7 @@ The same groups as `/menu` (from `SECTIONS` in `menu.py`):
 |---|---|
 | ⬇️ Get media | `/dl` search and download · `/ab` audiobook · `/magnet` · `/discover` · `/tonight` · `/plexwl` · `/downloads` · `/rename` · `/trackers` · `/freeleech` · `/hunt` · `/ratio` · `/trtest` |
 | 📺 Watch | `/watchlist` · `/follow` · `/unfollow` · `/checknow` · `/stream` · `/mediacheck` · `/watchsync` · `/librarysort` · `/brokenfiles` · `/clean` · `/avprofile` · `/avsetup` |
-| 🛡 VPN & network | `/vpn` status, country, reconnect · `/dns` Pi-hole · `/speedtest` · `/speedtest device` |
+| 🛡 VPN & network | `/vpn` status, country, reconnect · `/dns` Pi-hole · `/speedtest` · `/speedtest device` · `/speedtest seedbox` |
 | 🍓 Pi health | `/status` · `/docker` (`/logs`) · `/diag` · `/fix` · `/top` · `/whatsnew` · `/updates` · `/schedule` · `/keys` · `/apilogs` · `/ghr` · `/uplink` · `/whatsapp` · `/features` · `/steps` · typed only: `/services` · `/mounts` · `/temps` |
 | 🤖 Local AI & Hermes | `/ai` local AI · `/hermes` IT agent · `/pc` · `/exit` |
 | 🟠 Claude & Codex | `/claude` · `/btw` · `/codex` · `/usage` |
@@ -68,6 +68,7 @@ This folder contains the Raspberry Pi Telegram bot:
 - `hermes_quick.py` (no command: which Hermes asks are quick status checks, so qwen3 skips its thinking step on them; section 13)
 - `ai_mode.py` (sticky `/ai` / `/hermes` chat: plain messages keep going to that AI until `/exit`, section 10)
 - `speedtest.py` (`/speedtest`: internet speed straight and through the VPN, `/speedtest device`: speed between your phone/TV and the Pi; on demand only, section 19)
+- `seedbox_speed.py` (`/speedtest seedbox`: a speedtest.net test on the seedbox with a result link that ends in a number; on demand only, section 19)
 - `media_host.py` (no command: where the media containers and drives are. With `MEDIA_HOST` set the bot manages a second machine over SSH; main README → "Media on a second machine")
 - `ghrunners.py` (`/ghr`: your self-hosted GitHub Actions runners, online or not, each one's last job, the failed step's log; section 22)
 - `uplink.py` (`/uplink`: the Pi's way out: router, internet, DNS, tunnel, packet loss; incident reports, tunnel self-heal, outside heartbeat; section 25)
@@ -1988,7 +1989,8 @@ CLIs are not counted: `/usage` covers those. Kept 30 days in `api_log.json` (git
 
 ## 19) Speed tests (`/speedtest`)
 
-`/speedtest` measures the home line and the VPN; `/speedtest device` measures your phone or TV to the Pi.
+`/speedtest` measures the home line and the VPN; `/speedtest device` measures your phone or TV to the Pi;
+`/speedtest seedbox` gives a speedtest.net result link of the seedbox that ends in a number.
 
 <details>
 <summary><b>Details</b></summary>
@@ -2028,6 +2030,25 @@ random part, so nobody can guess it, and the port is closed again afterwards.
 - With `MEDIA_HOST` set, the page measures the Pi, not the media PC.
 - From outside your home the page isn't reachable (nothing is opened to the internet). For outside
   viewers, the home line's upload from `/speedtest` is the number that counts.
+
+**`/speedtest seedbox`: a speedtest.net link of the seedbox** (`seedbox_speed.py`)
+
+Some tracker sign-up forms want a speedtest.net result of your seedbox and refuse the
+`speedtest.net/result/c/<long code>` links that Ookla's own command-line tool gives. This test gives
+`https://www.speedtest.net/result/<number>` (and the same with `.png` for a picture of it).
+Buttons: 🛡 VPN & network → ☁️ Seedbox speed test, or ☁️ Seedbox link under a `/speedtest` result
+(shown only when the seedbox's SSH login is set up). It asks first (☁️ Run it / ✖️ Cancel), since the
+test fills the seedbox's line for about a minute.
+
+- It logs in over the seedbox sync's SSH login (`scripts/seedbox/seedbox.env`), makes a temporary
+  folder there, downloads `speedtest.py` from sivel/speedtest-cli v2.1.3 on GitHub, checks its SHA-256
+  against the copy pinned in `seedbox_speed.py` (a changed file is never run), runs one test with
+  `--share` and deletes the folder. Nothing is installed or left behind, and no licence is accepted.
+- The speeds come from a Python test, so on a very fast seedbox they come out lower than Ookla's own
+  app shows. The link is a real speedtest.net result all the same.
+- Links of the `/result/i/<number>` kind seem to come only from the Speedtest phone app; no
+  command-line tool we know of makes one.
+- Setting: `SEEDBOX_SPEEDTEST_SECONDS` (180), the time limit on the seedbox.
 
 **CPU:** nothing while idle. During an internet test, curl uses part of one core for about
 40 seconds. The device page uses Python's built-in web server and sends plain zeros: well under a
