@@ -84,7 +84,8 @@ sudo bash pi/scripts/fix-plex-mergerfs.sh --apply            # fix boot order, r
 sudo bash pi/scripts/fix-plex-mergerfs.sh --apply --recover  # …and move hidden downloads into the pools
 ```
 
-With `--apply` it makes Docker wait for the pools at boot, adds `allow_other` to the pool's fstab
+With `--apply` it makes Docker wait for the pools at boot (not when they are automounts: an app that opens one
+too early then waits by itself), adds `allow_other` to the pool's fstab
 entry if it's missing (after a backup), and recreates the two containers. Settings by environment
 variable: `POOLS`, `REPO`, `PLEX_DIR`, `QBIT_DIR`.
 

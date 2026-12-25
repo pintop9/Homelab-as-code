@@ -44,6 +44,7 @@ This folder contains the Raspberry Pi Telegram bot:
 - `menu.py` (`/menu`: every slash command as a button, typed-text prompts, ⭐ recent, bottom keyboard, Telegram's "/" list; section 0)
 - `media_profile.py` (release parsing + 🎯 My system scoring, `/avprofile`)
 - `fixer.py` (`/fix`: Hermes health check and error explanations, error capture, live log, self-test, update / restart / rollback)
+- `rescue.py` (🛟 rescue mode: a small stand-in that answers `/fix` when the bot can't start)
 - `deploynews.py` (`/whatsnew`: the "what's new" summary after each auto-update)
 - `updates_view.py` (`/updates`: safe container updates: last run, what was updated or rolled back, log, images)
 - `torrent2.py` (`/dl`, qBittorrent + Jackett integration)
@@ -72,6 +73,7 @@ This folder contains the Raspberry Pi Telegram bot:
 - `media_host.py` (no command: where the media containers and drives are. With `MEDIA_HOST` set the bot manages a second machine over SSH; main README → "Media on a second machine")
 - `ghrunners.py` (`/ghr`: your self-hosted GitHub Actions runners, online or not, each one's last job, the failed step's log; section 22)
 - `uplink.py` (`/uplink`: the Pi's way out: router, internet, DNS, tunnel, packet loss; incident reports, tunnel self-heal, outside heartbeat; section 25)
+- `tunneltrace.py` (no command: when the tunnel's connections die, records where on the way data gets lost; section 25)
 - `features.py` (`/features`: switch parts of the bot you don't use, like the seedbox, and the repo's CI settings on or off; section 23)
 - `rootsteps.py` (`/steps`: root steps a merge needs on the Pi or the PC, run with one tap, `.env` lines to add; section 24)
 - `pcpower.py` (`/pc`: PC and WSL status, start/restart/stop Hermes WSL, also when WSL is stuck; Hermes offline → ▶️ Wake button; switch OS, restart, shut down; a PC that is on but whose OS isn't set up yet (no SSH) is shown as on, with the set-up step; section 16)
@@ -590,6 +592,7 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
 | `WATCH_POLL_MINUTES` | `30` | How often followed shows are checked (min 5). |
 | `WATCH_GRACE_MINUTES` | `30` | Wait this long after an episode airs before searching. |
 | `WATCH_MIN_SEEDERS` | `3` | Lower than `/dl` — brand-new episodes have few seeders. |
+| `WATCH_EARLY_HOURS` | `24` | A release uploaded more than this many hours before the episode aired is left out: it is a fake. |
 | `WATCH_MAX_TRIES` | `96` | Give up on an episode after this many failed checks (~2 days). |
 | `WATCH_MAX_PER_POLL` | `3` | Max episodes grabbed per show per check. |
 | `WATCHLIST_DEFAULT_QUALITY` | `1080p` | Default quality for `/follow`. |
@@ -615,16 +618,17 @@ that can't be found right now is handed to the follower, which keeps retrying on
 
 ### New-video alerts (🎬 in /alerts)
 
-"📺 Ready to watch" goes out once **Plex and Jellyfin list the file**, usually within a minute of
-the import (`ready_watch.py`):
+"📺 Ready to watch" goes out as soon as **Plex or Jellyfin lists the file** (it plays there then),
+usually within a minute of the import (`ready_watch.py`):
 
 1. Every `READY_ARR_POLL_SECONDS` (default `60`) the bot reads Sonarr's and Radarr's history; each new
    import names the file it just put in the library (no webhook to set up).
 2. Plex scans just that folder and Jellyfin is told about the path, right away.
-3. Every `READY_POLL_SECONDS` (`20`) the bot checks Plex's and Jellyfin's newest items until both list the file, then sends the
-   message with ✅ per server and how long it took after the import. Not listed after
-   `READY_RESCAN_SECONDS` (`120`): one more scan. Still not after `READY_MAX_WAIT_SECONDS` (`900`):
-   the message goes out with ⚠️ next to the server that doesn't have it.
+3. Every `READY_POLL_SECONDS` (`20`) the bot checks Plex's and Jellyfin's newest items. The first one
+   that lists the file sends the message, with ✅ per server that has it, ⏳ for one still adding it,
+   and how long it took after the import. Not listed after `READY_RESCAN_SECONDS` (`120`): one more
+   scan. A server that still doesn't list it after `READY_MAX_WAIT_SECONDS` (`900`) gets one short
+   ⚠️ warning; listed nowhere by then, the message goes out with ⚠️ next to each server.
 4. Episodes of one show imported within `READY_GROUP_SECONDS` (`45`) are one message.
 
 Servers checked: `READY_SERVERS=auto` (every one with a key: `PLEX_TOKEN`, `JELLYFIN_API_KEY`).
@@ -694,6 +698,16 @@ Needs `TELEGRAM_ALLOWED_USER_ID` (owner only).
   newest code back. A second ⏪ goes one update further back.
 - Restart re-executes the bot process itself (works with systemd, tmux or start.sh), and the bot
   messages you "✅ Bot is back" with the build it's running.
+- **🛟 Rescue mode** (`rescue.py`): when the bot crashes while it starts (a module that doesn't load,
+  a bad setting, an error before it polls Telegram), a small stand-in takes its place, so Telegram still
+  works. It messages you once per error ("🛟 Rescue mode: the bot couldn't start", what failed and where);
+  `/fix` or any message shows 📜 Log · 🔁 Restart · ⏪ Rollback (the same one update back as above).
+  Every `RESCUE_RETRY_MINUTES` (default 15, 0 = never) it tries the real bot again by itself, and you
+  get "✅ Bot is back" once it starts. Only a crash in the first `RESCUE_WINDOW` seconds (default 300)
+  of a run comes here; later crashes are restarted by systemd as before. A deploy that ends in rescue
+  mode counts as broken, and the deploy's health check rolls it back (`scripts/deploy_health.py` reads
+  `rescue_state.json`). A syntax error in `gsbot2.py` itself can't be caught (Python reads the whole file
+  first): CI's compile check and that rollback cover it. `RESCUE=off` switches it off.
 
 ### State/metadata files (optional)
 
@@ -803,7 +817,7 @@ sudo systemctl restart gsbot
 The bot's job is telling you when a drive is missing, so **nothing about the drives may stop it**:
 - `gsbot.service` depends on nothing but the network: no drives, no Docker, no VPN. It restarts
   itself every 10 s, forever, if it ever stops. Old drop-ins that made it wait for drives are disabled.
-- Docker still waits for the mergerfs pools at boot, but **starts without them** if one is missing
+- Docker still waits for the mergerfs pools at boot (until `/steps` → `pi-fast-boot`, which lets Pi-hole, the VPN and the tunnel start before the big drives), but **starts without them** if one is missing
   (it used to *require* them, so a missing drive also stopped Pi-hole, the VPN and everything else).
 - Drives in `/etc/fstab` without `nofail` can make the Pi hang at boot when unplugged, before the bot
   even starts. The script lists them; `--fix-fstab` adds `nofail` (backup first).
@@ -1091,15 +1105,17 @@ Any answer, even a login page or an error, means it's alive. While everything an
 does: five tiny web requests, no Docker calls.
 
 It only counts an app as frozen when its container is running, isn't paused by the stream guard,
-isn't a part-time container from `/schedule`, and has been up for 5 minutes. Jackett also needs the
-VPN healthy, because the VPN guard (`/vpn`) handles Jackett when the VPN is the problem.
+isn't a part-time container from `/schedule`, and has been up for 5 minutes. Nothing is restarted in
+the Pi's first 15 minutes (`FREEZE_BOOT_QUIET`): after a power cut Jellyfin took about 10 minutes to
+answer. A container's age is counted on the Pi's uptime too, because the Pi's clock jumps at its first
+time sync after a power cut. Jackett also needs the VPN healthy, because the VPN guard (`/vpn`) handles Jackett when the VPN is the problem.
 
 | Case | What happens |
 |---|---|
 | 3 checks in a row with no answer | restart, then wait up to 2 minutes for it to answer, and one message with the result |
 | Frozen again within 6 hours | no second restart, one message with 🔄 Restart now and 📜 Logs |
 | 3 or more apps frozen together | no restarts (the Pi itself is the likely cause), one message pointing to `/diag` and `/top` |
-| Stopped, paused, missing or still starting | left alone (`/diag` reports stopped containers) |
+| Stopped, paused, missing, still starting or the Pi just started | left alone (`/diag` reports stopped containers) |
 
 Every message also goes into `/alerts` → 📜 History. Settings are in `.env.example` (`FREEZE_*`);
 `FREEZE_WATCH=off` turns it off, `FREEZE_SKIP=jellyfin` leaves one app alone.
@@ -1857,7 +1873,7 @@ sudo bash scripts/ci/install-pi-runner.sh
 It asks for a one-time token: GitHub → the repo → Settings → Actions → Runners → **New self-hosted
 runner** → the value after `--token`. The runner is its own user (`ghrunner`): no sudo, no Docker, no
 access to your home folder, so it never sees `.env` or the bot's state, and it never touches the live
-bot. PRs from forks and any other workflow are refused by a root-owned hook on the runner (`/etc/gsbot-ci/job-started.sh`), not by the workflow file a PR could edit. After upgrading the bot's libraries: `sudo bash scripts/ci/install-pi-runner.sh --refresh`. The same runner also runs the scripts tests and picc's tests; the AI review gate has its own Pi runner (README → "PR tests on the Pi").
+bot. PRs from forks and any other workflow are refused by a root-owned hook on the runner (`/etc/gsbot-ci/job-started.sh`), not by the workflow file a PR could edit. After upgrading the bot's libraries: `sudo bash scripts/ci/install-pi-runner.sh --refresh`. The same runner also runs the scripts tests and picc's tests, and while the PC is away a PR's `helm`, `terraform` and `compile` checks; the AI review gate has its own Pi runner (README → "PR tests on the Pi").
 Undo: `--remove`.
 
 </details>
@@ -2177,6 +2193,7 @@ latest clean-ups, from either way, under **🕘 Recent clean-ups**.
     there stays where it was. Left alone: two Sonarr shows, several downloads in one folder, the Pi's
     qBittorrent off. The join is remembered in `show_folders_state.json`, and new downloads (the renamer's
     show folders, the seedbox sync's show grabs) go into the show's existing folder (`showfolders.py`).
+    A show of another year with the same title keeps its own folder.
   - A delete only removes files still the size they were in the list; Plex and Jellyfin rescan after.
   - Site tags: files and folders whose names carry `www.UIndex.com -`, `[uindex]`, `[EZTVx.to]`, `【…】` and the
     like (the renamer's `strip_site_tags`) are listed by their new name with only the part that changes
@@ -2325,7 +2342,7 @@ Undo: Nothing to undo: it only restarts the service
   🧰 More tools → 🔐 Root steps (or `/steps`) is the overview.
 - **The overview (`/steps`):** only what is still to do, grouped by machine (🍓 Pi, 🪟 Windows, 🐧 WSL,
   🎮 Omarchy, 🖐 Yours for by-hand steps and `.env` settings), each with a number, when it was asked, and
-  a few words when it failed last time or was started and no result came back. Tap the number for its
+  a few words when it failed last time, didn't run, or was started and no result came back. Tap the number for its
   card. A step goes on the list before its message is sent, so one whose message couldn't go out
   (Telegram or the line was down) is still there, marked as not told. A step leaves the list by itself once it ran fine after it was asked, when nothing it installs
   changed since it last ran fine, or when the list no longer has it; the screen says once what it took
@@ -2383,13 +2400,19 @@ another list path.
 - **Where it reads:** the uplink monitor (`monitoring/uplink/exporter.py`, container
   `uplink-exporter`, role `monitoring`), once a minute. With monitoring off the screen says so.
 - **Incidents:** three bad checks in a row open one (`UPLINK_BAD_ROUNDS`), two good ones close it.
+  A clock set after a power cut moves an open incident's start with it, so its length stays true.
   You get a short message when it opens, if Telegram can be reached, and a report when it is over:
   from when to when, the worst state, how many packets were re-sent, how long the tunnel had no
   connection. A report that can't be sent yet is kept and sent once it can.
 - **Self-healing:** when the tunnel holds no connection for 5 minutes (`UPLINK_HEAL_AFTER`) although
-  router, internet and DNS work, cloudflared is stuck and the bot restarts it, at most once per 30
-  minutes (`UPLINK_HEAL_QUIET`); `UPLINK_HEAL=off` stops that. ♻️ **Restart tunnel** does the same by
-  hand, after asking. Nothing else is restarted: a bad line isn't fixed by restarting things on the Pi.
+  router, internet and DNS work and the line is fine (under 5% of packets sent again, 80% or more of the internet checks answered), cloudflared is stuck and the bot restarts it, at most once per 30
+  minutes (`UPLINK_HEAL_QUIET`); `UPLINK_HEAL=off` stops that. The 5 minutes are what the bot saw itself, so a
+  clock correction after a power cut doesn't count, and nothing is restarted in the Pi's first 10 minutes.
+  ♻️ **Restart tunnel** does the same by hand, after asking. Nothing else is restarted: a bad line isn't fixed by restarting things on the Pi.
+- **Tunnel recorder** (`tunneltrace.py`, `TUNNEL_TRACE=off` stops it): when two or more of the tunnel's connections get stuck, or all
+  are gone for 30 seconds (a restart is over sooner), it saves for about two minutes what each connection does and how many pings every step on the way answers (router,
+  provider, Cloudflare; `1.1.1.1` and `8.8.8.8` to compare), and once more when the tunnel is well again. One file per incident in
+  `/opt/logs/tunnel-trace`. Loss that starts at a step and stays to the end is real; one slow step in the middle is not.
 - **Outside heartbeat:** the Pi can't tell you that it has no internet. Make a check at a
   dead-man's-switch service such as healthchecks.io (period 5 minutes, grace 10), put its ping
   address in `.env` as `UPLINK_HEARTBEAT_URL=` and restart the bot. The bot pings it every 5 minutes

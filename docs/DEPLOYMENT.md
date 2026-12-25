@@ -23,7 +23,9 @@ Cloudflare Tunnel route and an HMAC signature. The receiver is not a shell endpo
 starts `scripts/pi-deploy.sh`.
 
 If a push, tunnel, or GitHub notification is missed, the receiver checks `origin/main` roughly
-every 5 minutes and deploys when the Pi is behind. It is safe to leave both paths enabled.
+every 5 minutes and deploys when the Pi is behind. It also finishes a deploy that was cut off after its
+pull (a power cut): the code is then at `main` but `~/.local/state/pi-deploy-applied` isn't. That takes
+two checks in a row, so a deploy you run by hand isn't doubled. It is safe to leave both paths enabled.
 
 ## Before a merge
 
@@ -111,7 +113,7 @@ the rejected commit to run again.
 
 `scripts/deploy_health.py` snapshots the containers and bot that were running before the deploy.
 After an update it watches the same services for up to 3 minutes. If a previously running service
-is gone, crash-looping, unhealthy, or the bot is down, `pi-deploy.sh` restores the previous commit,
+is gone, crash-looping, unhealthy, or the bot is down or only in its rescue mode, `pi-deploy.sh` restores the previous commit,
 restarts the old definition, and records the new commit as rejected.
 
 Configure the behavior in the Pi's `.env`:
