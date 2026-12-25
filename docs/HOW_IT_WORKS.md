@@ -101,7 +101,7 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `scripts/install-auto-update.sh` | Installs `pi-github-webhook.service`, which runs `pi-deploy.sh` on each merge (with a 5-minute fallback check) |
 | `scripts/install-ci-switch.sh` | Installs `pi-ci-switch.timer`, which runs `ci_switch.py` every 10 minutes: moves GitHub-runner checks to the PC, and Codex review to the Pi, while they're out; the scripts check to NpuLaptop while it's online, else to the PC (with the `secrets` and `lists` checks) |
 | `scripts/install-healthchecks-ping.sh` | Installs `healthchecks-ping.timer`, which runs `healthchecks-ping.sh` every 5 minutes: pings your Healthchecks.io check, so you hear when the Pi itself is down (URL from `scripts/gsbot/.env`) |
-| `scripts/install-inotify-limits.sh` | Raises the inotify limits (`/etc/sysctl.d/90-media-inotify.conf`) so Jellyfin and Plex can watch every media folder, and restarts Jellyfin. Also a `/steps` row. |
+| `scripts/install-inotify-limits.sh` | Raises the inotify limits (`/etc/sysctl.d/90-media-inotify.conf`) so Jellyfin and Plex can watch every media folder. Restarts Jellyfin only when it started before the limits were raised, and not while it records or plays (the next run does it). Also a `/steps` row. |
 | `scripts/install-swap.sh` | Doubles the Pi's compressed swap (zram) to 4 GB: a drop-in in `/etc/rpi/swap.conf.d/` for every boot, plus one more zram device right away, without a reboot. Run from the bot's `/steps` (`pi-swap`); `--status` shows the size, `--remove` goes back to the default at the next reboot. |
 | `pc/auto-update.sh` | The PC's auto-update (Omarchy and WSL): fast-forwards its repos to `main` every 5 minutes (timer from `pc/install-auto-update.sh`) |
 | `pc/auto-update.ps1` | The same for a repo Windows uses itself: fast-forwards it every 5 minutes (Task Scheduler task from `pc/install-auto-update.ps1`) |
@@ -155,7 +155,7 @@ auto-update) starts exactly this machine's containers.
 | `vpn` | `vpn` | gluetun |
 | `dns` | `dns` | Pi-hole |
 | `ai-memory` | `hermes` | kagent-db (Postgres + pgvector) |
-| `monitoring` | `monitoring` | Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter (README → "Monitoring") |
+| `monitoring` | `monitoring` | Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter, status-page (README → "Monitoring") |
 
 `resolve_roles` adds what a role needs (downloader brings vpn). A machine set up before roles
 existed gets its roles recorded once by `pi-deploy.sh` from what is actually running, so nothing
@@ -205,6 +205,7 @@ cap and a CPU weight (Plex is never capped and gets the highest weight), and log
 | `ci-runners` | monitoring | bridge | 127.0.0.1:9102 | The repo's CI runners and jobs from GitHub's API ("CI runners" dashboard) |
 | `seedbox-exporter` | monitoring | bridge | 127.0.0.1:9103 | The seedbox sync's state file as numbers ("Seedbox" dashboard) |
 | `uplink-exporter` | monitoring | host | 127.0.0.1:9104 | Probes the router, the internet, DNS, the tunnel and Jellyfin's public address every 30 s; `/metrics` for the "Uplink" dashboard, `/status` (JSON) for tools |
+| `status-page` | monitoring | host | 127.0.0.1:9105 | The public status page: the Pi, disks, network, apps and build runners, figures only, from VictoriaMetrics through a fixed list of queries. Reaches the internet only through a Cloudflare Tunnel rule (README → "Public status page") |
 
 App data lives in `/mnt/HDD/appdata/<app>`; media lives on mergerfs pools under `/storage`.
 

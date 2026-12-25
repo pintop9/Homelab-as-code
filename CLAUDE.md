@@ -25,6 +25,8 @@ A Raspberry Pi home media server kept as code:
   token from `scripts/gsbot/.env`, never printed); its `pi_ci_*` metrics are checked by `scripts/tests/test_ci_runners.py`.
   `seedbox/exporter.py` (container seedbox-exporter, :9103) reads the seedbox sync's `state.json` for `dashboards/seedbox.json`;
   every `pi_seedbox_*` the dashboard uses must be in its `METRICS` (`scripts/tests/test_monitoring.py`).
+  `status/server.py` (container status-page, host network, 127.0.0.1:9105) is the public status page: figures only, through the fixed
+  `QUERIES` list, nothing a visitor sends is read; never add addresses, machine names, paths or library contents to it.
   `uplink/exporter.py` (container uplink-exporter, host network, 127.0.0.1:9104) probes the router, the internet, DNS, the tunnel and
   Jellyfin's public address for `dashboards/uplink.json`; its `classify()` decides the state, and `/status` gives the same as JSON.
 - `helm/pi-stack/`: the same stack as a Helm chart. When you change a service in `docker-compose.yml`,

@@ -127,7 +127,7 @@ flowchart TB
 
 | Layer | What |
 |---|---|
-| Containers | Gluetun, qBittorrent, Jackett, FlareSolverr, Sonarr, Radarr, Bazarr, Plex, Jellyfin, Kometa, watchsync, cloudflared, Pi-hole, kagent-db, Watchtower, socket-proxy, and with the monitoring role Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter |
+| Containers | Gluetun, qBittorrent, Jackett, FlareSolverr, Sonarr, Radarr, Bazarr, Plex, Jellyfin, Kometa, watchsync, cloudflared, Pi-hole, kagent-db, Watchtower, socket-proxy, and with the monitoring role Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter, status-page |
 | Host services | gsbot, deploy webhook + auto-update, seedbox-sync, pc-remote, Samba, weekly maintenance, Pi-hole backup, Pi-hole list check, picc |
 | CI | two self-hosted runners: `pi` (tests on the Pi) and `pi-gate` (AI review and merge gate) |
 | Storage | OS on the SD card; data on USB drives, shows and movies on mergerfs pools under `/storage` |
