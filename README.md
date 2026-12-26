@@ -1717,7 +1717,7 @@ One page anyone can open, with no login: is the Pi up, how busy and how warm it 
 
 ### 📅 Weekly maintenance and safe updates
 
-Every Sunday at 03:00 the Pi upgrades packages, updates images, prunes Docker (old images, build cache), checks drives and frees space on the SD card (old logs into an archive, caches, the journal). `scripts/safe-update.sh` can update containers one at a time and roll back a broken one.
+Every Sunday at 03:00 the Pi upgrades packages, updates images, prunes Docker (old images, build cache), checks drives and frees space on the SD card (old logs into an archive, caches, the journal). The containers are updated by the **rolling update**: `scripts/safe-update.sh` updates them one at a time, checks each and rolls a broken one back. To go back to updating all at once, put `SAFE_UPDATE=no` in `/etc/default/pi-weekly-maintenance`.
 
 <details>
 <summary><b>The cron job and safe updates</b></summary>
@@ -1798,10 +1798,12 @@ stops there (everything after it keeps its current image), and you get a Telegra
   Pi-hole, the VPN's public IP is not your home IP (gluetun), the tunnel registered and
   `https://jellyfin.<domain>/health` answers (cloudflared). Updating gluetun also recreates and checks
   qBittorrent, Jackett and FlareSolverr.
-- **Off unless you choose it.** The weekly script asks when you run it by hand:
-  `sudo bash scripts/pi-weekly-maintenance.sh` → "Use safe mode? [y/N]". The Sunday cron run has no one
-  to ask, so it keeps the normal update. Always on (cron too): `SAFE_UPDATE=yes` in the script's
-  settings (`/etc/default/pi-weekly-maintenance`), or run it with `--safe`. Never ask: `SAFE_UPDATE=no` / `--no-safe`.
+- **On by default.** The Sunday run has no one to ask, so it uses the rolling update (this script, one
+  container at a time). Run by hand (`sudo bash scripts/pi-weekly-maintenance.sh`) it asks
+  "Use safe mode? [Y/n]": Enter, or no answer in 2 minutes, means yes. **To go back to updating everything
+  at once**, put `SAFE_UPDATE=no` in `/etc/default/pi-weekly-maintenance` (or run it with `--no-safe`).
+  Force it on: `SAFE_UPDATE=yes` / `--safe`. The all-at-once way only updates services that are running
+  (a parked qBittorrent or Kometa outside its hours stays off), as `safe-update.sh` does.
 - **On its own:** `sudo bash scripts/safe-update.sh` (all), `--dry-run` (show the order, change nothing),
   `--only "sonarr radarr"`, `--status` (last run and the image each service runs),
   `--rollback <service>` (put back the image it ran before its last safe update).
@@ -1894,9 +1896,9 @@ One script turns a fresh SD card into a working Pi: packages, drives, Docker, fi
 ##### `pi-weekly-maintenance.sh`
 - Full `apt update + upgrade + dist-upgrade + autoremove`
 - Pull images from Compose file, extra list, and all running containers
-- `docker compose pull && up -d --remove-orphans` (rolling zero-downtime update), or **safe mode**
-  (below) when you choose it
-- Docker prune: stopped containers, images and build cache unused for 7 days, unused networks
+- **Safe mode** (below, the default; one container at a time, checked, rolled back when broken), or with
+  `SAFE_UPDATE=no` `docker compose pull && up -d --remove-orphans` for the running services at once
+- Docker prune: stopped containers that are not part of the compose stack (qBittorrent, Kometa stay), images and build cache unused for 7 days, unused networks
 - fstab drive mount verification + auto-remount
 - SD card clean-up: old rotated logs and runner diagnostic logs gzipped into `/opt/logs/archive`, `apt-get clean`,
   journal capped at 200 MB, pip caches and old crash reports deleted, the 3 biggest files reported

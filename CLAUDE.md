@@ -13,7 +13,7 @@ A Raspberry Pi home media server kept as code:
 - `scripts/`: rebuild (`pi-recovery-setup.sh`) and weekly maintenance scripts. `pi/scripts/` only
   holds `fix-plex-mergerfs.sh`.
   `scripts/safe-update.sh` updates containers one at a time with checks and rollback (state in
-  `/opt/logs/safe-update/*.json`); the weekly script asks to use it when run by hand.
+  `/opt/logs/safe-update/*.json`); the weekly script uses it by default (asks when run by hand, default yes; `SAFE_UPDATE=no` goes back to the old update).
 - Start-up: `scripts/install-fast-boot.sh` (root, `/steps` row `pi-fast-boot`) lets Docker start before the media drives and gives
   Plex and Jellyfin the CPU first (`scripts/boot/`, copied to `/usr/local/lib/pi-boot`; start times in `/var/log/pi-boot`).
 - Roles: each machine runs one or more roles (`scripts/roles.sh`, chosen with `./install.sh`, stored as
