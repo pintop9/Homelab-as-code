@@ -496,7 +496,9 @@ flowchart TB
     cmp -- yes --> prep["clear old containers and<br/>ports in the way"] --> up["docker compose up -d"]
     cmp -- no --> reat
     up --> reat["restart anything still on an old gluetun"]
-    reat --> kom{"libraries.yml changed?"} -- yes --> apply["config/kometa/apply-config.sh"]
+    reat --> mon{"status page or exporter<br/>file changed?"}
+    mon -- yes --> mrest["docker restart that one"] --> kom{"libraries.yml changed?"} -- yes --> apply["config/kometa/apply-config.sh"]
+    mon -- no --> kom
     kom -- no --> rs
     apply --> rs{"bot code changed and bot<br/>not already on this commit?"}
     rs -- yes --> restart["sudo systemctl restart gsbot"]

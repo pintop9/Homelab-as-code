@@ -360,8 +360,10 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   **full-season packs first** (exact season → multi-season ranges → complete series). If no
   pack exists, it falls back to that season's single episodes. `/dl ted lasso s03` skips the
   season question.
-- **Search heartbeat** — all indexers are queried in parallel and the message updates every
-  few seconds with elapsed time, per-indexer status (⏳/✅/➖/⚠️) and results found so far.
+- **Search card** — all sites are asked at once and the card updates every few seconds: how many of
+  them answered, one line per site (⏳ waiting, ✅ torrents found, ➖ nothing, ⚠️ no answer) and the total. A
+  torrent that is on two sites counts once in the total; the card says how many were repeats.
+  Sites come from `JACKETT_INDEXERS` + `JACKETT_FALLBACK_INDEXERS`, plus the private ones set up in Jackett.
   **⚡ Show results now** stops waiting for slow indexers; **❌ Cancel search** aborts.
 - **Picking results (multi-select)** — tap a result's **tracker name** to add it to your list
   (✅); tap it again to remove it. The selection survives paging, so a 3-movie franchise is
