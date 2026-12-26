@@ -946,6 +946,14 @@ the actual `git fetch` and fast-forward itself; GitHub never receives SSH access
 - Deploy runs as the normal repository owner and uses the existing safe `pi-deploy.sh` checks,
   including refusal on local tracked edits, fast-forward-only updates, compile checks and Telegram notices.
 - The old `pi-auto-update.timer` is removed by the installer, and its failed state is cleared.
+- **A deploy that hangs ends by itself.** Each `docker compose up` gets 20 minutes (`PI_DEPLOY_UP_SECONDS`);
+  after that the health check and rollback below decide. The receiver stops a whole deploy after 45 minutes
+  (`PI_DEPLOY_MAX_SECONDS`), tells you on Telegram and tries again an hour later or on the next push.
+- **One deploy at a time:** one you start by hand waits for the webhook's (and the other way round), then
+  runs from the top. After 15 minutes of waiting it gives up with exit code 4.
+- **The bot's service** starts the bot again after every crash once it has the unit from
+  `sudo bash scripts/gsbot/install-service.sh --unit-only` (also in the bot's `/steps`; the bot isn't
+  restarted). Undo: the same script with `--restore-unit`.
 - **Status page and exporters:** when one's Python file changed, the deploy restarts just that container,
   because it keeps running the old file until then. The health check watches it too.
 - **Health check and rollback** (`scripts/deploy_health.py`): after an update that recreated containers,

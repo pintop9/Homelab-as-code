@@ -823,6 +823,9 @@ sudo bash scripts/gsbot/install-service.sh          # add --fix-fstab to also fi
 sudo systemctl restart gsbot
 ```
 
+Only the service file, without a restart and without touching Docker or fstab: `--unit-only` (also in `/steps`).
+Undo: `--restore-unit` puts the newest saved one back.
+
 The bot's job is telling you when a drive is missing, so **nothing about the drives may stop it**:
 - `gsbot.service` depends on nothing but the network: no drives, no Docker, no VPN. It restarts
   itself every 10 s, forever, if it ever stops. Old drop-ins that made it wait for drives are disabled.

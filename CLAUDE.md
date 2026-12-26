@@ -36,6 +36,7 @@ A Raspberry Pi home media server kept as code:
 - `hermes/`: the Hermes AI agent. Setup: `hermes/install.sh` (Linux), `hermes/wsl/install.ps1` (Windows, WSL 2),
   `hermes/terraform/` (cluster part as code).
 - `scripts/gsbot/`: the Telegram bot (python-telegram-bot). `gsbot2.py` is the entry point.
+  Its systemd unit comes from `install-service.sh` (`--unit-only`, `/steps` row `pi-bot-service`: just the unit, never restarts the bot).
 - Health check-up: `scripts/health_sweep.py` (read-only: every container's state and grouped log errors,
   failed services, bot tracebacks, journal errors, pools, disks, the uplink's state and incidents; `--json` for tools). The bot
   runs it once a day and messages only what is new (`scripts/gsbot/checkup.py`). Known-harmless lines go
@@ -98,7 +99,8 @@ a fake token a test needs goes in that file's allowlist.
 
 Merges to `main` deploy automatically: a GitHub webhook runs `scripts/pi-deploy.sh` on the Pi within seconds, with a 5-minute check as backup
 (`scripts/install-auto-update.sh`, README → "Auto-update the Pi on merge"). After the update `scripts/deploy_health.py` checks
-that what ran before still runs (a changed status page or exporter file restarts that container first); if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`). Then `scripts/pihole_check.py` checks Pi-hole still
+that what ran before still runs (a changed status page or exporter file restarts that container first); if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`). One deploy runs at a time (a lock on the repo folder; a second one waits), each `docker compose up`
+gets 20 minutes and a whole deploy 45, then it's stopped and counts as failed. Then `scripts/pihole_check.py` checks Pi-hole still
 answers, blocks an ad domain and has every list in `config/pihole/adlists.txt` loaded (`PI_DEPLOY_PIHOLE_CHECK=on|report|off`), and times a cached and a new lookup against the last 10 deploys (a slowdown
 only alerts, `PI_DEPLOY_PIHOLE_SPEED=on|off`). Each deploy also adds any domain in `config/pihole/allowlist.txt`
 missing from Pi-hole's allowlist (`scripts/pihole-allowlist.sh`; only adds, never removes). Keep changes deployable: bot code must compile,
