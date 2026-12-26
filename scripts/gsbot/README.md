@@ -88,6 +88,7 @@ This folder contains the Raspberry Pi Telegram bot:
 - `scheduler.py` (`/schedule`: part-time containers run only in their time window, section 12b)
 - `vpn.py` (`/vpn`: VPN status for downloads, change location, reconnect, leak guard, disconnect/reconnect alerts; see the main README)
 - `freezewatch.py` (no command: restarts Sonarr, Radarr, Jackett, Jellyfin or Plex once when it runs but stops answering, and tells you; section 9c)
+- `freezeguard.py` (no command: restarts the bot itself when it hangs, and repeats start-up jobs that failed; section 9c)
 - `wa_report.py` (no command: prints the 📡 Status snapshot or the downloads in WhatsApp's formatting for the WhatsApp bot's `!pi` / `!downloads`. Read-only: `python wa_report.py status|downloads`)
 - `whatsapp_watch.py` (`/whatsapp`: a message each time the WhatsApp bot restarts, with why; restarts it when it freezes or systemd gave up, at most 3 times in 6 h; section 9c)
 - `dnsguard.py` (`/dns`: is Pi-hole answering, blocking and up to date; alerts when the container runs but DNS is broken, section 9b)
@@ -426,6 +427,9 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     Subtitles follow their episode (language tag kept); samples, .nfo and images are left alone.
   - Auto-rename only touches torrents that finish after it is turned on, never your existing
     library. You get one message per show with ↩️ Undo.
+  - If qBittorrent or a lookup fails halfway, the rest is tried again after 5 minutes, 15 minutes, 1 hour
+    and 4 hours; files already renamed keep their names. After 5 failed tries it's left as it is, with one
+    message to you.
   - Sonarr's and Radarr's grabs (categories `tv-sonarr`, `radarr`, …) are never auto-renamed:
     they import from where qBittorrent saved them, and a moved file makes them fail with
     "Unable to Import. Path matches client base download directory".
@@ -631,12 +635,14 @@ that can't be found right now is handed to the follower, which keeps retrying on
 usually within a minute of the import (`ready_watch.py`):
 
 1. Every `READY_ARR_POLL_SECONDS` (default `60`) the bot reads Sonarr's and Radarr's history; each new
-   import names the file it just put in the library (no webhook to set up).
+   import names the file it just put in the library (no webhook to set up). A history that can't be read
+   is read again the next round, so no import is missed (up to 250 at once; the folder scan finds the rest).
 2. Plex scans just that folder and Jellyfin is told about the path, right away.
 3. Every `READY_POLL_SECONDS` (`20`) the bot checks Plex's and Jellyfin's newest items. The first one
    that lists the file sends the message, with ✅ per server that has it, ⏳ for one still adding it,
    and how long it took after the import. Not listed after `READY_RESCAN_SECONDS` (`120`): one more
-   scan. A server that still doesn't list it after `READY_MAX_WAIT_SECONDS` (`900`) gets one short
+   scan. A scan the server didn't take (starting up, unreachable) is repeated up to 3 times, that far
+   apart. A server that still doesn't list it after `READY_MAX_WAIT_SECONDS` (`900`) gets one short
    ⚠️ warning; listed nowhere by then, the message goes out with ⚠️ next to each server.
 4. Episodes of one show imported within `READY_GROUP_SECONDS` (`45`) are one message.
 
@@ -1131,6 +1137,16 @@ time sync after a power cut. Jackett also needs the VPN healthy, because the VPN
 
 Every message also goes into `/alerts` → 📜 History. Settings are in `.env.example` (`FREEZE_*`);
 `FREEZE_WATCH=off` turns it off, `FREEZE_SKIP=jellyfin` leaves one app alone.
+
+**The bot itself** (`freezeguard.py`): when the bot hangs (no command, alert or job runs) for
+`GSBOT_FREEZE_MINUTES` (10, at least 3), it writes what every thread was doing to the log
+(`journalctl -u gsbot`) and exits, so systemd starts it again. You get one message about it. The command
+it hung on isn't run a second time. Waiting for the internet at start-up, a slow shutdown and long file
+copies don't count as hanging. `GSBOT_FREEZE_GUARD=report` only writes the log, `off` turns it off.
+
+Small jobs that run once when the bot starts (the "/" command list, "Bot is back", the first key check,
+the Plex watchlist setup, picking up Hermes jobs, closing old chat bars) are tried again after 1, 5 and
+15 minutes when they fail.
 
 ---
 
@@ -2160,6 +2176,8 @@ the first piece arrives the file is empty data with a video name.
   (`BROKEN_AUTO_RECHECK=0` only reports). A file qBittorrent doesn't have but Sonarr or Radarr does
   gets a 🗑 Re-download button: after you confirm, Sonarr/Radarr deletes that one file and searches
   again. Anything else is listed with its name.
+- While the Pi's qBittorrent is off on purpose (`/schedule`), it isn't asked. A broken file found then is
+  reported as such, and looked at, re-checked and reported again once qBittorrent is back.
 - When a broken file reads fine again, Jellyfin rescans (`JELLYFIN_API_KEY`) and Plex scans its folder.
 - One message when new broken files turn up. `/brokenfiles` (📺 Watch → 🩹 Broken files) lists them,
   says when the whole library was last checked, and has 🔍 Check the whole library. `BROKEN_CHECK=0`
