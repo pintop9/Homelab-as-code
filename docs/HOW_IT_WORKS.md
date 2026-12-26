@@ -112,7 +112,7 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `scripts/drive-onboard.sh` | Finds every drive except the OS drive and checks it against fstab, the pools and `docker-compose.yml`; `--setup` adds new ones after asking |
 | `scripts/gsbot/` | The Telegram bot. Entry point `gsbot2.py`, one module per feature, tests in `tests/` |
 | `scripts/seedbox/` | Sync from a remote seedbox |
-| `scripts/ci/` | CI helpers: which services a change touches, the compose smoke test, Pi test runner |
+| `scripts/ci/` | CI helpers: which services a change touches, the compose smoke test, the arm64 sandbox test (`sandbox-test.sh`), Pi test runner |
 | `qbittorrent/` | `vpn.env` (git-ignored), its template, gluetun's server cache, the start-up script qBittorrent, Sonarr, Radarr and Bazarr share |
 | `config/kometa/` | Kometa's collections (`libraries.yml`) and the script that applies them to the live config |
 | `cloudflared/` | Template for the Cloudflare Tunnel token (Jellyfin from anywhere) |
@@ -717,7 +717,7 @@ Add it to `docker-compose.yml` like its neighbours, mirror it in Helm, merge: th
    `.gitignore` and in `CLAUDE.md`'s secrets list.
 4. **Mirror it in Helm**: `helm/pi-stack/values.yaml` (the healthcheck as `probe:`, `cap_drop` as `capDrop:`). Then
    `python3 helm/pi-stack/ci/check-compose-sync.py` must pass.
-5. **Check**: `docker compose config` locally; CI runs the smoke test for the services you touched.
+5. **Check**: `docker compose config` locally; CI runs the smoke test for the services you touched, and `scripts/ci/sandbox-test.sh` (on a throwaway machine) starts them as the Pi's arm64 images before the PR opens.
 6. **Should the bot watch it?** Containers with a restart policy are already covered by `/diag`.
    If it runs on the media PC, add it to `DEFAULT_MEDIA_CONTAINERS` in `media_host.py`.
 7. **Document it** in README → "Docker Services" and in the table at the top of the compose file.
