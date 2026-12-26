@@ -458,6 +458,9 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     the seedbox by the PrivTracker clean-up rules minus the Pi copy (`SEEDBOX_DELETE_DRY_RUN` still
     applies). Automatic grabs (followed shows, the AI pick's auto-send, Sonarr/Radarr) don't ask: they
     copy. `DL_ASK_COPY=off` turns the question off.
+    The question also says where the copy goes and why (**📂 Goes to: 📺 Shows**, "season or episode in
+    the name"). **🔄 Wrong, it's a 🎬 Movie** switches it on the spot, before anything is sent; with several
+    picks for different folders, each line shows its own.
   - If Jackett has an admin password, set `JACKETT_ADMIN_PASSWORD` in the bot's env.
 - **🆓 PrivTracker freeleech — `/freeleech` (or `/fl`, or 🆓 PT freeleech in ⬇️ Get media).**
   Freeleech downloads don't count against your PrivTracker ratio (uploads still do, so seed them).
@@ -487,7 +490,7 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     the seedbox in category `pt-hunt`. The seedbox sync treats it as seed-only (`SEEDBOX_SEED_ONLY`):
     never copied to the Pi, deleted by the PrivTracker clean-up rules once its hit-and-run is done and
     it's old enough or the seedbox is full (`SEEDBOX_DELETE_DRY_RUN` still applies). Copy to the Pi
-    sends it like any `/dl` grab, to the movies or shows folder by its PrivTracker category.
+    sends it like any `/dl` grab. The question shows its folder (movies or shows), and 🔄 switches it.
     `DL_ASK_COPY=off`: no question, every Hunt grab only seeds.
   - Freeleech can end at any time, and then the rest of a download counts. So the list is checked
     live, a list older than `HUNT_FRESH_MIN` minutes can't be grabbed from, and the size cap keeps
@@ -539,7 +542,11 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   The guess and its reason are shown, with a button to fix it:
   - season picker: **🔄 Wrong — it's a 🎬 movie**
   - results: **🔄 Wrong type — it's a 📺 Show / 🎬 Movie** (later picks go to the other folder)
-  - after sending: **📂 Wrong folder — move to …** moves what was already sent, files included
+  - after sending: **📂 Wrong folder — move to …** moves what was already sent, files included. A
+    download on the seedbox gets the other category, so its copy lands in the right folder; one that's
+    already copied to the Pi can't be moved this way, and the bot says so
+  - a torrent named like a season or episode (`S01`, `S01E02`, `Season 1`) goes to Shows even when the
+    search was taken for a movie, unless you chose movie yourself ("arcane" = *Arcane: League of Legends*)
   - `/downloads` → **📂 Move**: move any torrent between the Movies and Shows folders
     (⚠️ marks ones whose name looks like the other type).
 - **No quality question.** `/dl` searches every quality; the results have three buttons:

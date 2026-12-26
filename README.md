@@ -1037,6 +1037,23 @@ and PRs that touch Pi-hole (`docker-compose.yml`, `pi-deploy.sh`, `pihole-test.s
 as the deploy (`pihole-pi-test.yml`). That's feedback on the PR: GitHub can't make it a required check on
 this plan, so `pi-deploy.sh` tests again before the swap.
 
+#### Containers tried as arm64 before a PR (`scripts/ci/sandbox-test.sh`)
+
+The smoke test only starts containers on GitHub's runners, and the self-hosted runners have no Docker on
+purpose, so while GitHub refuses jobs for billing a PR's containers were never started. `scripts/ci/sandbox-test.sh`
+runs the same checks (`scripts/ci/smoke.sh`) on any throwaway Linux machine with Docker and sudo, such as
+Claude's cloud computer: it starts Docker if needed and, on an x86 machine, sets up arm64 emulation
+(qemu-user-static), so the containers run from the same arm64 images as on the Pi. Emulated, they start many times
+slower than on the Pi: it shows whether they start and work, not how fast. Emulation also needs room, so there each container gets twice
+its memory cap plus 256 MB (1 GB at least), every CPU and a minute for its health check: the caps themselves are only tested with `--native`. FlareSolverr's
+Chromium can't start under emulation, and Radarr, Jackett and Jellyfin (.NET) crash at start there, so those four run as
+the machine's own images (`NATIVE_ONLY`). Each round starts with empty app data (tmpfs on `/mnt/HDD`, `/mnt/Giant`, `/storage`). With no names it tests the containers
+the branch touches compared with `origin/main` (`SANDBOX_BASE`); `--all` tests every container CI can start,
+`SANDBOX_BATCH` (default 6) at a time; `--native` skips emulation. It refuses to run on the Pi or any machine with
+its drives or the bot's settings. Not covered: the VPN (gluetun is a stand-in), the Cloudflare tunnel, real
+drives, libraries and accounts, systemd units and power cuts. Claude runs it before opening or updating a PR that
+touches a container (CLAUDE.md).
+
 **Crucial checks on the Pi, optional ones on the PC:** the PC (GamingPC) isn't always on, so the checks that guard
 the Pi itself run on the Pi and every PR gets them: the scripts tests (`pi-checks.yml`; NpuLaptop's `pad-ci` runners take those while it's online, `PAD_CI`; with NpuLaptop off the PC's `pc-ci` runners do, `PC_CI`), the blocklist check (`lists`, in `pi-checks.yml`), the secret scan (`secrets`, in `pi-checks.yml`; with `PC_CI` the PC's `pc-ci` runners take `scripts`, `lists` and `secrets`), the bot tests, the Pi-hole
 test and the picc tests (`picc-check.yml`). Hermes, cluster and WhatsApp bot checks (`helm`, `terraform`, `build`, `compile`,

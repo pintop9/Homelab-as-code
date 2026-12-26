@@ -114,6 +114,11 @@ Files that git stops tracking are deleted on pull, so always back up first.
 
 ## Pull requests and Codex reviews
 
+- Before opening or updating a PR that touches a container (`docker-compose.yml`, a file a service mounts, an
+  image tag), run `scripts/ci/sandbox-test.sh` on a throwaway machine (Claude's cloud computer): it starts what the
+  branch touches as the Pi's arm64 images, under emulation. Put its result in the PR's "Tested" line, and say
+  what it can't cover (VPN, tunnel, real drives and accounts). Never run it on the Pi; it refuses to.
+
 Codex reviews are scarce: the plan's limit can run out in a few hours. The `ai-review` gate
 (`.github/scripts/ai-review-gate.sh`) waits for Codex only on a risky PR, and its PR comments say
 "Codex: needed here" or "Codex: not needed here". So:
