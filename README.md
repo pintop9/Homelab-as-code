@@ -946,8 +946,10 @@ the actual `git fetch` and fast-forward itself; GitHub never receives SSH access
 - Deploy runs as the normal repository owner and uses the existing safe `pi-deploy.sh` checks,
   including refusal on local tracked edits, fast-forward-only updates, compile checks and Telegram notices.
 - The old `pi-auto-update.timer` is removed by the installer, and its failed state is cleared.
-- **Health check and rollback** (`scripts/deploy_health.py`): after an update that recreated containers
-  or restarted the bot, it watches them (up to 3 minutes, usually about 40 seconds). If a container that
+- **Status page and exporters:** when one's Python file changed, the deploy restarts just that container,
+  because it keeps running the old file until then. The health check watches it too.
+- **Health check and rollback** (`scripts/deploy_health.py`): after an update that recreated containers,
+  restarted the bot or restarted a status page or exporter, it watches them (up to 3 minutes, usually about 40 seconds). If a container that
   was running before is now stopped, restarting over and over or unhealthy, or the bot won't stay up
   (or runs only in its rescue mode), the Pi goes back to the commit it ran before, starts that again and tells you on Telegram. That commit
   isn't tried again until a newer one reaches `main`, so it never loops, and it never goes back more

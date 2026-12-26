@@ -98,7 +98,7 @@ a fake token a test needs goes in that file's allowlist.
 
 Merges to `main` deploy automatically: a GitHub webhook runs `scripts/pi-deploy.sh` on the Pi within seconds, with a 5-minute check as backup
 (`scripts/install-auto-update.sh`, README → "Auto-update the Pi on merge"). After the update `scripts/deploy_health.py` checks
-that what ran before still runs; if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`). Then `scripts/pihole_check.py` checks Pi-hole still
+that what ran before still runs (a changed status page or exporter file restarts that container first); if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`). Then `scripts/pihole_check.py` checks Pi-hole still
 answers, blocks an ad domain and has every list in `config/pihole/adlists.txt` loaded (`PI_DEPLOY_PIHOLE_CHECK=on|report|off`), and times a cached and a new lookup against the last 10 deploys (a slowdown
 only alerts, `PI_DEPLOY_PIHOLE_SPEED=on|off`). Each deploy also adds any domain in `config/pihole/allowlist.txt`
 missing from Pi-hole's allowlist (`scripts/pihole-allowlist.sh`; only adds, never removes). Keep changes deployable: bot code must compile,

@@ -116,6 +116,9 @@ After an update it watches the same services for up to 3 minutes. If a previousl
 is gone, crash-looping, unhealthy, or the bot is down or only in its rescue mode, `pi-deploy.sh` restores the previous commit,
 restarts the old definition, and records the new commit as rejected.
 
+A changed Python file of the status page or an exporter (`monitoring/`) restarts only that container
+during the deploy, since it keeps the old file until restarted. The same watch then covers it.
+
 Configure the behavior in the Pi's `.env`:
 
 | Setting | Values | Default |
