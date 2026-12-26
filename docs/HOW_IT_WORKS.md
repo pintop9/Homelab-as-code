@@ -473,7 +473,7 @@ A signed push to `main` runs `scripts/pi-deploy.sh` as the repo's owner within s
 service is the self-healing fallback: a minute after it starts, then every 5 minutes, it asks
 GitHub for `main`'s commit with one `git ls-remote` and runs the deploy only when the Pi is behind
 (a missed webhook), or when a deploy was cut off by a power cut before it finished. A commit whose deploy failed is retried at most once an hour. A deploy that only couldn't reach GitHub is different: its download gives up after 2 minutes (`PI_DEPLOY_FETCH_SECONDS`), nothing is changed, and the next 5-minute check tries again.
-Webhook and fallback share one lock, so two deploys never overlap. A push that lands during a deploy
+Webhook, fallback and a deploy by hand share one lock, so two deploys never overlap (a second one waits up to 15 minutes). A push that lands during a deploy
 is queued and deployed once more when it ends (several queued pushes make one extra deploy). The Pi only pulls, with a
 read-only deploy key. The old `pi-auto-update.timer` is removed by the installer. The installer also adds the user to the `docker` group and allows
 `sudo systemctl restart gsbot` (and nothing else) without a password. `whatsapp-bot/install.sh` adds the same kind of rule for `sudo systemctl restart whatsapp-bot` (and `reset-failed` for it), used by auto-deploy and gsbot's WhatsApp watch.
@@ -521,6 +521,8 @@ What makes it cheap and safe:
   stops and tells you.
 - **It remembers the last commit it fully applied** (`~/.local/state/pi-deploy-applied`). If a
   run fails after pulling, the next run redoes the apply steps.
+- **A hung deploy ends by itself.** Each `docker compose up` gets 20 minutes, then the health check and
+  rollback decide. A whole deploy is stopped after 45 minutes and counts as failed, so it can't hold up later pushes.
 - **A bot syntax error never reaches the running bot**: the new code is compiled first and the
   checkout is put back if it fails. CI (`bot-check.yml`) checks the same before merge.
 - **A broken update goes back by itself.** After recreating containers or restarting the bot, it

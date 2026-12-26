@@ -90,7 +90,7 @@ Exit codes from `pi-deploy.sh` are:
 | `0` | Up to date or deployed successfully |
 | `1` | A deploy gate or apply step failed |
 | `3` | A commit is waiting because a health check rejected it |
-| `4` | GitHub couldn't be reached in time (the download is cut off after `PI_DEPLOY_FETCH_SECONDS`, default 120); nothing changed, retried at the next 5-minute check |
+| `4` | GitHub couldn't be reached in time (the download is cut off after `PI_DEPLOY_FETCH_SECONDS`, default 120); or another deploy was still running after 15 minutes of waiting (`PI_DEPLOY_LOCK_SECONDS`); nothing changed, retried at the next 5-minute check |
 
 For a rejected commit, find out what failed before retrying the same commit:
 
@@ -108,6 +108,17 @@ PI_DEPLOY_HEALTH=off bash scripts/pi-deploy.sh
 
 This bypass is for a deliberate re-test. It does not make a bad service healthy, and it allows
 the rejected commit to run again.
+
+### Time limits
+
+A stuck deploy ends by itself. Defaults are shown; the environment variables change them:
+
+| Setting | What it limits | Default |
+|---|---|---|
+| `PI_DEPLOY_FETCH_SECONDS` | The download from GitHub | `120` |
+| `PI_DEPLOY_UP_SECONDS` | Each `docker compose up` | `1200` (20 min) |
+| `PI_DEPLOY_LOCK_SECONDS` | Waiting for another deploy to finish | `900` (15 min) |
+| `PI_DEPLOY_MAX_SECONDS` | A whole deploy, as the webhook counts it | `2700` (45 min) |
 
 ## Deployment health and rollback
 
