@@ -140,10 +140,22 @@ Configure the behavior in the Pi's `.env`:
 | `PI_DEPLOY_HEALTH` | `on`, `report`, `off` | `on` |
 | `PI_DEPLOY_HEALTH_WAIT` | Watch seconds | `180` |
 | `PI_DEPLOY_HEALTH_IGNORE` | Comma-separated container names | unset |
+| `PI_DEPLOY_HEALTH_BUSY_LOAD` | Load average per core that counts as busy | `3` |
+| `PI_DEPLOY_HEALTH_BUSY_WAIT` | Extra seconds to wait for a busy Pi to calm down | `600` |
 
 - `on` warns and rolls back.
 - `report` warns but leaves the deployed commit in place.
 - `off` disables automatic rollback and allows a previously rejected commit to retry.
+
+<details>
+<summary><b>Details</b></summary>
+
+- On a busy Pi, a health check that only timed out is not counted as broken. The check waits for the
+  load to drop, then decides. If the Pi stays busy, the update stays, the message names what couldn't be
+  checked, and the commit isn't recorded as good.
+- A crashing, stopped or restart-looping container still rolls back, busy or not.
+
+</details>
 
 ### Pi-hole check
 

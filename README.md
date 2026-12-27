@@ -107,7 +107,7 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | Pi-hole | dns | 53, 8053 | ad blocking for the house |
 | Grafana | monitoring | 3000 | dashboards |
 | VictoriaMetrics, node-exporter, docker-stats | monitoring | 127.0.0.1 only | keep 90 days of numbers: the Pi's, and each container's |
-| socket-proxy-ro | monitoring | — (internal) | docker-stats' read-only way to Docker |
+| socket-proxy-ro | monitoring | — (no network) | docker-stats' read-only way to Docker |
 | ci-runners | monitoring | 127.0.0.1 only | the repo's CI runners and jobs, read from GitHub every minute ("CI runners" dashboard) |
 | seedbox-exporter | monitoring | 127.0.0.1 only | the seedbox sync's copies, disk use and errors ("Seedbox" dashboard) |
 | uplink-exporter | monitoring | 127.0.0.1 only | the Pi's way out, probed every 30 s: router, internet, DNS, the Cloudflare tunnel, Jellyfin from outside, re-sent packets ("Uplink" dashboard) |
@@ -963,6 +963,10 @@ the actual `git fetch` and fast-forward itself; GitHub never receives SSH access
   than one commit. Containers that were already stopped (on purpose or not) never count, and Pi-hole
   keeps its own test. Set `PI_DEPLOY_HEALTH` in the repo's `.env`: `on` (default), `report` (tell only)
   or `off`; `PI_DEPLOY_HEALTH_IGNORE=a,b` skips containers, `PI_DEPLOY_HEALTH_WAIT` sets the seconds.
+  When the Pi is overloaded (load average over 3 per core, `PI_DEPLOY_HEALTH_BUSY_LOAD`) and a running container's
+  health checks only timed out, nothing is rolled back for it: the check waits for the Pi to calm down (10 minutes at
+  most, `PI_DEPLOY_HEALTH_BUSY_WAIT` in seconds) and then decides as usual. If the Pi stays too busy, the update stays, the
+  deploy's message names the containers it couldn't check, and the commit isn't recorded as good.
   To deploy a rolled-back commit anyway: `PI_DEPLOY_HEALTH=off bash scripts/pi-deploy.sh`.
   State: `~/.local/state/pi-deploy-good` (last good commit), `pi-deploy-rejected`, and while an update
   is unfinished `pi-deploy-before-<commit>.json` (what ran before, so a retry after a reboot compares with it)). A failed `docker compose up` keeps its full output in
@@ -1232,7 +1236,7 @@ Setup (repo → Settings → Secrets and variables → Actions):
 | `CLAUDE_BACKUP` | variable | Optional. `on` (default): Claude Code reviews on the Pi when Codex can't, on GitHub or on the Pi; `off`: hand those PRs to you. |
 | `CLAUDE_BACKUP_MODEL` | variable | Optional. Model for the Pi's Claude review (default `sonnet`). |
 | `CODEX_GITHUB` | variable | Set by the CI switch on the Pi (`scripts/install-ci-switch.sh`): `off` while Codex is at its usage limit, so the gate goes straight to the review on the Pi; `on` once Codex reviews again. |
-| `HOSTED_CI` | variable | Set by the CI switch: `off` while GitHub refuses jobs for billing, so `compose-smoke`, `ps1-check` and `hermes-image` run on the PC (what needs Docker or Windows waits; `pihole-deploy-test` is skipped); `on` once GitHub's runners take jobs again. |
+| `HOSTED_CI` | variable | Set by the CI switch: `off` while GitHub refuses jobs for billing, so `compose-smoke`, `ps1-check` and `hermes-image` run on the PC (what needs Docker or Windows waits, and `hermes-image` fails on `main` because no image was built; `pihole-deploy-test` is skipped); `on` once GitHub's runners take jobs again. |
 | `PAD_CI` | variable | Set by the CI switch: `on` while NpuLaptop's CI runner (`sudo bash hermes/ci/install-ci-runner.sh --pad` in its WSL) is online, so the `scripts` check runs there and the Pi's runner is free; `off` once it goes offline, and a check still waiting for NpuLaptop starts again on the Pi. Unset until NpuLaptop's runner is set up. |
 | `PC_CI` | variable | Set by the CI switch: `on` while one of the PC's `pc-ci` runners is online and `MAINTENANCE` has no `pc`. With NpuLaptop off, the `scripts` check runs on the PC instead of waiting for the Pi's one runner, and so do the `secrets` and `lists` jobs (NpuLaptop on or off); `off` once the PC goes away, and a check still waiting for it starts again; while `off`, a PR's `helm`, `terraform` and `compile` run on the Pi instead (one that waited 15 minutes for the PC starts again there). |
 | `CI_SWITCH` | variable | Optional. `off` stops the CI switch flipping `HOSTED_CI` / `CODEX_GITHUB` / `PAD_CI` / `PC_CI`; set them by hand then. |
@@ -1547,6 +1551,8 @@ Every app that serves something has a Docker health check, and every container r
 - No container gets a way to change anything in Docker. Watchtower and its `socket-proxy` are gone: apps on the host network
   could reach that proxy, and whoever can create containers owns the machine. Only `socket-proxy-ro` (monitoring) is
   left on the Docker socket, and it only reads.
+- Only docker-stats can use that proxy (and whoever already controls Docker): a container's details include its secrets. It has no network, only a
+  socket file that docker-stats' user can open, and it answers just the three questions docker-stats asks.
 
 <details><summary>Which check each app gets, the exceptions, and how it's enforced</summary>
 
@@ -1570,7 +1576,7 @@ and FlareSolverr (Chromium's sandbox helper). cloudflared also drops every Linux
 
 Dropped from every container (`x-cap-drop` at the top of `docker-compose.yml`): `AUDIT_WRITE`, `MKNOD`,
 `NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SYS_CHROOT`. gluetun and Pi-hole keep them (VPN firewall, DNS on
-port 53); FlareSolverr and socket-proxy-ro keep `SYS_CHROOT` (Chromium's sandbox, HAProxy). The rest that
+port 53); FlareSolverr keeps `SYS_CHROOT` (Chromium's sandbox). The rest that
 linuxserver images need to switch to user 1000 stays.
 
 Read-only media means a Plex "delete media" button or Jellyfin's "save artwork into media folders" can't
@@ -1585,7 +1591,7 @@ of that protection without it.
 
 `scripts/tests/test_compose_hardening.py` (Pi check `scripts`) fails when a service has neither the rule nor a
 listed reason, so a new service has to choose. It also fails when Plex or Jellyfin mounts media writable, or
-when anything but socket-proxy-ro mounts the Docker socket. The smoke test (`scripts/ci/smoke.sh`) needs each touched app to
+when anything but socket-proxy-ro mounts the Docker socket, or anything but docker-stats can reach that proxy. The smoke test (`scripts/ci/smoke.sh`) needs each touched app to
 answer *and* be healthy. The Helm chart mirrors it: `probe:` in `values.yaml` becomes startup and liveness
 probes, containers get `allowPrivilegeEscalation: false`, `capDrop:` becomes `capabilities.drop` and media
 volumes get `readOnly: true` (`check-compose-sync.py` keeps them in step). The chart has no monitoring.
@@ -1670,7 +1676,7 @@ Built light for a 4 GB Pi, about 250 MB in all:
 <details><summary>How it fits together, and how to change it</summary>
 
 Only Grafana is reachable from the LAN. VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter and uplink-exporter
-answer on the Pi's 127.0.0.1 (uplink-exporter on 9104; status-page on 9105; seedbox-exporter on 9103, with the sync's state folder mounted read-only), and docker-stats reads Docker through its own proxy that allows GET on containers and nothing else.
+answer on the Pi's 127.0.0.1 (uplink-exporter on 9104; status-page on 9105; seedbox-exporter on 9103, with the sync's state folder mounted read-only), and docker-stats reads Docker through its own proxy: a socket file only it can open, and only GET for the container list, details and stats (`monitoring/docker-stats/haproxy.cfg`).
 ci-runners mounts the bot's folder read-only and uses only the two GitHub token lines of its `.env`; it asks GitHub with
 ETags (an unchanged answer is free) and reads a finished run's jobs once, so it costs a few calls a minute out of
 the token's 5000 an hour (shared with `/ghr`). Runs still queued or running are read however old they are.
@@ -1723,6 +1729,7 @@ One page anyone can open, with no login: is the Pi up, how busy and how warm it 
 - **What it shows.** CPU, memory, temperature, download and upload speed, time since the last restart; each disk and pool with how full it is; the uplink's state; each app as running, starting, unhealthy or stopped; build runners per group (online and busy) and jobs waiting; when the Pi's software was last updated. Every visitor sees the time in the home time zone (`Etc/UTC`), which follows summer time by itself.
 - **What it leaves out, on purpose.** Addresses and host names, file paths, the names of runners and machines (runners are counted per group), and anything about what is in the libraries. The apps in `STATUS_HIDE` (the download tools by default) are not named: they are counted as "Other apps". An app in `STATUS_IGNORE` (`kometa`: it runs once and stops) is left out.
 - **Why it is safe to expose.** `monitoring/status/server.py` answers `GET /`, `/status.json` and `/health` and nothing else; every other path is 404 and every other method 405. It reads nothing a visitor sends: the figures come from VictoriaMetrics through a fixed list of queries, kept for 10 seconds, so loading the page or pressing Refresh often, by any number of visitors, doesn't load the Pi. No cookies and no outside files; the page's one small script is allowed by its exact hash and can only load the page again; search engines are told not to index it. It listens on `127.0.0.1:9105` only.
+- **The menu.** A bar with a link per section stays at the top while you scroll and marks the section you are in. A section with trouble gets the same yellow or red mark there, so you see it from anywhere on the page.
 - **Refresh.** It gets the newest figures there are and changes "Updated" to that moment. The Pi takes its own readings every 30 seconds and the apps' and runners' every 60, so a second press right away can show the same numbers. If the Pi can't be reached, the page says so and keeps the last numbers with their time. It needs no new Cloudflare rule: it loads `/` again.
 - **It does tell visitors when the Pi is down or busy.** If that is more than you want public, put Cloudflare Access (a login by email) in front of the address instead of leaving it open.
 - **Putting it online.** `dashboard.<domain>` already carries GitHub's deploy webhook on the path `/github`; leave that rule alone and first in the list. In Cloudflare: Zero Trust → Networks → Tunnels → `pi` → *Public Hostname* → Add, twice, below the `/github` rule: subdomain `dashboard`, path **`^/$`**, type **HTTP**, URL **`localhost:9105`**; and the same with path **`^/status\.json$`** if you want the figures for tools too. Nothing else on that address becomes reachable.

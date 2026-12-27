@@ -7,7 +7,7 @@ A Raspberry Pi home media server kept as code:
   starts first; qBittorrent, Jackett and FlareSolverr use its network (`network_mode: service:gluetun`,
   `depends_on` healthy). Every service has a `healthcheck` and `no-new-privileges`, or a reason in
   `scripts/tests/test_compose_hardening.py`, and `cap_drop: *cap_drop` unless that test lists what it keeps.
-  Plex/Jellyfin mount media `:ro`; only `socket-proxy-ro` (read-only, for monitoring) mounts the Docker socket. No Watchtower: image updates come from `scripts/safe-update.sh`, weekly.
+  Plex/Jellyfin mount media `:ro`; only `socket-proxy-ro` (read-only, for monitoring) mounts the Docker socket; it has no network, and only `docker-stats` may mount its `docker-ro` volume (rules: `monitoring/docker-stats/haproxy.cfg`). No Watchtower: image updates come from `scripts/safe-update.sh`, weekly.
   Mirror it in the chart (`probe:`, `allowPrivilegeEscalation`, `capDrop`, `readOnly`). `qbittorrent/` only holds `vpn.env`, its template and the start-up script that qBittorrent, Sonarr, Radarr and Bazarr share (`10-pool-links.sh`, links per `POOL_LINKS`). App data lives in
   `/mnt/HDD/appdata/*`; media is on mergerfs pools under `/storage`.
 - `scripts/`: rebuild (`pi-recovery-setup.sh`) and weekly maintenance scripts. `pi/scripts/` only
@@ -106,7 +106,7 @@ a fake token a test needs goes in that file's allowlist.
 
 Merges to `main` deploy automatically: a GitHub webhook runs `scripts/pi-deploy.sh` on the Pi within seconds, with a 5-minute check as backup
 (`scripts/install-auto-update.sh`, README → "Auto-update the Pi on merge"). After the update `scripts/deploy_health.py` checks
-that what ran before still runs (a changed status page or exporter file restarts that container first); if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`). One deploy runs at a time (a lock on the repo folder; a second one waits), each `docker compose up`
+that what ran before still runs (a changed status page or exporter file restarts that container first); if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`). Health checks that only hit Docker's timeout while the Pi is overloaded don't roll back: the deploy's message names what couldn't be checked. One deploy runs at a time (a lock on the repo folder; a second one waits), each `docker compose up`
 gets 20 minutes and a whole deploy 45, then it's stopped and counts as failed. Then `scripts/pihole_check.py` checks Pi-hole still
 answers, blocks an ad domain and has every list in `config/pihole/adlists.txt` loaded (`PI_DEPLOY_PIHOLE_CHECK=on|report|off`), and times a cached and a new lookup against the last 10 deploys (a slowdown
 only alerts, `PI_DEPLOY_PIHOLE_SPEED=on|off`). Each deploy also adds any domain in `config/pihole/allowlist.txt`
