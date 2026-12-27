@@ -9,8 +9,7 @@ roles:
   aiMemory: false      # kagent-db: Hermes's memory, Postgres + pgvector (profile "hermes")
   watchSync: false     # watchsync: watched + resume position Jellyfin ⇄ Plex (profile "watchsync", needs mediaServer)
 # Not here: the "agent" role (gsbot + auto-update are systemd services on the host),
-# "ai-agent" (Hermes: hermes/manifests, applied by hermes/install.sh), and watchtower
-# (Kubernetes doesn't let a container update others: pin image tags below instead).
+# and "ai-agent" (Hermes: hermes/manifests, applied by hermes/install.sh).
 
 global:
   timezone: Etc/UTC
@@ -39,13 +38,17 @@ cloudflared:
 
 # An app with existingSecret gets that Secret as environment variables (compose: env_file).
 
+# Linux capabilities no app needs (compose: x-cap-drop). Apps list them as capDrop: *capDrop.
+capDropDefault: &capDrop [AUDIT_WRITE, MKNOD, NET_BIND_SERVICE, NET_RAW, SETFCAP, SYS_CHROOT]
+
 # One entry per compose service. role = which switch above turns it on; vpnPod = runs in
 # the gluetun pod (compose: network_mode service:gluetun). Volumes are folders on the node;
 # propagation HostToContainer = compose's ":rslave" (late or remounted pools show up live).
 # probe = compose's healthcheck: {path, port} asks over HTTP, {tcp: port} only needs the port
 # to answer, {exec: [...]} runs a command; startSeconds (default 120) = compose's start_period.
 # Every container gets allowPrivilegeEscalation: false (compose: no-new-privileges) unless
-# it sets allowPrivilegeEscalation: true, with the reason.
+# it sets allowPrivilegeEscalation: true, with the reason. capDrop = compose's cap_drop, and
+# readOnly: true on a volume = compose's ":ro" (Plex and Jellyfin only read the library).
 apps:
   gluetun:
     role: vpn
@@ -66,19 +69,21 @@ apps:
       - {hostPath: /mnt/HDD/downloads, mountPath: /downloads}
       - {hostPath: /storage, mountPath: /storage, propagation: HostToContainer, type: ""}
     initScripts: true      # files/10-pool-links.sh → /custom-cont-init.d
+    capDrop: *capDrop
     resources: {requests: {memory: 512Mi}, limits: {memory: 1536Mi, cpu: "2"}}
 
   jackett:
     role: downloader
     vpnPod: true
     linuxserver: true
-    image: lscr.io/linuxserver/jackett:0.25.143
+    image: lscr.io/linuxserver/jackett:0.25.204
     probe: {tcp: 9117}
     env: {AUTO_UPDATE: "true", RUN_OPTS: "", BIND_ADDRESS: "0.0.0.0"}
     ports: [{name: http, port: 9117}]
     volumes:
       - {hostPath: /mnt/HDD/appdata/jackett/data, mountPath: /config}
       - {hostPath: /mnt/HDD/appdata/jackett/blob, mountPath: /downloads}
+    capDrop: *capDrop
     resources: {requests: {memory: 128Mi}, limits: {memory: 384Mi, cpu: "1"}}
 
   flaresolverr:
@@ -89,6 +94,7 @@ apps:
     allowPrivilegeEscalation: true   # Chromium may start its setuid sandbox helper (compose: no no-new-privileges)
     env: {LOG_LEVEL: info, LOG_HTML: "false", CAPTCHA_SOLVER: none}
     ports: [{name: http, port: 8191}]
+    capDrop: [AUDIT_WRITE, MKNOD, NET_BIND_SERVICE, NET_RAW, SETFCAP]   # keeps SYS_CHROOT: Chromium's sandbox
     resources: {requests: {memory: 256Mi}, limits: {memory: 768Mi, cpu: "1"}}
 
   sonarr:
@@ -97,12 +103,13 @@ apps:
     image: lscr.io/linuxserver/sonarr:4.0.20
     probe: {path: /ping, port: 8989}
     ports: [{name: http, port: 8989}]
+    env: {POOL_LINKS: "shows:shows shows_downloads:shows"}
+    initScripts: true      # files/10-pool-links.sh: /shows, /shows_downloads → /storage/shows
     volumes:
-      - {hostPath: /storage/shows, mountPath: /shows_downloads, type: ""}
-      - {hostPath: /storage/shows, mountPath: /shows, type: ""}
       - {hostPath: /storage, mountPath: /storage, propagation: HostToContainer, type: ""}
       - {hostPath: /mnt/HDD/appdata/sonarr/config, mountPath: /config}
       - {hostPath: /mnt/HDD/downloads, mountPath: /downloads}
+    capDrop: *capDrop
     resources: {requests: {memory: 256Mi}, limits: {memory: 768Mi, cpu: "2"}}
 
   radarr:
@@ -111,24 +118,27 @@ apps:
     image: lscr.io/linuxserver/radarr:7.0.3
     probe: {path: /ping, port: 7878}
     ports: [{name: http, port: 7878}]
+    env: {POOL_LINKS: "movies:movies movies_downloads:movies"}
+    initScripts: true      # files/10-pool-links.sh: /movies, /movies_downloads → /storage/movies
     volumes:
       - {hostPath: /mnt/HDD/appdata/radarr/config, mountPath: /config}
-      - {hostPath: /storage/movies, mountPath: /movies_downloads, type: ""}
-      - {hostPath: /storage/movies, mountPath: /movies, type: ""}
       - {hostPath: /storage, mountPath: /storage, propagation: HostToContainer, type: ""}
       - {hostPath: /mnt/HDD/downloads, mountPath: /downloads}
+    capDrop: *capDrop
     resources: {requests: {memory: 256Mi}, limits: {memory: 768Mi, cpu: "2"}}
 
   bazarr:
     role: downloader
     linuxserver: true
-    image: lscr.io/linuxserver/bazarr:1.6.2
+    image: lscr.io/linuxserver/bazarr:1.6.3
     probe: {tcp: 6767}          # any answer: with a login on, / gives 401
     ports: [{name: http, port: 6767}]
+    env: {POOL_LINKS: "shows:shows movies:movies"}
+    initScripts: true      # files/10-pool-links.sh: /shows, /movies → /storage
     volumes:
       - {hostPath: /mnt/HDD/appdata/bazarr/config, mountPath: /config}
-      - {hostPath: /storage/movies, mountPath: /movies, type: ""}
-      - {hostPath: /storage/shows, mountPath: /shows, type: ""}
+      - {hostPath: /storage, mountPath: /storage, propagation: HostToContainer, type: ""}
+    capDrop: *capDrop
     resources: {requests: {memory: 192Mi}, limits: {memory: 512Mi, cpu: "1"}}
 
   plex:
@@ -140,9 +150,11 @@ apps:
     env: {VERSION: latest}
     volumes:
       - {hostPath: /mnt/HDD/appdata/plex, mountPath: /config}
-      - {hostPath: /storage, mountPath: /media, propagation: HostToContainer, type: ""}
-      - {hostPath: /mnt/Giant, mountPath: /media/Giant, propagation: HostToContainer, type: ""}
+      - {hostPath: /storage, mountPath: /media, propagation: HostToContainer, readOnly: true, type: ""}
+      # inside the read-only /media above: the node needs the folder /storage/Giant (install.sh and pi-deploy.sh make it; on a node without them, mkdir it once)
+      - {hostPath: /mnt/Giant, mountPath: /media/Giant, propagation: HostToContainer, readOnly: true, type: ""}
     gpu: false             # true = /dev/dri for hardware transcoding (Intel Quick Sync; Plex Pass)
+    capDrop: *capDrop
     resources: {requests: {memory: 512Mi}, limits: {memory: 1536Mi}}
 
   jellyfin:
@@ -154,10 +166,11 @@ apps:
     env: {JELLYFIN_PublishedServerUrl: "https://jellyfin.example.com"}
     volumes:
       - {hostPath: /mnt/HDD/appdata/jellyfin, mountPath: /config}
-      - {hostPath: /storage/shows, mountPath: /media/shows, type: ""}
-      - {hostPath: /storage/movies, mountPath: /media/movies, type: ""}
-      - {hostPath: /mnt/Giant, mountPath: /media/Giant, type: ""}
+      - {hostPath: /storage, mountPath: /media, propagation: HostToContainer, readOnly: true, type: ""}
+      - {hostPath: /mnt/Giant, mountPath: /media/Giant, propagation: HostToContainer, readOnly: true, type: ""}
+      - {hostPath: /mnt/Giant/Recordings, mountPath: /recordings}   # Live TV recordings: the one writable media folder
     gpu: false             # true = /dev/dri (Jellyfin → Playback → Intel QuickSync)
+    capDrop: *capDrop
     resources: {requests: {memory: 512Mi}, limits: {memory: 1536Mi, cpu: "3"}}
 
   kometa:
@@ -172,13 +185,16 @@ apps:
       KOMETA_NO_MISSING: "False"
     volumes:
       - {hostPath: /mnt/HDD/appdata/kometa, mountPath: /config}
+    capDrop: *capDrop
     resources: {requests: {memory: 256Mi}, limits: {memory: 1Gi, cpu: "1"}}
 
   cloudflared:
     role: remote
     hostNetwork: true      # reaches Jellyfin at http://localhost:8096 (same tunnel route as with compose)
     image: cloudflare/cloudflared:2026.12.0
-    args: [tunnel, --no-autoupdate, run]
+    args: [tunnel, --no-autoupdate, --protocol, http2, --metrics, "127.0.0.1:20241", run]
+    probe: {exec: [cloudflared, tunnel, --metrics, "127.0.0.1:20241", ready], startSeconds: 60}
+    capDrop: [ALL]
     resources: {requests: {memory: 48Mi}, limits: {memory: 192Mi, cpu: "1"}}
 
   watchsync:
@@ -200,6 +216,7 @@ apps:
       JPW_MARK_FILE: /config/mark.log
     volumes:
       - {hostPath: /mnt/HDD/appdata/watchsync, mountPath: /config}
+    capDrop: *capDrop
     resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi, cpu: "500m"}}
 
   pihole:
@@ -235,4 +252,5 @@ apps:
     volumes:
       # ext4, not NTFS: Postgres needs real ownership and 0700 on its folder
       - {hostPath: /mnt/Giant/appdata/kagent-db, mountPath: /var/lib/postgresql}
+    capDrop: *capDrop
     resources: {requests: {memory: 96Mi}, limits: {memory: 384Mi, cpu: "1"}}

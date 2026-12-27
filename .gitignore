@@ -12,6 +12,8 @@ venv/
 .mypy_cache/
 .ruff_cache/
 *.log
+# deploy history and DORA metrics (scripts/dora.py; node-exporter reads them)
+.deploys/
 
 # ── Secrets and settings (templates: *.env.example) ─────────────────────────
 .env

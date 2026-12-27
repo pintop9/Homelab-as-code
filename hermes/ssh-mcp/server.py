@@ -3,6 +3,7 @@ kagent 1.0 sandboxes can't carry SSH, so SSH happens in this normal pod.
 Only inventory hosts are reachable; host keys are verified; read-only tools run fixed
 commands; ssh_run runs read-only commands at once, holds the rest for ssh_confirm (bound with
 requireApproval: true) and refuses a few (reboot, mkfs, dd, reading secret files).
+Requests that leave the home network are held the same way, for web_confirm.
 """
 
 import os
@@ -19,7 +20,7 @@ KNOWN_HOSTS = os.environ.get("KNOWN_HOSTS_FILE", "/secrets/known_hosts")
 MAX_OUTPUT = int(os.environ.get("MAX_OUTPUT_CHARS", "6000"))
 DEFAULT_TIMEOUT = int(os.environ.get("SSH_TIMEOUT_SECONDS", "60"))
 
-SERVICE_RE = re.compile(r"^[A-Za-z0-9@._-]{1,128}$")
+SERVICE_RE = re.compile(r"^(?!-)[A-Za-z0-9@._-]{1,128}\Z")      # never a flag: -Hname connects to another machine
 LOG_PREFIXES = ("/var/log/",)
 
 CHECKS = {
@@ -40,9 +41,14 @@ CHECKS = {
     "mounts": "findmnt -D -t fuse.mergerfs,ntfs,ntfs3,fuseblk,ext4,exfat,vfat 2>&1; echo; lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT,LABEL; echo; grep -v '^#' /etc/fstab | grep -v '^$'",
     "storage_access": "for d in /storage /storage/shows /storage/movies; do printf '%s: ' $d; timeout 5 ls $d >/dev/null 2>&1 && echo ok || echo 'NOT ACCESSIBLE'; done; df -h /storage /storage/* 2>&1 | head -n 20",
     "usb_errors": "dmesg -T 2>/dev/null | grep -iE 'usb|voltage|i/o error|sd[a-z]|ntfs|mergerfs' | tail -n 40 || journalctl -k -n 200 --no-pager | grep -iE 'usb|voltage|i/o error|sd[a-z]|ntfs' | tail -n 40",
+    "time_sync": "timedatectl 2>&1; echo; timedatectl timesync-status 2>/dev/null | head -n 12 || systemctl status systemd-timesyncd chrony --no-pager 2>&1 | head -n 15",
+    "oom_kills": "timeout 20 journalctl -k --since -7d --no-pager 2>/dev/null | grep -iE 'out of memory|oom-kill|killed process' | tail -n 20; echo '(end; empty = no out-of-memory kills in 7 days)'; echo; docker inspect --format '{{.Name}} oom_killed={{.State.OOMKilled}}' $(docker ps -aq) 2>/dev/null | grep 'oom_killed=true'",
+    "container_health": "docker ps -a --format '{{.Names}}' | sort | while read c; do docker inspect --format \"$c: {{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}} (failing streak {{.State.Health.FailingStreak}}){{else}}-{{end}} restarts={{.RestartCount}} policy={{.HostConfig.RestartPolicy.Name}} started=$(date -d \"$(docker inspect --format '{{.State.StartedAt}}' $c)\" '+%F %T') exit={{.State.ExitCode}}\" $c; done 2>&1",
+    "reboots": "echo '== recent boots (newest last)'; journalctl --list-boots --no-pager 2>/dev/null | tail -n 6; echo; last -x -n 12 reboot shutdown 2>/dev/null | head -n 12; echo; echo \"up since: $(uptime -s)\"; echo '(a reboot with no shutdown line before it = power loss or crash)'; echo; echo '== end of previous boot'; journalctl -b -1 -n 15 --no-pager 2>/dev/null | cut -c1-200",
+    "boot_disk": "findmnt -no SOURCE,FSTYPE,OPTIONS / 2>&1; df -h / /boot/firmware 2>/dev/null; echo; d=$(findmnt -no SOURCE / | sed -E 's/p?[0-9]+$//' | xargs -r basename); echo \"disk: $d\"; cat /sys/block/$d/device/life_time 2>/dev/null && echo '(life_time: 0x01 = 0-10% worn ... 0x0b = worn out)'; echo; timeout 15 journalctl -k --since -7d --no-pager 2>/dev/null | grep -iE \"$d|mmc|EXT4-fs (error|warning)|read-only\" | tail -n 15; echo '(end)'",
     "docker_stats": "docker stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}' 2>&1",
     "container_logs": "docker logs --tail 80 {container} 2>&1",
-    "container_inspect": "docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}} started={{.State.StartedAt}} error={{.State.Error}}' {container} 2>&1",
+    "container_inspect": "docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}} started='\"$(date -d \"$(docker inspect --format '{{.State.StartedAt}}' {container} 2>/dev/null)\" '+%F %T')\"' error={{.State.Error}}' {container} 2>&1",
     # "I can't SSH into the Pi": services, port 22, fail2ban bans, whether the LAN is exempt. No sudo needed.
     "ssh_access": (
         "for s in ssh ufw fail2ban; do printf '%s: ' $s; systemctl is-active $s; done; echo; "
@@ -449,8 +455,39 @@ def _web_ip_blocked(ip) -> bool:
     return (not ip.is_global) or ip.is_multicast      # private, loopback, link-local, unspecified (:: / 0.0.0.0)…
 
 
+def _home_addr(name: str) -> str | None:
+    """The home LAN address for a 192.168.1.x address or a name in hosts.yaml, without any DNS lookup.
+    None for everything else."""
+    n = (name or "").strip("[]").lower()
+    try:
+        hosts = load_hosts()
+    except (OSError, yaml.YAMLError):
+        hosts = {}
+    n = next((str(h.get("address", "")) for k, h in hosts.items() if str(k).lower() == n), n)
+    try:
+        ip = _ip.ip_address(n)
+    except ValueError:
+        return None
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return str(ip) if any(ip in net for net in _WEB_ALLOW_NETS) else None
+
+
+def _outside(host: str) -> bool:
+    """True if reaching this host leaves the home network. Any name that isn't in hosts.yaml counts:
+    looking it up already sends it out."""
+    if _home_addr(host) or host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        return not _web_ip_blocked(_ip.ip_address(host))
+    except ValueError:
+        return True
+
+
 def _web_ok(host: str) -> str | None:
-    """None if the host may be fetched, else the reason."""
+    """None if the host may be fetched, else the reason. Looks the name up, so call it only for a home
+    address or after the owner's Allow."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return f"{host} is an internal address and is blocked"
     try:
         addrs = {ai[4][0] for ai in _sock.getaddrinfo(host, None)}
     except OSError as e:
@@ -467,15 +504,91 @@ class _NoRedirect(_ur.HTTPRedirectHandler):
         return None                          # redirects are followed by hand, so each hop is checked
 
 
-def _fetch(url: str, max_bytes: int = 2_000_000) -> tuple[str, str]:
+MAX_URL = 300           # The owner reads the whole URL on the approval card, so it must fit there
+_NETLOC_RE = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?")
+
+
+class _Held(Exception):
+    """This URL leaves the home network and the owner hasn't allowed it."""
+    def __init__(self, url: str):
+        super().__init__(url)
+        self.url = url
+
+
+def _url_problem(url: str) -> str | None:
+    """Why a URL is refused, or None. It must be short and must not hide where it goes."""
+    if len(url) > MAX_URL:
+        return (f"the URL is too long ({len(url)} characters, at most {MAX_URL}): The owner has to be able to read it "
+                "before he allows it. Use a shorter one")
+    if re.search(r"[^\x21-\x7e]|\\", url):
+        return "the URL has spaces, backslashes or special characters; percent-encode them"
+    try:
+        u = _up.urlparse(url)
+        u.port
+    except ValueError as e:
+        return f"bad URL ({e})"
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return "only http(s) URLs with a host"
+    if not _NETLOC_RE.fullmatch(u.netloc):
+        return "the host part must be a plain name or address (no user:password@, no special characters)"
+    return None
+
+
+def _same_site(a: str, b: str) -> bool:
+    return a.lower().removeprefix("www.") == b.lower().removeprefix("www.")
+
+
+def _hop(url: str, approved: str = "") -> str:
+    """Check one URL before it is fetched, and return it with a hosts.yaml name turned into its address.
+    approved: the URL the owner allowed, which covers its own site only. Raises ValueError (refused) or _Held."""
+    why = _url_problem(url)
+    if why:
+        raise ValueError(why)
+    u = _up.urlparse(url)
+    if _outside(u.hostname) and not (approved and _same_site(u.hostname, _up.urlparse(approved).hostname)):
+        raise _Held(url)
+    addr = _home_addr(u.hostname)
+    why = _web_ok(addr or u.hostname)
+    if why:
+        raise ValueError(why)
+    if addr and addr != u.hostname:
+        url = u._replace(netloc=addr + (f":{u.port}" if u.port else "")).geturl()
+    return url
+
+
+# request_id -> {tool, url, method, headers, args, created}: outside requests waiting for web_confirm.
+# In memory like PENDING below, and each id works once.
+WEB_PENDING: dict = {}
+
+
+def _hold_web(tool: str, url: str, method: str = "GET", headers: dict | None = None, redirected: bool = False,
+              **args) -> str:
+    """Keep an outside request for web_confirm, which the owner approves. Sends nothing and looks nothing up."""
+    headers = {} if redirected else dict(headers or {})      # headers meant for one site never go to the next
+    if redirected and redact(url) != url:
+        return (f"ERROR: the page redirects outside the home network with what looks like a key or password "
+                f"in the URL, so it was not followed: {redact(url)}")
+    if sum(len(k) + len(v) + 2 for k, v in headers.items()) > MAX_URL:
+        return (f"ERROR: the headers are too long (at most {MAX_URL} characters outside the home network): "
+                "The owner has to be able to read them before he allows the request.")
+    now = _gate_time.time()
+    for r in [r for r, p in WEB_PENDING.items() if now - p["created"] > PENDING_TTL]:
+        WEB_PENDING.pop(r, None)
+    rid = _gate_secrets.token_hex(3)
+    WEB_PENDING[rid] = {"tool": tool, "url": url, "method": method, "headers": headers, "args": args, "created": now}
+    call = f'request_id="{rid}", url="{url}"' + (f', method="{method}"' if method != "GET" else "") \
+        + (", headers=<the same headers>" if headers else "")
+    return (f"HELD for approval ({'a redirect ' if redirected else ''}outside the home network, nothing was sent there yet).\n"
+            f"request_id: {rid}\nurl: {url}\nmethod: {method}\n"
+            f"Next: call web_confirm({call}, reason=<what you want to find out>) right away; the owner gets "
+            f"Allow / Deny for it. Don't ask him in text first, and don't try other URLs meanwhile. "
+            f"It expires in {PENDING_TTL // 60} min.")
+
+
+def _fetch(url: str, max_bytes: int = 2_000_000, approved: str = "") -> tuple[str, str]:
     opener = _ur.build_opener(_NoRedirect)
     for _ in range(5):
-        u = _up.urlparse(url)
-        if u.scheme not in ("http", "https") or not u.hostname:
-            raise ValueError("only http(s) URLs")
-        why = _web_ok(u.hostname)
-        if why:
-            raise ValueError(why)
+        url = _hop(url, approved)
         req = _ur.Request(url, headers={"User-Agent": "Mozilla/5.0 (Hermes web_read)", "Accept": "text/html,*/*"})
         try:
             with opener.open(req, timeout=15) as r:
@@ -496,15 +609,23 @@ def _fetch(url: str, max_bytes: int = 2_000_000) -> tuple[str, str]:
 def web_read(url: str, find: str = "", max_chars: int = 6000) -> str:
     """Read a web page as plain text (fast, small). Use this for public sites and docs.
 
+    A page outside the home network is HELD: call web_confirm with the request_id and url it returns, and
+    The owner taps Allow or Deny. So pass one good URL instead of guessing several. Home addresses load at once.
     find: optional words to look for; then only the matching passages are returned.
     max_chars: cap on the text returned (default 6000, max 12000).
-    JavaScript apps (e.g. Jellyfin, Sonarr UIs) show little text here: use browser_navigate + browser_find.
+    JavaScript apps (e.g. Jellyfin, Sonarr UIs) show little text here.
     """
+    return _read_page((url or "").strip(), find or "", max_chars)
+
+
+def _read_page(url: str, find: str, max_chars: int, approved: str = "") -> str:
     max_chars = max(500, min(int(max_chars or 6000), 12000))
     try:
-        final, page = _fetch(url)
+        final, page = _fetch(url, approved=approved)
+    except _Held as h:
+        return _hold_web("web_read", h.url, redirected=h.url != url, find=find, max_chars=max_chars)
     except Exception as e:  # noqa: BLE001
-        return f"ERROR: could not read {url}: {type(e).__name__}: {e}"
+        return f"ERROR: could not read {url[:MAX_URL]}: {type(e).__name__}: {e}"
     p = _Text()
     try:
         p.feed(page)
@@ -529,6 +650,7 @@ def web_read(url: str, find: str = "", max_chars: int = 6000) -> str:
 # not), every redirect hop checked again. Output is capped and passed through redact(), and header
 # values Hermes sends are never echoed back, so a token in a header doesn't end up in the chat.
 # http_request only reads (GET / HEAD / OPTIONS); http_send changes things and needs the owner's Allow.
+# A read outside the home network is held for web_confirm before anything is looked up or sent.
 HTTP_READ = ("GET", "HEAD", "OPTIONS")
 HTTP_WRITE = ("POST", "PUT", "PATCH", "DELETE")
 _HTTP_MAX_BYTES = 1_000_000
@@ -589,16 +711,19 @@ def _http_body(raw: bytes, ctype: str, charset: str | None, max_chars: int) -> s
 
 
 def _http(method: str, url: str, headers=None, body: str = "", timeout: int = 15,
-          max_chars: int = 3000, follow_redirects: bool = True) -> str:
-    """The one place both HTTP tools go through. Never raises: errors come back as text."""
+          max_chars: int = 3000, follow_redirects: bool = True, approved: str = "") -> str:
+    """The one place both HTTP tools go through. Never raises: errors come back as text.
+    approved: the URL the owner allowed ("" = none), see _hop."""
     import time as _time
     method = (method or "GET").strip().upper()
     timeout = max(1, min(int(timeout or 15), 60))
     max_chars = max(200, min(int(max_chars or 3000), 12000))
+    url = (url or "").strip()
     try:
         hdrs = _http_headers(headers)
     except (ValueError, TypeError) as e:
         return f"ERROR: {e}"
+    given = dict(hdrs)
     data = None
     if body and method in HTTP_WRITE:
         data = body.encode("utf-8") if isinstance(body, str) else _json.dumps(body).encode("utf-8")
@@ -616,12 +741,14 @@ def _http(method: str, url: str, headers=None, body: str = "", timeout: int = 15
     hops = []
     t0 = _time.monotonic()
     for _ in range(6):
+        try:
+            url = _hop(url, approved)
+        except _Held as h:
+            return _hold_web("http_request", h.url, method, given, redirected=bool(hops), timeout=timeout,
+                             max_chars=max_chars, follow_redirects=follow_redirects)
+        except ValueError as e:
+            return f"ERROR: {e} (got {redact(url)[:200]})"
         u = _up.urlparse(url)
-        if u.scheme not in ("http", "https") or not u.hostname:
-            return f"ERROR: only http(s) URLs with a host (got {redact(url)[:200]})"
-        why = _web_ok(u.hostname)
-        if why:
-            return f"ERROR: {why}"
         origin = (u.scheme, u.hostname.lower(), u.port or (443 if u.scheme == "https" else 80))
         if first_origin is None:
             first_origin = origin
@@ -687,7 +814,8 @@ def http_request(url: str, method: str = "GET", headers: str = "", timeout: int 
       Sonarr/Radarr API keys stay on the Pi: for those use media_apps, not this tool.
     timeout: seconds, 1-60 (default 15). max_chars: body cap, 200-12000 (default 3000).
     JSON is pretty-printed, HTML is shown as text, binary bodies are not shown. Secrets are redacted.
-    Internal cluster/loopback addresses are blocked; the home LAN (192.168.1.x) is allowed.
+    Home addresses (192.168.1.x, or a name from list_hosts) answer at once. Anything outside is HELD: call
+    web_confirm with what it returns, and the owner taps Allow or Deny. So pass one good URL, don't guess several.
     """
     m = (method or "GET").strip().upper()
     if m not in HTTP_READ:
@@ -707,11 +835,43 @@ def http_send(url: str, method: str, body: str = "", headers: str = "", timeout:
     m = (method or "").strip().upper()
     if m not in HTTP_WRITE + HTTP_READ:
         return f"ERROR: unknown method {m[:20]!r}; use one of {', '.join(HTTP_WRITE)}"
-    return _http(m, url, headers, body, timeout, max_chars, follow_redirects=False)
+    # bound with requireApproval, so the owner has already allowed this URL
+    return _http(m, url, headers, body, timeout, max_chars, follow_redirects=False, approved=(url or "").strip())
+
+
+@mcp.tool()
+async def web_confirm(request_id: str, url: str, method: str = "GET", headers: str = "", reason: str = "") -> str:
+    """Send an outside request that web_read, http_request or network_check HELD. The owner must approve every call.
+
+    Pass the request_id and the exact url you got back (and the same method and headers, if you gave any), so
+    The owner sees exactly where it goes. reason: one line on what you want to find out. Each request_id works once.
+    """
+    request_id = (request_id or "").strip()
+    p = WEB_PENDING.get(request_id)
+    if not p or _gate_time.time() - p["created"] > PENDING_TTL:
+        WEB_PENDING.pop(request_id, None)
+        return ("ERROR: unknown or expired request_id. Make the request again to get a new one. "
+                "Do not retry with a made-up id.")
+    try:
+        hdrs = _http_headers(headers)
+    except (ValueError, TypeError) as e:
+        return f"ERROR: {e}"
+    if ((url or "").strip(), (method or "GET").strip().upper(), hdrs) != (p["url"], p["method"], p["headers"]):
+        return (f"ERROR: url, method or headers don't match request {request_id}. It holds url={p['url']} "
+                f"method={p['method']} headers={', '.join(p['headers']) or 'none'}. Call web_confirm again with exactly those.")
+    WEB_PENDING.pop(request_id, None)
+    a = p["args"]
+    if p["tool"] == "network_check":
+        return await _net_run(a["check"], a["target"], a["host"])
+    if p["tool"] == "web_read":
+        return await _gate_aio.to_thread(_read_page, p["url"], a["find"], a["max_chars"], p["url"])
+    return await _gate_aio.to_thread(_http, p["method"], p["url"], p["headers"], "", a["timeout"], a["max_chars"],
+                                     a["follow_redirects"], p["url"])
 
 
 # ---- GitHub issues: the model fills short fields, the server writes the body -----------------
 import datetime as _dt
+from zoneinfo import ZoneInfo
 import json as _json
 
 ISSUE_REPO = "your-github-user/homelab-as-code"
@@ -808,7 +968,7 @@ async def _render_issue(title, summary, steps, expected, actual, suggested_fix, 
     if host not in load_hosts():
         return None, f"ERROR: unknown host '{host}'"
     head = _strip_run(await run_on(host, "git -C ~/Drive log -1 --format='%h %s' 2>&1", 20)).strip()
-    now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    now = _dt.datetime.now(ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%d %H:%M (Germany time)")   # the pod's own clock is UTC
     evidence = []
     if container:
         q = shlex.quote(container)
@@ -1419,7 +1579,9 @@ def list_hosts() -> str:
 # system_check and ssh_read_log stay on the server for other agents, but Hermes isn't bound to them.
 # Checks kept only for older callers (not listed in the docstring, since a newer check covers them):
 _OLD_CHECKS = {"overview", "cpu", "network", "docker", "listening_ports", "pi_health", "mounts",
-               "storage_access", "usb_errors", "docker_stats", "container_inspect", "inodes"}
+               "storage_access", "usb_errors", "docker_stats", "container_inspect", "inodes",
+               # Detailed aliases kept for the Hermes prompt; the offered names are the shorter system checks.
+               "time_sync", "oom_kills", "container_health", "reboots", "boot_disk"}
 
 
 def _diagnose_checks() -> list[str]:
@@ -1595,13 +1757,15 @@ async def restart_container(host: str, container: str, reason: str = "") -> str:
     out = await run_on(
         host,
         f"timeout 90 docker restart {name} 2>&1; echo; echo -n 'status now: '; "
-        f"docker inspect --format '{{{{.State.Status}}}} (started {{{{.State.StartedAt}}}})' {name}",
+        f"docker inspect --format '{{{{.State.Status}}}}' {name}; "
+        f"echo \"started $(date -d \"$(docker inspect --format '{{{{.State.StartedAt}}}}' {name})\" '+%F %T')\"",
         120,
     )
     return out
 
 
 # ---- ssh_run approval gate ---------------------------------------------------------------------
+import asyncio as _gate_aio
 import secrets as _gate_secrets
 import time as _gate_time
 
@@ -1609,6 +1773,7 @@ import time as _gate_time
 # which the owner approves) or blocked (never runs). Anything not proven read-only needs approval.
 # Keep the lists small and obvious; tests/test_gate.py has the cases.
 PENDING_TTL = int(os.environ.get("PENDING_TTL_SECONDS", "900"))
+MAX_COMMAND = 1200       # the bot's approval card shows a command this long in full
 READONLY_CMDS = {
     "cat", "head", "tail", "grep", "egrep", "fgrep", "zgrep", "zcat", "wc", "sort", "uniq",
     "cut", "tr", "column", "echo", "printf", "true", "ls", "stat", "file", "readlink",
@@ -1778,6 +1943,641 @@ def _maybe_secret(word: str) -> bool:
     return False
 
 
+# ---- which files a command may read --------------------------------------------------------------
+# Login files are blocked however the path is written. Of the rest, only a short list (_read_ok) is read
+# without the owner's Allow. A path or a flag these functions don't know for sure needs approval.
+# tests/test_secret_reads.py has the cases.
+HOME_DIR = os.environ.get("REMOTE_HOME", "/home/pi")     # where ssh_run's commands start on the server
+REPO_DIR = HOME_DIR + "/Drive"
+_LOGIN_NAMES = ("ssh", "codex", "claude", "docker", "aws", "kube", "netrc", "git-credentials")
+_LOGIN_RE = re.compile(
+    r"(?:(?<!\w)|(?<=\s-\w))\.(?!ssh/[\w-][\w.-]*\.pub(?![\w./*?\[{$-]))(?:" + "|".join(_LOGIN_NAMES) + r")(?!\w)"
+    r"|\.config/gh(?![\w-])|\.git/config(?!\w)|/etc/gsbot")
+# App data and home backups: their names and sizes may still be listed (METADATA_CMDS), never their contents.
+_DATA_RE = re.compile(r"(?<!\w)appdata(?![\w-])|scripts/gsbot/[^/\s]*\.json(?!\w)|" + re.escape(HOME_DIR)
+                      + r"/[^/\s\"']+\.(?:tgz|tar\.gz|tar|json)(?!\w)")
+# The same places as paths, to see whether a glob could reach them. The last part may itself be a pattern.
+_LOGIN_GLOBS = [f"{HOME_DIR}/.{n}" for n in _LOGIN_NAMES] + [
+    f"{HOME_DIR}/.claude.json", f"{HOME_DIR}/.config/gh", f"{REPO_DIR}/.git/config", "/etc/gsbot*"]
+_DATA_GLOBS = ["/mnt/HDD/appdata", "/qbittorrent/appdata", f"{REPO_DIR}/scripts/gsbot/*.json"] + [
+    f"{HOME_DIR}/*.{x}" for x in ("tgz", "tar.gz", "tar", "json")]
+_ENV_NAMES = [n for n in SECRET_NAMES if n.endswith(".env")]
+# These never print what is in a file.
+METADATA_CMDS = {"ls", "stat", "du", "df", "find", "tree", "readlink", "realpath", "test", "[", "basename", "dirname",
+                 "echo", "printf", "tee", "chown", "chmod", "chgrp", "mkdir", "rmdir", "rm", "touch", "cd", "pushd"}
+_PROC_ROOT = re.compile(r"/proc/(?:self|thread-self|[\d*?]+)(?:/task/[\d*?]+)?/(root|cwd)(?=/|\s|$)")
+
+
+def _plain(text: str) -> str:
+    """Paths in one spelling: ~ and $HOME written out, no //, /./ or a/.., and /proc/<pid>/root taken off."""
+    text = re.sub(r"(?<![\w/.~])(?:~(?:admin)?|\$HOME|\$\{HOME\})(?=/|\s|$)", HOME_DIR, text)
+    prev = None
+    while text != prev:
+        prev = text
+        text = re.sub(r"/(?:\.?/)+", "/", text)
+        text = _PROC_ROOT.sub(lambda m: "" if m.group(1) == "root" else HOME_DIR, text)
+        text = re.sub(r"(?<![^/\s=<])(?!\.\./)[^/\s=<]+/\.\.(?:/|(?=\s|$))", "", text)
+        text = re.sub(r"(?<![^\s=<])(?:/\.\.)+(?=/)", "", text)
+    return text
+
+
+def _resolve(word: str, cwd: str = HOME_DIR) -> str:
+    w = _plain(word)
+    if w.startswith("~"):
+        return w                          # someone else's home: on no list
+    return "/" + os.path.normpath(_plain(w if w.startswith("/") else f"{cwd}/{w}")).lstrip("/")
+
+
+def _overlap(a: str, b: str) -> bool:
+    """Could two shell patterns (* and ?) name the same file?"""
+    if len(a) > 255 or len(b) > 255:
+        return True
+    row = [True] + [False] * len(b)
+    for j, y in enumerate(b, 1):
+        row[j] = row[j - 1] and y == "*"
+    for x in a:
+        new = [row[0] and x == "*"]
+        for j, y in enumerate(b, 1):
+            new.append((row[j] or new[j - 1]) if "*" in (x, y) else row[j - 1] and (x == y or "?" in (x, y)))
+        row = new
+    return row[-1]
+
+
+def _glob(path: str) -> str:
+    """[abc] and {a,b} as wider * and ? patterns."""
+    prev = None
+    while path != prev:
+        prev, path = path, re.sub(r"\{[^{}]*\}", "*", path)
+    return re.sub(r"\[[^\]/]+\]", "?", path)
+
+
+def _glob_hits(path: str, targets: list) -> bool:
+    """Could this resolved path with wildcards name one of the targets, or something inside it?"""
+    path = _glob(path)
+    if not GLOB_CHARS & set(path):
+        return False
+    parts = path.split("/")[1:]
+    for t in targets:
+        want = t.split("/")[1:]
+        inside = len(parts) >= len(want) if not want[-1].startswith("*") else len(parts) == len(want)
+        # the shell's * and ? don't match a leading dot
+        if inside and all(_overlap(p, w) and not (w[0] == "." and p[:1] in ("*", "?")) for p, w in zip(parts, want)):
+            return True
+    return False
+
+
+# ---- commands that read a whole folder --------------------------------------------------------------
+# A command that reads everything under a folder reads the login files below it too, so it is blocked on every
+# folder above one of these. An unknown command given such a folder counts as reading it; _NO_WALK has the rest.
+_LOGIN_PLACES = [f"{HOME_DIR}/{f}" for f in (
+    ".config/gh/hosts.yml", ".codex/auth.json", ".claude/.credentials.json", ".ssh/id_ed25519")] + [
+    f"{REPO_DIR}/{f}" for f in (
+        ".git/config", "scripts/gsbot/.env", "scripts/seedbox/seedbox.env", "qbittorrent/vpn.env", "cloudflared/tunnel.env",
+        "watchsync/watchsync.env", "kagentdb/db.env", "whatsapp-bot/.env", "picc/pihole.env", "config/kometa/config.yml")] + [
+    "/mnt/HDD/appdata/sonarr/config/config.xml", "/mnt/Giant/appdata/kagent-db", "/qbittorrent/appdata/qBittorrent/qBittorrent.conf",
+    "/etc/gsbot.conf", "/etc/shadow", "/proc/self/environ", "/root/.ssh/id_ed25519", "/home/*/.ssh/id_ed25519"]
+# Where the app containers see their own app data.
+_CONTAINER_PLACES = ["/config/config.xml", "/etc/pihole/pihole.toml", "/proc/self/environ"]
+_CONTAINER_DATA = re.compile(r"(?<![^\s:=\"'])/(?:config|etc/pihole)(?![\w-])")
+_GREPS = {"grep", "egrep", "fgrep", "zgrep"}
+_SEARCHERS = {"rg", "ag", "ack", "ack-grep", "ugrep", "ug", "rgrep"}      # recursive by themselves
+_SEARCH_VALUES = {True: "efmABCdD", False: "efgmtTjABCMErd"}              # short flags with a value: grep's, the others'
+_SEARCH_SWITCHES = re.compile(r"--(?:recursive|dereference-recursive|ignore-case|line-number|files-with-matches|with-filename|no-.*"
+                              r"|hidden|count|only-matching|word-regexp|line-regexp|invert-match|text|extended-regexp|fixed-strings"
+                              r"|perl-regexp|smart-case|follow|heading|files|.*=.*)")
+_COPIERS = {"cp", "mv", "ln", "rsync", "scp", "install"}                  # the last word is where it writes
+_SHELL_WORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{"}
+_LIST_READERS = {"cpio", "pax", "parallel", "python", "python3", "perl", "ruby", "node", "php"} | SHELLS   # take file names or code by pipe
+_NO_WALK = METADATA_CMDS | {
+    "", "awk", "gawk", "mawk", "sed", "jq", "ps", "ss", "lsof", "journalctl", "dmesg", "umount", "mountpoint", "fuser", "systemctl",
+    "sync", "fstrim", "kill", "pkill", "killall", "apt", "apt-get", "dpkg", "ip", "vcgencmd", "getfacl", "setfacl", "chattr",
+    "lsattr", "smartctl", "for", "case", "export", "set", "local", "declare", "readonly", "read", "unset", "popd", "git", "docker",
+    "dig", "host", "nslookup", "getent", "ping", "head", "tail", "cat"}   # the other read-only commands are added after ARG_RULES
+_VAR = re.compile(r"\$(?!\{?(?:HOME|USER|PWD|UID|HOSTNAME)\b)[\w{(@*]")
+
+
+def _mask(text: str) -> str:
+    """The command with every $ and backtick the shell takes literally replaced, and `x` written as $(x)."""
+    out, quote, i = [], "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'" and i + 1 < len(text):
+            out.append(c + {"$": "\ue000", "`": "\ue001"}.get(text[i + 1], text[i + 1]))
+            i += 2
+            continue
+        if c == "$" and not quote and text[i + 1:i + 2] in ("'", '"'):    # $'\x2d\x72' is -r, $"x" is x
+            m = re.match(r"\$'((?:[^'\\]|\\.)*)'", text[i:], re.S)
+            if m:
+                try:
+                    plain = m.group(1).encode("latin-1", "backslashreplace").decode("unicode_escape")
+                except UnicodeDecodeError:
+                    plain = m.group(1)
+                out.append(shlex.quote(plain).replace("$", "\ue000").replace("`", "\ue001"))
+            i += m.end() if m else 1
+            continue
+        if c in "'\"" and quote in ("", c):
+            quote = "" if quote else c
+        out.append({"$": "\ue000", "`": "\ue001"}.get(c, c) if quote == "'" else c)
+        i += 1
+    return re.sub(r"`([^`]*)`", r"$(\1)", "".join(out))
+
+
+def _unmask(text: str) -> str:
+    return text.replace("\ue000", "$").replace("\ue001", "`")
+
+
+def _substitutions(word: str) -> list:
+    """What is inside each $(...) of a quoted word; one inside another comes with the outer one."""
+    found, at = [], word.find("$(")
+    while at >= 0:
+        depth, i = 1, at + 2
+        while i < len(word) and depth:
+            depth += {"(": 1, ")": -1}.get(word[i], 0)
+            i += 1
+        found.append(word[at + 2:i if depth else i - 1])
+        at = word.find("$(", i)
+    return found
+
+
+def _pieces(words: list) -> list:
+    """Every part of these words that could be a path: --dir=X, -CX, a:b, {a,b}."""
+    out = []
+    for w in words:
+        if re.search(r"\s", w):
+            continue
+        if not w.startswith("-"):
+            out.append(w)
+        elif re.search(r"[~/.$]", w):
+            out.append(w[re.search(r"[~/.$]", w).start():])
+        out += [p for p in re.split(r"[=@:,{}]", w)[w[:1] == "-":] if p]
+    return out
+
+
+def _holds_login(word: str, bases: list, places: list = _LOGIN_PLACES) -> str | None:
+    """The login file below this folder, if there is one. * and a variable in the path can be anything."""
+    word = re.sub(r"^(?:\$PWD|\$\{PWD\}|~\+)(?=/|$)", ".", word)
+    word = re.sub(r"^~(?!admin(?:/|$))(\w[\w-]*)", lambda m: "/root" if m.group(1) == "root" else "/home/" + m.group(1), word)
+    m = re.search(r"\*\*|\$(?!HOME\b|\{HOME\})", word)
+    if m:
+        if "/" not in word[:m.start()]:
+            return None                                   # only a variable: nothing to go by
+        word = word[:m.start()].rpartition("/")[0] or "/"
+    for base in bases:
+        p = re.sub(r"^/proc/(?:\d+|thread-self)(?=/|$)", "/proc/self", _glob(_resolve(word, base)))
+        parts = [x for x in p.split("/") if x]
+        for place in places:
+            above = place.split("/")[1:-1]
+            if len(parts) <= len(above) and all(_overlap(a, b) and not (b[0] == "." and a[0] in "*?")
+                                                for a, b in zip(parts, above)):
+                return place
+    return None
+
+
+def _search_words(name: str, rest: list, piped: bool):
+    """The folders grep -r, rg and the like search (they take the current one if none is named); [] if not recursive."""
+    is_grep = name in _GREPS
+    if is_grep and not any(re.match(r"-[^-]*[rRdD]|--(?:rec|der|dir|dev)", a) for a in rest):
+        return []
+    words, maybe, pattern, i = [], 0, True, 0
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if a == "--":
+            words += rest[i:]
+            break
+        if a.startswith("--"):
+            pattern = pattern and not a.startswith(("--reg", "--file"))
+            maybe += not _SEARCH_SWITCHES.fullmatch(a)    # its value may be the next word
+        elif a.startswith("-") and len(a) > 1:
+            at = next((j for j, c in enumerate(a) if c in _SEARCH_VALUES[is_grep or name == "rgrep"]), None)
+            if at is not None:
+                pattern = pattern and a[at] not in "ef"
+                i += at == len(a) - 1
+        else:
+            words.append(a)
+    default = len(words) <= pattern + maybe and (is_grep or name == "rgrep" or not piped)
+    return words[1 if pattern and not maybe else 0:] + ["."] * default
+
+
+def _walk_words(name: str, seg: list, rest: list, piped: bool) -> list:
+    """The words of this command that name a folder it may read whole."""
+    if name in _GREPS or name in _SEARCHERS:
+        return _pieces(_search_words(name, rest, piped))
+    if name == "find":
+        runs = [_real_command(rest[i + 1:])[0] for i, a in enumerate(rest) if a.startswith(("-exec", "-ok"))]
+        return _find_paths(rest) if any(r not in METADATA_CMDS for r in runs) else []
+    if name == "git":
+        if {"--no-index", "--untracked"} & set(rest) or ("add" in rest and any(re.match(r"-\w*f|--force", a) for a in rest)):
+            return _pieces(rest) + ["."]
+        return []
+    if name == "docker":
+        out = [m.group(1) for a in rest for m in re.finditer(r"(?:source|src|device)=([^,]*)", a)]
+        if {"run", "create"} & set(rest):
+            for i, a in enumerate(rest):
+                m = re.match(r"(?:-\w*?v|--volume=?)(?!s)(.*)", a)
+                if m:
+                    out.append((m.group(1) or "".join(rest[i + 1:i + 2])).split(":")[0])
+        elif "cp" in rest:
+            out += [a for a in rest[rest.index("cp") + 1:] if not a.startswith("-")][:-1]
+        elif {"build", "buildx", "import"} & set(rest) and "compose" not in rest:
+            out += _pieces(rest)
+        return out
+    if name in ("tar", "bsdtar") and rest and re.fullmatch(r"-?[a-zA-Z]*[xt][a-zA-Z]*|--extract|--list|--get", rest[0]) \
+            and not re.search(r"[cruA]", rest[0].strip("-")[:0 if rest[0].startswith("--") else None]):
+        return []                                         # unpacks or lists an archive
+    if name in _NO_WALK:
+        return []
+    before = seg[:len(seg) - len(rest)]                   # D=~ sudo -D ~ NAME: folders can be here too
+    if before[-1:] == ["."]:
+        before.pop()                                      # ". script", not the folder
+    to_flag = r"--target" if name in ("rsync", "scp") else r"-\w*t|--target"        # cp -t DIR: every other word is read
+    if name == "mount" or (name in _COPIERS and not any(re.match(to_flag, a) for a in rest)):
+        plain = [i for i, a in enumerate(rest) if not a.startswith("-")]
+        if name == "mount" and not re.search(r"\br?bind\b", " ".join(rest)):
+            return []
+        if len(plain) > 1:
+            rest = rest[:plain[-1]] + rest[plain[-1] + 1:]
+    out = _pieces(before + rest)
+    if "http.server" in rest and not any(a.startswith(("-d", "--dir")) for a in rest):
+        out.append(".")
+    return out
+
+
+def _find_paths(rest: list) -> list:
+    """The folders find looks in: the words before its first test."""
+    rest = [a for a in rest if a not in ("-L", "-H", "-P")]
+    stop = next((i for i, a in enumerate(rest) if a.startswith(("-", "!", "("))), len(rest))
+    return _pieces(rest[:stop]) or ["."]
+
+
+def _docker_exec(rest: list) -> tuple:
+    """docker exec [flags] NAME CMD...: (the words of CMD, the folder it starts in), or (None, "")."""
+    i, folder = rest.index("exec") + 1, "/"
+    while i < len(rest) and rest[i].startswith("-"):
+        flag, eq, value = rest[i].partition("=")
+        i += 1
+        if not eq and re.fullmatch(r"-\w*[euw]|--(?:env|user|workdir|env-file|detach-keys|index)", flag):
+            value, i = "".join(rest[i:i + 1]), i + 1
+        if re.fullmatch(r"-\w*w|--workdir", flag):
+            folder = value or "/"
+    return rest[i + 1:], folder
+
+
+def _segments(command: str) -> list:
+    """The command split at ; | && ( ) and the like: [(what came before it, its words)]. A word that is still masked
+    (_mask) has no live $. "$()" stands for a command substitution that ended up in later segments."""
+    segs, skip = [["", []]], False
+    glued = not re.search(r"\d\s+[<>]", command)
+    for t in _tokens(command.replace("\n", " ; ")):
+        if skip:
+            skip = False                                  # the file a > writes to
+        elif t and all(c in "();<>|&" for c in t):
+            skip = ">" in t and "(" not in t
+            if t[0] in "<>" and glued and segs[-1][1] and segs[-1][1][-1].isdigit():
+                segs[-1][1].pop()                         # 2>/dev/null: the 2 belongs to the redirect
+            if t.startswith("(") and segs[-1][1] and segs[-1][1][-1].endswith("$") or t.startswith("<("):
+                segs[-1][1].append("$()")
+            segs.append([t, []])
+        else:
+            segs[-1][1].append(t)
+    return [(sep, words) for sep, words in segs if words]
+
+
+def _login_file(command: str, start: list | None = None, fed: bool = False, places: list = _LOGIN_PLACES, depth: int = 0) -> str | None:
+    """Why this command must not run because it reaches a login file, app data or a backup; None if it doesn't.
+    start: the folders it may start in. fed: its output names files for another command."""
+    bare = re.sub(r"[\"'\\]", "", command.replace("\\\n", ""))
+    for text in (command, bare):
+        m = _LOGIN_RE.search(_plain(text))
+        if m:
+            return f"reaches a login file ({m.group(0)}), which Hermes never reads"
+    try:
+        segs = _segments(_mask(command.replace("\\\n", "")))
+    except ValueError:
+        segs = [("", ["?"] + bare.split())]               # can't be split: judged as one unknown command
+    runs = []
+    for sep, live in segs:
+        after = next((i for i, w in enumerate(live) if w not in _SHELL_WORDS), len(live))
+        live, keyword = live[after:], after > 0           # then CMD, do CMD
+        seg = [_unmask(w) for w in live]
+        name, rest = _real_command(seg)
+        if name in ("awk", "gawk", "mawk") and re.search(r"system|getline|\|", " ".join(rest)):
+            name = "awk program"                          # it can run commands and open files itself
+        elif name == "podman":
+            name = "docker"
+        elif name == "" and any(w.endswith("/") and "=" not in w for w in seg):
+            name = "?"                                    # chroot / CMD, or a folder where a command should be
+        runs.append((sep, live, seg, name, rest, keyword))
+        if name not in _NO_WALK | {"mount"} and (
+                any(_VAR.search(w) for w in live) or {"xargs", "parallel"} & {os.path.basename(w) for w in seg}
+                or (sep in ("|", "|&") and name in _LIST_READERS)
+                or any(re.match(r"-T|-@|--files-from|--files0-from", w) for w in seg)):
+            fed = True                                    # what it reads is named by another part of the command
+        elif name in ("cat", "head", "tail", "sed", "awk") and (
+                any(_VAR.search(w) for w in live) or "xargs" in seg):
+            fed = True
+    piped = any(os.path.basename(w) == "xargs" for _, seg in segs for w in seg)
+    seen = list(start or [HOME_DIR])                      # every folder the command may be in so far
+    cwds = list(seen)
+    for i, (sep, live, seg, name, rest, keyword) in enumerate(runs):
+        if sep not in ("&&", "|", "|&"):
+            cwds = list(seen)                             # an earlier cd may have failed
+        inside = places
+        if name == "docker" and "exec" in rest:
+            seg, folder = _docker_exec(rest)
+            name, rest = _real_command(seg)
+            inside, bases = _CONTAINER_PLACES, [folder]
+        else:
+            dirs = [rest[j + 1] for j, a in enumerate(rest[:-1]) if a in ("-C", "--directory", "--chdir")]
+            bases = cwds + [_resolve(d, b) for d in dirs for b in cwds]
+        listing = name in METADATA_CMDS and not piped and not keyword and not any(a.startswith(("-exec", "-ok")) for a in rest)
+        if name == "docker" and ("cp" in rest or "--volumes-from" in " ".join(rest)) or inside is _CONTAINER_PLACES:
+            if not listing and _CONTAINER_DATA.search(" ".join(seg)) or "cp" in rest and any(a.endswith(":/") for a in rest[:-1]):
+                return "reads an app's own data inside its container, which can hold logins"
+        words = None if keyword else _file_words(name, rest)
+        if words is None:                                 # not a command we know: look at every word
+            words = [p for w in seg if not re.search(r"\s", w)
+                     for p in [w, w[2:] if re.match(r"-\w", w) else ""] + [w[m.end():] for m in re.finditer(r"[=@:,]", w)]
+                     if re.search(r"\w", _glob(p))]
+        if not listing and _DATA_RE.search(_plain(" ".join(seg))):
+            return "reads app data, a backup or the bot's state, which can hold logins"
+        for w in filter(None, words):
+            for p in {_resolve(w, b) for b in bases}:
+                if not re.match(r"\$(?!HOME\b|\{HOME\})", w):
+                    p = re.sub(r"\$(?:\w+|\{[^{}]*\})", "*", p)     # ~/.config/$X/hosts.yml
+                if _LOGIN_RE.search(p) or _glob_hits(p, _LOGIN_GLOBS):
+                    return f"'{w}' can be a login file, which Hermes never reads"
+                if not listing and (_DATA_RE.search(p) or _glob_hits(p, _DATA_GLOBS + _LOGIN_PLACES)):
+                    return f"'{w}' can be app data, a backup or the bot's state, which can hold logins"
+                base = _glob(os.path.basename(p))
+                if GLOB_CHARS & set(base) and "." in base and re.search(r"\w", base) and any(_overlap(base, n) for n in _ENV_NAMES):
+                    return f"'{w}' can be an .env file, which Hermes never reads"
+        folders = _walk_words(name, seg, rest, sep in ("|", "|&"))
+        if not listing:
+            folders += [w for w in _pieces(rest) if "**" in w]
+        if fed and name in _NO_WALK:                      # find ~ | xargs cat, D=~; tar c $D
+            folders = folders + (_find_paths(rest) if name == "find" else _pieces(" ".join(seg if name == "" else rest).split()))
+            if name == "ls" and all(a.startswith("-") for a in rest):
+                folders.append(".")
+        for w in folders:
+            hit = _holds_login(w, seen if "OLDPWD" in w or w == "~-" else bases, inside)
+            if "OLDPWD" in w or w == "~-":
+                hit = next(filter(None, (_holds_login(".", [b], inside) for b in seen)), None)
+            if hit:
+                return (f"reads everything under '{w}', which holds a login file ({hit}) that Hermes never reads; "
+                        "name a folder without one")
+        inner = [_unmask(x) for w in live for x in _substitutions(w)]
+        if name not in _NO_WALK and name not in _GREPS or name == "" or folders:
+            inner += [w for w in seg if re.search(r"\s", w)]        # sh -c '...', eval, python3 -c
+        for script in inner:
+            if depth == 5:
+                return "has commands inside commands too deep to check"
+            why = _login_file(script, bases, fed or name not in _NO_WALK, inside, depth + 1)
+            if why:
+                return why
+        if name in ("cd", "pushd", "popd"):
+            to = next((a for a in rest if a == "-" or not a.startswith("-")), "-" if name == "popd" else HOME_DIR)
+            new = list(seen) if to == "-" else [_resolve(to, b) for b in cwds]
+            seen += [d for d in new if d not in seen]
+            if len(seen) > 20:
+                return "changes folder too many times to check; use full paths"
+            sure = sep not in ("||", "|", "|&") and i + 1 < len(runs) and runs[i + 1][0] == "&&"
+            cwds = new if sure else list(seen)
+    return None
+
+
+_LOG_ROOTS = ("/var/log", "/opt/logs")
+_STATUS_FILES = re.compile(
+    r"/proc/(?:loadavg|meminfo|cpuinfo|uptime|version|stat|vmstat|mounts|swaps|partitions|diskstats|mdstat|filesystems"
+    r"|interrupts|net/dev|pressure/(?:cpu|io|memory))"
+    r"|/sys/class/thermal/thermal_zone[\d*]+/(?:temp|type)"
+    r"|/sys/devices/system/cpu/cpu[\d*]+/cpufreq/scaling_(?:cur_freq|min_freq|max_freq|governor)"
+    r"|/sys/block/\w+/(?:size|stat|ro|queue/rotational|device/(?:life_time|model|state))"
+    r"|/sys/class/net/\w+/(?:operstate|speed|carrier|mtu)")
+_REPO_EXTS = (".py", ".sh", ".md", ".yml", ".yaml", ".js", ".ps1", ".html", ".service", ".timer", ".tf")
+_REPO_LOCAL_DIRS = {"session", "logs", "node_modules", "venv", "gluetun", "bug_reports", "hermes_jobs", "copilot"}
+
+
+def _read_ok(word: str) -> bool:
+    """May this file be read without the owner's Allow? Logs, a few status files, the repo's own text files."""
+    if word == "-":
+        return True                                       # stdin
+    parts = word.split("/")
+    if ".." in parts or any(p.startswith(".") and GLOB_CHARS & set(p) for p in parts):
+        return False                                      # may step out of the folder (.* can match ..)
+    p = _resolve(word)
+    if p == "/dev/null" or _STATUS_FILES.fullmatch(p):
+        return True
+    if "/proc/" in word:
+        return False
+    if any(p.startswith(r + "/") for r in _LOG_ROOTS):
+        return True
+    if re.fullmatch(re.escape(HOME_DIR) + r"/\.ssh/[\w-][\w.-]*\.pub", p):
+        return True
+    if not p.startswith(REPO_DIR + "/") or GLOB_CHARS & set(p):
+        return False
+    rel = p[len(REPO_DIR) + 1:].split("/")
+    return (rel[0] != "config" and not any(x.startswith((".", "code-sandbox-")) or x in _REPO_LOCAL_DIRS for x in rel)
+            and rel[-1].endswith(_REPO_EXTS) and "override" not in rel[-1] and not rel[-1].endswith("-copy.yml"))
+
+
+# The flags each read-only command may use without approval: (what its other words are, flags without a
+# value, flags with one, long flags; "=" at the end: takes a value). Flags that name a file to read
+# (date -f, dmesg -F, journalctl --file...) are left out on purpose, so they need approval.
+# Words: "files" are read, "names" are only listed, "pattern" is a search word and then files, "any" is no file.
+_GREP = ("pattern", "EFGPivwxycLlosqhHnTabUz0123456789", "mABCe",
+         "color colour ignore-case invert-match count only-matching no-filename with-filename line-number max-count= "
+         "after-context= before-context= context= extended-regexp fixed-strings perl-regexp word-regexp line-regexp "
+         "text quiet no-messages regexp= files-with-matches files-without-match")
+ARG_RULES = {
+    "cat": ("files", "AbeEnstTuv", "", "number show-all"),
+    "head": ("files", "qvz0123456789", "nc", "lines= bytes= quiet"),
+    "tail": ("files", "qvz0123456789", "nc", "lines= bytes= quiet"),
+    "wc": ("files", "clmwL", "", "lines words bytes chars max-line-length"),
+    "sort": ("files", "bdfghinMrRVcCmsuz", "kt", "reverse numeric-sort human-numeric-sort version-sort unique key= "
+             "field-separator= ignore-case stable"),
+    "uniq": ("files", "cdDiuz", "fsw", "count repeated unique ignore-case skip-fields="),
+    "cut": ("files", "snz", "dfcb", "delimiter= fields= characters= bytes= only-delimited complement output-delimiter="),
+    "column": ("files", "txLe", "socNRHOWT", "table separator= output-separator= columns="),
+    "grep": _GREP, "egrep": _GREP, "fgrep": _GREP, "zgrep": _GREP,
+    "zcat": ("files", "fv", "", ""),
+    "md5sum": ("files", "bctwz", "", "check quiet status tag binary text warn ignore-missing"),
+    "sha256sum": ("files", "bctwz", "", "check quiet status tag binary text warn ignore-missing"),
+    "diff": ("files", "qsyiwbBNaucpt0123456789", "UCWI", "brief side-by-side unified= context= width= color ignore-all-space"),
+    "cmp": ("files", "bls", "ni", "bytes= verbose silent quiet"),
+    "file": ("files", "biLhkpN", "", "brief mime mime-type mime-encoding"),
+    "ls": ("names", "*", "", "*"), "stat": ("names", "*", "", "*"), "df": ("names", "*", "", "*"),
+    "readlink": ("names", "*", "", "*"), "realpath": ("names", "*", "", "*"),
+    "test": ("names", "*", "", "*"), "[": ("names", "*", "", "*"),
+    "du": ("names", "0abcDhHklLmPsSx", "dBt", "max-depth= human-readable summarize total one-file-system time si bytes all "
+           "apparent-size exclude= threshold="),
+    "tree": ("names", "adfilpsughDFrtvxnCASNqQJX", "LPI", "du noreport dirsfirst prune filelimit="),
+    "findmnt": ("names", "aAbCDdfilnPrRuUvJkms", "toSMOTw", "df target= source= types= output= noheadings json raw pairs "
+                "list notruncate options= real pseudo kernel mtab fstab"),
+    "lsblk": ("names", "aAbDdfiJlmnOpPrsStzV", "oeIxw", "output= json paths nodeps bytes all fs noheadings list tree"),
+    "basename": ("any", "*", "", "*"), "dirname": ("any", "*", "", "*"), "echo": ("any", "*", "", "*"),
+    "printf": ("any", "*", "", "*"), "true": ("any", "*", "", "*"), "which": ("any", "*", "", "*"), "type": ("any", "*", "", "*"),
+    "tr": ("any", "cCdst", "", "delete squeeze-repeats complement truncate-set1"),
+    "pwd": ("any", "LP", "", ""), "free": ("any", "bkmghltwv0123456789", "sc", "human giga mega si total wide seconds= count="),
+    "uptime": ("any", "psr", "", "pretty since"), "hostname": ("any", "fsiIAdy", "", "fqdn short all-ip-addresses"),
+    "whoami": ("any", "", "", ""), "id": ("any", "ugnGrz", "", "user group groups name real"), "groups": ("any", "", "", ""),
+    "uname": ("any", "asnrvmpio", "", "all kernel-release machine"), "nproc": ("any", "", "", "all"),
+    "pgrep": ("any", "acfilnovwx", "uUPgGtsd", "list-name list-full full newest oldest count exact"),
+    "pstree": ("any", "aAcglnpsStTuUhZ", "HNC", ""),
+    "netstat": ("any", "anptulerWsigovxM46", "", "numeric tcp udp listening programs all route interfaces statistics"),
+    "lsusb": ("any", "tv", "sd", "tree verbose"), "lscpu": ("any", "aebcpJxy", "", "extended parse json all"),
+    "lspci": ("any", "vnktmD", "sd", ""), "vmstat": ("any", "afmnstwdDy", "pS", "active stats disk timestamp wide unit="),
+    "iostat": ("any", "cdhkmNtxyz", "pgj", "human pretty dec="),
+    "last": ("any", "aFwixR0123456789", "nstp", "limit= since= until= fullnames system"),
+    "w": ("any", "hsfiou", "", "no-header short"), "who": ("files", "abdHlmpqrsTtuw", "", "all boot count heading"),
+    # -f prints a file's lines and -r a file's date; a word without a + would set the clock (_file_words)
+    "date": ("any", "uRI", "d", "date= utc universal iso-8601 rfc-3339 rfc-email"),
+    "dmesg": ("any", "HkrTtuxeLPS", "l", "level= facility= human ctime decode kernel userspace color nopager notime "
+              "time-format= since= until= reltime raw"),
+    "journalctl": ("any", "kraxeqlmN0123456789", "unpogStbF", "no-pager unit= user-unit= since= until= priority= lines= output= "
+                   "boot dmesg identifier= grep= reverse list-boots disk-usage no-hostname utc facility= user system catalog "
+                   "all quiet full no-full no-tail fields field= output-fields= case-sensitive"),
+}
+_NO_WALK |= set(ARG_RULES) - _GREPS - {"diff"}
+_PS_COL = (r"(?:pid|ppid|user|uid|euser|ruser|group|gid|comm|args|cmd|command|%cpu|%mem|pcpu|pmem|rss|rsz|vsz|size|sz|stat|state|s"
+           r"|etime|etimes|time|cputime|start|start_time|lstart|tty|tt|nice|ni|pri|psr|wchan(?::\d+)?|nlwp|lwp|tid|cgroup|unit)")
+# Whole ps command lines, not single flags: when ps can't read its flags it tries again with BSD rules, where
+# "e" shows every process's environment.
+_PS_RE = re.compile(rf"(?: (?:a?u?xa?u?w*f?|axjf|-[Ae][fFLl]?|-[fF]|(?:-[Ae]?|ax)o {_PS_COL}=?(?:,{_PS_COL}=?)*"
+                    rf"|(?:-p \d+(?:,\d+)*|-C [\w.-]+|-u [\w-]+)(?: -o {_PS_COL}=?(?:,{_PS_COL}=?)*)?))?"
+                    rf"(?: --sort[= ][+-]?{_PS_COL}(?:,[+-]?{_PS_COL})*| --no-headers?| --forest| --cols[= ]\d+)*")
+_FIND_TESTS = {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-regextype", "-type",
+               "-xtype", "-size", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin", "-newer", "-newermt", "-maxdepth",
+               "-mindepth", "-print", "-print0", "-printf", "-ls", "-user", "-group", "-uid", "-gid", "-nouser", "-nogroup",
+               "-perm", "-empty", "-links", "-inum", "-samefile", "-lname", "-readable", "-writable", "-executable", "-not",
+               "-o", "-or", "-a", "-and", "-xdev", "-mount", "-prune", "-depth", "-daystart", "-quit", "-fstype", "-true", "-false"}
+
+
+def _file_words(cmd: str, args: list):
+    """The words of a read-only command that name files, or None if a flag isn't on its list."""
+    if cmd == "find":
+        paths = []
+        args = list(args)
+        while args and args[0] in ("-L", "-H", "-P"):
+            args.pop(0)
+        while args and not args[0].startswith(("-", "!")):
+            paths.append(args.pop(0))
+        ok = all(not a.startswith("-") or a in _FIND_TESTS or re.fullmatch(r"-\d+\w?", a) for a in args)
+        return paths if ok else None
+    if cmd == "ps":
+        return [] if _PS_RE.fullmatch("".join(" " + a for a in args)) and not any(" " in a for a in args) else None
+    if cmd in _NET_WORDS:
+        return [] if _NET_WORDS[cmd](args) else None
+    if cmd == "ss":             # a name in the filter is looked up; -F and -D take a file
+        ok = all(re.fullmatch(r"-[HOnraloemipsbZ046tudwxSM]+|--(?:tcp|udp|listening|numeric|processes|all|summary|no-header|info)"
+                              r"|state|exclude|established|listening|time-wait|close-wait|connected|or|and|not"
+                              r"|[sd]port|[sd]st|=|==|!=|:\d+|\d+|\d+\.\d+\.\d+\.\d+(?::\d+)?", a) for a in args)
+        return [] if ok else None
+    if cmd == "lsof":           # -i @name looks the name up
+        ok, files, i = True, [], 0
+        while i < len(args):
+            a = args[i]
+            i += 1
+            if a in ("-i", "-p", "-u", "-c") and i < len(args) and not args[i].startswith("-"):
+                a, i = a + args[i], i + 1
+            if a.startswith("-i"):
+                ok = ok and bool(re.fullmatch(r"-i[46]?(?:TCP|UDP|tcp|udp)?(?::[\d,-]+)?", a))
+            elif a.startswith("-"):
+                ok = ok and bool(re.fullmatch(r"-[nPtlUwRa]+|-[puc][\w,.^-]+", a))
+            elif a.startswith("+"):
+                ok = ok and a in ("+D", "+d", "+L1")
+            else:
+                files.append(a)
+        return files if ok else None
+    if cmd not in ARG_RULES:
+        return None
+    kind, switches, valued, longs = ARG_RULES[cmd]
+    longs, words, pattern, i = longs.split(), [], kind == "pattern", 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        takes = False
+        if a == "--":
+            words += args[i:]
+            break
+        if a.startswith("--"):
+            name, eq, _ = a[2:].partition("=")
+            if "*" not in longs and name not in longs and name + "=" not in longs:
+                return None
+            takes = name + "=" in longs and not eq
+            pattern = pattern and name != "regexp"
+        elif a.startswith("-") and len(a) > 1:
+            for j, c in enumerate(a[1:], 2):
+                if c in valued:
+                    takes = j == len(a)
+                    pattern = pattern and c != "e"
+                    break
+                if c not in switches and switches != "*":
+                    return None
+        else:
+            words.append(a)
+        if takes and i < len(args):
+            if args[i].startswith("-") and not re.fullmatch(r"-\d+\w*", args[i]):
+                return None                               # is it the value or the next flag? not sure
+            i += 1
+    if cmd == "date" and any(not w.startswith("+") for w in words):
+        return None
+    if kind == "any":
+        return []
+    return words[1:] if pattern else words
+
+
+def _args_ok(cmd: str, args: list) -> bool:
+    """True if every flag is known and every file this command reads is on the short list."""
+    words = _file_words(cmd, args)
+    if words is None:
+        return False
+    kind = ARG_RULES[cmd][0] if cmd in ARG_RULES else "names"
+    return kind == "names" or all(_read_ok(w) for w in words)
+
+
+# Commands that send something out: only home names, home addresses and two fixed public resolvers.
+_PUBLIC_DNS = {"1.1.1.1", "8.8.8.8"}
+_DNS_TYPE = r"(?:A|AAAA|ANY|CNAME|MX|NS|PTR|SOA|SRV|TXT)"
+
+
+def _at_home(name: str) -> bool:
+    return bool(_home_addr(name)) or _on_the_pi(name)
+
+
+def _dig_ok(args: list) -> bool:
+    names = []
+    for a in args:
+        if a.startswith("@"):
+            if not (_at_home(a[1:]) or a[1:] in _PUBLIC_DNS):
+                return False
+        elif not re.fullmatch(rf"-[46x]|{_DNS_TYPE}|IN|\+(?:short|noall|answer|stats|nostats|tcp|(?:time|tries|timeout)=\d{{1,2}})", a):
+            names.append(a)
+    return bool(names) and all(_at_home(n) for n in names)
+
+
+def _lookup_ok(args: list) -> bool:
+    """host NAME [SERVER] / nslookup NAME [SERVER]"""
+    return len(args) in (1, 2) and _at_home(args[0]) and all(_at_home(a) or a in _PUBLIC_DNS for a in args[1:])
+
+
+def _getent_ok(args: list) -> bool:
+    if not args:
+        return False
+    if args[0] in ("hosts", "ahosts", "ahostsv4", "ahostsv6"):
+        return all(_at_home(a) for a in args[1:])
+    return args[0] in ("passwd", "group", "services", "protocols") and not any(a.startswith("-") for a in args)
+
+
+def _ping_ok(args: list) -> bool:
+    """No -p or -s: they choose what the packets carry."""
+    m = re.fullmatch(r"(?:-[46nqDO]+ |-[46nqDO]*[cwWi] ?[\d.]+ )*([^\s-]\S*) (?:-[cwWi] ?[\d.]+ |-[nq]+ )*", " ".join(args) + " ")
+    return bool(m) and not any(" " in a for a in args) and (_at_home(m.group(1)) or m.group(1) in _PUBLIC_DNS)
+
+
+_NET_WORDS = {"dig": _dig_ok, "host": _lookup_ok, "nslookup": _lookup_ok, "getent": _getent_ok, "ping": _ping_ok}
+
+
 _SYSTEM_DIRS = ("/bin", "/usr/bin", "/sbin", "/usr/sbin", "/usr/local/bin")
 
 
@@ -1826,6 +2626,20 @@ def _segment_readonly(words: list) -> bool:
             return False
         if first not in allowed:
             return False
+        if cmd == "systemctl" and first == "show":        # Environment= can hold a password
+            props = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--property")]
+            props += [a.split("=", 1)[1] for a in args if a.startswith("--property=")]
+            if not props or any("env" in p.lower() for p in props):
+                return False
+        if cmd == "apt" and any("/" in a or (a.startswith("-") and a not in (
+                "--upgradable", "--installed", "-a", "--all-versions")) for a in args):
+            return False                                  # -o can name a program to run
+        if cmd == "dpkg" and any("/" in a or a.startswith("-") for a in args[1:]):
+            return False
+        if cmd == "docker" and "top" in args and "compose" not in args:   # docker top NAME <ps flags>
+            rest = args[args.index("top") + 1:]
+            if not rest or rest[0].startswith("-") or _file_words("ps", rest[1:]) is None:
+                return False
         if cmd == "docker" and "inspect" in args and not _safe_inspect_format(args):
             return False  # a full inspect, or .Config / .Env / {{json .}}, prints the container's env (VPN keys)
         if cmd == "docker" and first in DOCKER_SUB2:
@@ -1849,7 +2663,7 @@ def _segment_readonly(words: list) -> bool:
         return False
     if cmd == "mount":
         return not args  # bare 'mount' only lists
-    return cmd in READONLY_CMDS
+    return cmd in READONLY_CMDS and _args_ok(cmd, args)
 
 
 def classify(command: str) -> tuple:
@@ -1857,9 +2671,15 @@ def classify(command: str) -> tuple:
     cmd = (command or "").strip()
     if not cmd:
         return "blocked", "empty command"
+    if len(cmd) > MAX_COMMAND:
+        return "blocked", (f"the command is too long ({len(cmd)} characters, at most {MAX_COMMAND}) for the owner to read "
+                           "on the approval card; split it")
     for pat in BLOCKED_PATTERNS:
         if pat.search(cmd):
             return "blocked", f"matches a blocked pattern ({pat.pattern})"
+    why = _login_file(cmd)
+    if why:
+        return "blocked", why
     if "#" in cmd:
         return "needs_approval", "has a '#' (a comment hides what runs)"
     if any(c in cmd for c in ("\n", "\r", "`", "$", "<(", ">(")):
@@ -1882,6 +2702,8 @@ def classify(command: str) -> tuple:
     segments, cur, i = [], [], 0
     while i < len(toks):
         t = toks[i]
+        if t.startswith((">", "<")) and cur and cur[-1].isdigit():
+            cur.pop()                 # 2>/dev/null: the 2 belongs to the redirect
         if t in SEPARATORS:
             segments.append(cur)
             cur = []
@@ -1896,7 +2718,10 @@ def classify(command: str) -> tuple:
                 return "needs_approval", f"writes to a file ({t} {target})"
             i += 1  # 2>&1
         elif t == "<":
-            i += 1  # reading a file is fine
+            target = toks[i + 1] if i + 1 < len(toks) else ""
+            if not _read_ok(target):
+                return "needs_approval", f"reads '{target}'"
+            i += 1
         elif t and all(c in "();<>|&" for c in t):
             return "needs_approval", f"uses '{t}'"   # &, (, ), |&, <<, <<< and anything else unusual
         else:
@@ -1913,8 +2738,9 @@ def classify(command: str) -> tuple:
         name, rest = _real_command(seg)
         if name in BLOCKED_CMDS or name.startswith("mkfs"):
             return "blocked", f"'{name}' is never run by Hermes"
-        if name in SHELLS and "-c" in rest:       # sh -c '...': judge the script it runs
-            inner = rest[rest.index("-c") + 1] if rest.index("-c") + 1 < len(rest) else ""
+        c = next((i for i, a in enumerate(rest) if re.fullmatch(r"-\w*c", a)), None)
+        if name in SHELLS and c is not None:      # sh -c '...': judge the script it runs
+            inner = rest[c + 1] if c + 1 < len(rest) else ""
             kind, why = classify(inner) if inner else ("needs_approval", "empty sh -c")
             if kind == "blocked":
                 return kind, why
@@ -1922,7 +2748,8 @@ def classify(command: str) -> tuple:
         if seg and os.path.basename(seg[0]) == "sudo":
             return "needs_approval", "uses sudo"
         if not _segment_readonly(seg):
-            return "needs_approval", f"'{' '.join(seg)[:60]}' may change the system"
+            return "needs_approval", (f"'{' '.join(seg)[:60]}' may change the system, read a file outside the logs "
+                                      "and the repo, or reach outside the home network")
     return "readonly", "every part is a known read-only command"
 
 
@@ -1975,11 +2802,12 @@ def _expire() -> None:
 async def ssh_run(host: str, command: str, reason: str, timeout_seconds: int = 120) -> str:
     """Run a shell command on a server, for a look the fixed checks don't cover or for a fix.
 
-    Read-only commands (cat, ls, df, ps, systemctl status, journalctl, docker ps/logs/inspect, ...)
-    run at once. Commands that change something (restart, rm, install, sudo, writing a file, ...) are
+    Read-only commands (ls, df, ps, systemctl status, journalctl, docker ps/logs/inspect, reading a file in
+    /var/log, /opt/logs or the repo ~/Drive, ...) run at once. Commands that change something (restart, rm,
+    install, sudo, writing a file, ...), read any other file or reach an outside name are
     HELD: you get a request_id, and the command only runs when you call ssh_confirm with that
     request_id, the same host and command and the reason; the owner then taps Allow or Deny. Some commands
-    (reboot, mkfs, dd, fsck, rm -rf /, reading .env / vpn.env / config.yml / keys) are always refused.
+    (reboot, mkfs, dd, fsck, rm -rf /, reading .env / config.yml / keys / logins / app data) are always refused.
     Always fill 'reason' with what the command fixes and how to undo it.
     """
     timeout = max(5, min(int(timeout_seconds), 900))
@@ -2087,7 +2915,12 @@ def gb(n):
     return f"{(n or 0) / 1073741824:.1f} GB"
 
 def when(s):
-    return (s or "")[:16].replace("T", " ")
+    # the apps' times are UTC: shown on the Pi's clock
+    try:
+        t = datetime.strptime((s or "")[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return (s or "")[:16].replace("T", " ")
+    return t.astimezone().strftime("%Y-%m-%d %H:%M")
 
 def queue(app, only_problems=False):
     d = api(app, "queue", pageSize=500, includeSeries="true", includeMovie="true", includeEpisode="true")
@@ -2167,7 +3000,7 @@ elif check == "missing":
         for r in d.get("records", []):
             print(f"  {r.get('title')} ({r.get('year')}) available={r.get('isAvailable')}")
 elif check == "upcoming":
-    now = datetime.now(timezone.utc)
+    now = datetime.now()                          # today on the Pi's clock
     d = api("sonarr", "calendar", start=now.date().isoformat(), end=(now + timedelta(days=7)).date().isoformat(),
             includeSeries="true")
     if d is not None:
@@ -2180,7 +3013,7 @@ elif check == "upcoming":
         print(f"== radarr: {len(d)} movies releasing in the next 30 days")
         for r in d[:15]:
             dt = r.get("digitalRelease") or r.get("physicalRelease") or r.get("inCinemas")
-            print(f"  {when(dt)[:10]}  {r.get('title')} ({r.get('year')}) have_file={r.get('hasFile')}")
+            print(f"  {(dt or '')[:10]}  {r.get('title')} ({r.get('year')}) have_file={r.get('hasFile')}")
 elif check == "history":
     for app in ("sonarr", "radarr"):
         d = api(app, "history", pageSize=12, sortKey="date", sortDirection="descending")
@@ -2299,8 +3132,8 @@ NET_CHECKS = {
         "echo '== top blocked domains'; docker exec pihole pihole api 'stats/top_domains?blocked=true&count=8' 2>/dev/null "
         "| python3 -c \"import json,sys; [print(f\\\"  {x['count']:6}  {x['domain']}\\\") for x in json.load(sys.stdin)['domains']]\" 2>&1 | head -n 8"),
     "tunnel": (
-        "echo \"cloudflared: $(docker inspect --format '{{.State.Status}} since {{.State.StartedAt}} restarts={{.RestartCount}}' cloudflared 2>&1)\"; "
-        "st=$(docker inspect --format '{{.State.StartedAt}}' cloudflared 2>/dev/null); "
+        "echo \"cloudflared: $(docker inspect --format '{{.State.Status}} restarts={{.RestartCount}}' cloudflared 2>&1)\"; "
+        "st=$(docker inspect --format '{{.State.StartedAt}}' cloudflared 2>/dev/null); echo \"running since $(date -d \"$st\" '+%F %T')\"; "
         "echo \"registered connections since that start: $(docker logs --since \"$st\" cloudflared 2>&1 | grep -c 'Registered tunnel connection') (4 is normal)\"; "
         "echo; echo '== errors since that start'; docker logs --since \"$st\" cloudflared 2>&1 | grep -E ' ERR | WRN ' | tail -n 10; echo '(end)'; "
         "echo; printf 'Jellyfin on the Pi (what the tunnel serves): '; "
@@ -2313,7 +3146,8 @@ NET_CHECKS = {
 
 @mcp.tool()
 async def network_check(check: str, target: str = "", host: str = "pi") -> str:
-    """Read-only network checks run on the Pi. No approval needed.
+    """Read-only network checks run on the Pi. A target outside the home network is HELD: call web_confirm
+    with the request_id and url it returns, and the owner taps Allow or Deny. The rest runs at once.
 
     check is one of:
       vpn       VPN public IP vs home IP (LEAK check), what qBittorrent sees, gluetun health and log
@@ -2326,29 +3160,52 @@ async def network_check(check: str, target: str = "", host: str = "pi") -> str:
       cert      TLS (HTTPS) certificate of target ("host" or "host:port", default port 443): trusted?
                 right name? days until it expires. Ends in a VERDICT line (OK / WARNING / PROBLEM)
     """
-    if check == "cert":
-        t = (target or "").strip()
-        if not t:
-            return "ERROR: 'target' is required for check=\"cert\", e.g. target=\"jellyfin.example.com\""
-        return await _py_on(host, _CERT_PY, [t], 40)
-    if check not in NET_CHECKS:
+    if check != "cert" and check not in NET_CHECKS:
         return f"ERROR: unknown check '{check}'. Use one of: {', '.join(NET_CHECKS)}, cert"
-    cmd = NET_CHECKS[check]
     t = (target or "").strip()
-    if check == "dns":
-        t = t or "google.com"
+    if check == "dns" and not t:
+        return await _net_run("dns", "google.com", host)      # a fixed name, so nothing is given away
     if check in ("dns", "ping"):
         if not _TARGET_RE.match(t) or t.startswith("-"):
             return "ERROR: 'target' must be a hostname or IP, e.g. target=\"google.com\""
-    if check == "port":
-        h, _, p = t.rpartition(":")
-        if not (_TARGET_RE.match(h or "") and not h.startswith("-") and p.isdigit() and 0 < int(p) < 65536):
+        h, port = t, ""
+    elif check == "port":
+        h, _, port = t.rpartition(":")
+        if not (_TARGET_RE.match(h or "") and not h.startswith("-") and port.isdigit() and 0 < int(port) < 65536):
             return "ERROR: 'target' must be host:port, e.g. target=\"192.168.1.3:8096\""
-    out = await run_on(host, cmd.replace("{target}", shlex.quote(t)), 60)
+    elif check == "cert":
+        if not t:
+            return "ERROR: 'target' is required for check=\"cert\", e.g. target=\"jellyfin.example.com\""
+        m = re.fullmatch(r"(?:https?://)?([A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?(?:/.*)?", t, re.I)
+        if not m or m.group(1).startswith("-"):
+            return "ERROR: 'target' must be host or host:port, e.g. target=\"192.168.1.3:8920\""
+        h, port = m.group(1), m.group(2) or ""
+    else:
+        return await _net_run(check, "", host)                # vpn, internet, pihole, tunnel: fixed commands
+    addr = _home_addr(h) or (h if _on_the_pi(h) else None)
+    where = f"{addr or h}:{port}" if port else (addr or h)
+    if not addr:
+        return _hold_web("network_check", f"{check}://{where}", check=check, target=where, host=host)
+    return await _net_run(check, where, host)
+
+
+def _on_the_pi(name: str) -> bool:
+    """localhost or a loopback address: the Pi itself, for commands that run there."""
+    try:
+        return _ip.ip_address(name).is_loopback
+    except ValueError:
+        return name.lower() == "localhost"
+
+
+async def _net_run(check: str, target: str, host: str) -> str:
+    """Run a network check. The target was checked by network_check and, if it is outside, allowed by the owner."""
+    if check == "cert":
+        return await _py_on(host, _CERT_PY, [target], 40)
+    out = await run_on(host, NET_CHECKS[check].replace("{target}", shlex.quote(target)), 60)
     return out if out.startswith("ERROR:") else clip(_strip_run(out).strip())
 
 
-# ---- stack_info: compose layout (no secrets), image ages, Watchtower updates, apt, auto-deploy --------
+# ---- stack_info: compose layout (no secrets), image ages, container updates, apt, auto-deploy --------
 _COMPOSE_PY = r'''
 import json, subprocess, sys
 want = sys.argv[1].strip().lower() if len(sys.argv) > 1 else ""
@@ -2392,13 +3249,15 @@ STACK_CHECKS = {
         "docker ps -a --format '{{.Names}}' | sort | while read c; do "
         "img=$(docker inspect --format '{{.Config.Image}}' $c); "
         "made=$(docker image inspect --format '{{.Created}}' $img 2>/dev/null | cut -c1-10); "
-        "up=$(docker inspect --format '{{.State.StartedAt}}' $c | cut -c1-16 | tr T ' '); "
+        "up=$(date -d \"$(docker inspect --format '{{.State.StartedAt}}' $c)\" '+%F %H:%M'); "
         "echo \"$c  image built ${made:-?}  running since $up  ($img)\"; done"),
-    "watchtower": (
-        "echo '== Watchtower, last 7 days (updates and errors)'; "
+    "updates": (
+        "echo '== weekly container updates (safe-update.sh), latest lines'; "
+        "tail -n 12 /opt/logs/safe-update/updates.log 2>/dev/null || echo '(no update log yet)'; "
+        "if docker inspect watchtower >/dev/null 2>&1; then echo; echo '== Watchtower, last 7 days (updates and errors)'; "
         "docker logs --since 168h watchtower 2>&1 | grep -iE 'Found new|Could not|error|fail' "
         "| sed -E 's/^time=\"?([0-9T:-]{16})[^ ]* level=([a-z]+) msg=\"([^\"]*)\"(.*container=([^ ]+))?.*/\\1 \\2 \\3 \\5/' "
-        "| tail -n 20; echo '(end)'"),
+        "| tail -n 20; fi; echo '(end)'"),
     "apt": (
         "n=$(apt list --upgradable 2>/dev/null | tail -n +2 | wc -l); echo \"packages with updates: $n\"; "
         "sec=$(apt list --upgradable 2>/dev/null | tail -n +2 | grep -i 'security' | cut -d/ -f1); "
@@ -2426,7 +3285,7 @@ async def stack_info(check: str, service: str = "", host: str = "pi") -> str:
       compose     every service: image, network, memory limit. With service=<name>: also its ports,
                   volumes, dependencies and env var NAMES (values/secrets are never shown)
       images      each container: when its image was built and since when it runs
-      watchtower  what Watchtower auto-updated in the last 7 days, and failed pulls
+      updates     which containers the weekly update changed, kept or rolled back
       apt         pending OS package updates, security updates, reboot needed?
       deploy      which commit the Pi runs, local changes, and the auto-update (deploy on merge) log
     """
@@ -2435,9 +3294,83 @@ async def stack_info(check: str, service: str = "", host: str = "pi") -> str:
         if s and not SERVICE_RE.match(s):
             return "ERROR: 'service' must be a compose service name, e.g. sonarr"
         return await _py_on(host, _COMPOSE_PY, [s], 60)
+    if check == "watchtower":          # the old name
+        check = "updates"
     if check not in STACK_CHECKS:
         return f"ERROR: unknown check '{check}'. Use one of: compose, {', '.join(STACK_CHECKS)}"
     return clip(redact(_strip_run(await run_on(host, STACK_CHECKS[check], 90))))
+
+
+# ---- security_audit: who logs in, who tries to, what is reachable, how SSH is set up. Read-only ----------
+_SSHD_CONF = "cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null"
+SECURITY_CHECKS = {
+    "logins": (
+        "echo '== successful SSH logins, 7 days (user, from, method)'; "
+        "timeout 20 journalctl -u ssh --since -7d --no-pager 2>/dev/null | grep 'Accepted ' "
+        "| sed -E 's/.*Accepted ([a-z-]+) for ([^ ]+) from ([^ ]+).*/\\2 from \\3 (\\1)/' | sort | uniq -c | sort -rn | head -n 15; "
+        "echo; echo '== last logins (who, from, when)'; last -n 12 -w 2>/dev/null | grep -v '^$' | head -n 13; "
+        "echo; echo '== logged in now'; who 2>&1"),
+    "failed_logins": (
+        "j=$(timeout 20 journalctl -u ssh --since -24h --no-pager 2>/dev/null); "
+        "echo \"failed SSH logins, 24 h: $(echo \"$j\" | grep -cE 'Failed password|Invalid user|authentication failure')\"; echo; "
+        "echo '== top sources (count, IP)'; echo \"$j\" | grep -E 'Failed password|Invalid user' "
+        "| grep -oE 'from [0-9a-fA-F.:]+' | awk '{print $2}' | sort | uniq -c | sort -rn | head -n 10; echo; "
+        "echo '== usernames tried'; echo \"$j\" | grep -oE 'Invalid user [^ ]+' | awk '{print $3}' | sort | uniq -c | sort -rn | head -n 10; echo; "
+        "echo '== fail2ban bans, 7 days'; grep -hE 'sshd.*\\] (Ban|Unban) ' /var/log/fail2ban.log 2>/dev/null | tail -n 10 || echo 'fail2ban log not readable'; "
+        "echo '(LAN addresses 10.x / 192.168.x trying and failing usually means a device with an old password or key)'"),
+    "exposed_ports": (
+        "echo '== listening on the network (not only localhost)'; "
+        "ss -ltnuH 2>/dev/null | awk '$5 !~ /^(127\\.|\\[::1\\]|::1)/ {print $1, $5}' | sort -u -k2 | head -n 40; echo; "
+        "echo '== Docker published ports (0.0.0.0 = reachable from the LAN)'; "
+        "docker ps --format '{{.Names}}: {{.Ports}}' 2>/dev/null | grep -E '0\\.0\\.0\\.0|:::' | sed -E 's/, \\[::\\][^,]*//g' | head -n 30; echo; "
+        "printf 'firewall (ufw): '; systemctl is-active ufw 2>/dev/null; "
+        "echo '(only the Cloudflare tunnel should reach the Pi from the internet; the router should forward no ports)'"),
+    "ssh_config": (
+        f"c=$({_SSHD_CONF}); "
+        "for k in Port PermitRootLogin PasswordAuthentication KbdInteractiveAuthentication PubkeyAuthentication MaxAuthTries AllowUsers; do "
+        "v=$(echo \"$c\" | grep -iE \"^[[:space:]]*$k[[:space:]]\" | head -n 1 | awk '{print $2}'); echo \"$k = ${v:-(default)}\"; done; echo; "
+        "echo '(good: PermitRootLogin no, PasswordAuthentication no once keys work. Defaults: root by key only, passwords allowed)'; "
+        "echo; echo \"authorized keys for $(whoami): $(grep -cE '^(ssh|ecdsa|sk-)' ~/.ssh/authorized_keys 2>/dev/null || echo 0)\"; "
+        "grep -E '^(ssh|ecdsa|sk-)' ~/.ssh/authorized_keys 2>/dev/null | awk '{print \"  \" $1 \" \" $NF}'"),
+    "users": (
+        "echo '== accounts that can log in (have a shell)'; awk -F: '$7 !~ /(nologin|false|sync)$/ {print \"  \" $1 \" (uid \" $3 \", home \" $6 \")\"}' /etc/passwd; echo; "
+        "echo \"== sudo group: $(getent group sudo | cut -d: -f4)\"; "
+        "echo \"== docker group (root-equivalent): $(getent group docker | cut -d: -f4)\"; echo; "
+        "echo '== sudoers drop-ins'; ls /etc/sudoers.d 2>/dev/null | grep -v README"),
+    "updates": (
+        "printf 'unattended-upgrades: '; dpkg -s unattended-upgrades >/dev/null 2>&1 && systemctl is-enabled unattended-upgrades 2>&1 || echo 'NOT INSTALLED'; "
+        "grep -h 'Unattended-Upgrade \"' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null; "
+        "echo \"last unattended run: $(ls -t /var/log/unattended-upgrades/*.log 2>/dev/null | head -n 1 | xargs -r tail -n 1)\"; "
+        "sec=$(timeout 20 apt list --upgradable 2>/dev/null | grep -i security | cut -d/ -f1); "
+        "echo \"security updates waiting: $(echo \"$sec\" | grep -c .)\"; echo \"$sec\" | head -n 10 | sed 's/^/  /'; "
+        "[ -e /var/run/reboot-required ] && echo 'REBOOT REQUIRED (tell the owner; never reboot)'; "
+        "echo \"kernel: $(uname -r)\""),
+}
+SECURITY_CHECKS["overview"] = (
+    "echo '##### SSH settings'; " + SECURITY_CHECKS["ssh_config"] + "; echo; "
+    "echo '##### failed logins'; " + SECURITY_CHECKS["failed_logins"] + "; echo; "
+    "echo '##### what is reachable'; " + SECURITY_CHECKS["exposed_ports"] + "; echo; "
+    "echo '##### updates'; " + SECURITY_CHECKS["updates"]
+)
+
+
+@mcp.tool()
+async def security_audit(check: str = "overview", host: str = "pi") -> str:
+    """Read-only security checks on the Pi. No approval needed. Never shows passwords or keys.
+
+    check is one of:
+      overview       ALL-IN-ONE: SSH settings, failed logins, open ports, updates ("is the pi secure?")
+      logins         who logged in over SSH (7 days), from where, last logins, who is on now
+      failed_logins  failed SSH logins in 24 h, top source IPs, usernames tried, fail2ban bans
+      exposed_ports  ports open to the network and Docker ports published on 0.0.0.0, firewall
+      ssh_config     PermitRootLogin, PasswordAuthentication, port, authorized keys (names only)
+      users          accounts that can log in, sudo and docker group members
+      updates        unattended-upgrades on?, security updates waiting, reboot pending, kernel
+    Fixes (turning off password login, banning an IP) go through ssh_run, which needs the owner's OK.
+    """
+    if check not in SECURITY_CHECKS:
+        return f"ERROR: unknown check '{check}'. Use one of: {', '.join(SECURITY_CHECKS)}"
+    return clip(redact(_strip_run(await run_on(host, SECURITY_CHECKS[check], 90)).strip()))
 
 
 # ---- long-term memory: short notes Hermes keeps across chats, stored on the Pi --------------------
@@ -2529,8 +3462,8 @@ def _unit(v: list[float]) -> list[float]:
 
 
 def _embed_sync(texts: list[str]) -> list[list[float]]:
-    # num_gpu 0: run it on the PC's CPU, so it never takes VRAM from the chat model (qwen3:8b at 16k
-    # already fills the 8 GB GPU). A 137M model embeds a few hundred short notes on CPU in seconds,
+    # num_gpu 0: run it on the PC's CPU, so it never takes VRAM from the chat model (qwen3.5:9b at
+    # 24k already uses 6.7 GB of the 8 GB GPU). A 137M model embeds a few hundred short notes on CPU in seconds,
     # and each note is embedded once per pod (cached).
     body = _json.dumps({"model": EMBED_MODEL, "input": texts, "keep_alive": "10m",
                         "options": {"num_gpu": 0}}).encode()
@@ -2673,9 +3606,10 @@ async def pi_checkup(host: str = "pi") -> str:
     Covers temperature, under-voltage/throttling, load, memory, swap, disk space, read-only disks,
     fstab drives and /storage pools, failed systemd units, the bot, every container (stopped,
     unhealthy, restart loop, OOM), compose services without a container, OOM kills and disk errors
-    in the kernel log, internet, DNS, VPN, clock sync, pending reboot and auto-deploy.
+    in the kernel log, internet, DNS, VPN, clock sync, pending reboot, auto-deploy, security updates,
+    fail2ban and failed SSH logins.
     Output: RESULT line, then PROBLEM / WARNING lines with the exact next tool call, then OK items."""
-    return await _py_on(host, _CHECKUP_PY, [], 90)
+    return await _py_on(host, _CHECKUP_PY, [], 120)
 
 
 @mcp.tool()
@@ -2798,39 +3732,43 @@ CHECKS (I just run these, no approval):
 - Pi health: "why is it slow?", "is it overheating / under-voltage?", "did it reboot?", "what got OOM killed?"
 - Services: "are all containers ok?", "are the web UIs up?", "did the backup / auto-update run?"
 - One container: "is sonarr ok?", "why is plex using so much CPU?", "qbittorrent keeps crashing" (I find the cause before any restart)
-- Security: "who logged in?", "any failed SSH logins?", "which ports are open?"
+- Security: "is the pi secure?", "who logged in?", "is someone trying to get in?", "any failed SSH logins?", "which ports are open?"
 - Logs: "when did X happen?", "any errors about Y today?"
 - Storage: "is a disk getting full?", "a drive is missing", "is a drive dying?", "what takes space in /storage/shows?"
 - Downloads: "what's downloading?", "downloads are stuck", "do I have <show>?", "what airs this week?"
 - Network: "is the VPN leaking?", "is the internet down?", "is pi-hole blocking <site>?", "jellyfin from outside is broken"
-- Stack: "what did watchtower update?", "any OS updates?", "did my last merge deploy?", "how is sonarr set up?"
+- Stack: "which containers were updated?", "any OS updates?", "did my last merge deploy?", "how is sonarr set up?"
 - Library: "what old stuff can I delete?", "find <title>", "what did I delete?"
 - GitHub (read-only): "last 5 commits", "open issues?", "open PRs?", "did CI pass?"
-- Web: "is the sonarr UI up?", "read <url>", "what does <api url> return?", "is <url> up?"
+- Web: "is the sonarr UI up?", "what does http://192.168.1.3:8096/health return?" (a public page needs your tap)
 - Memory: "remember that ...", "what do you remember about <x>?", "have we seen this before?"
 
 CHANGES (you get Allow / Deny buttons first, nothing happens without your tap):
 restart a container, run a fix command on the Pi, remove or restore a show/movie,
-file a GitHub issue, delete a saved note, send a POST/PUT/DELETE to a URL.
+file a GitHub issue, delete a saved note, send a POST/PUT/DELETE to a URL,
+and anything that leaves the home network: opening a public page, an outside API, a DNS or ping check of an outside name.
 
 NEVER: reboot the Pi, edit docker-compose.yml or /etc/fstab, install packages, read secret files
-(.env, vpn.env, config.yml), log in to websites, or delete media for good (removed items wait 14 days in trash).
+(.env, vpn.env, config.yml, logins like ~/.ssh or ~/.codex, app data), log in to websites, or delete media for good (removed items wait 14 days in trash).
 
 Say "help approvals" for the exact list of what needs your OK, or "help tools" for every tool.""",
     "approvals": """Needs your Allow tap (I ask, you decide):
 - restart_container: restart ONE container (e.g. sonarr), after I've checked why it misbehaves
 - ssh_confirm: run a fix command on the Pi that ssh_run held; I always say what it fixes and how to undo it
-  (ssh_run runs read-only commands like df or cat at once, and never runs reboot, mkfs, dd or reads secret files)
+  (ssh_run runs read-only commands like df or docker logs at once, and never runs reboot, mkfs, dd or reads login files;
+  a file outside the logs and the repo needs your tap too)
+- web_confirm: a request that leaves the home network (web_read, http_request or network_check held it); the full URL is on the card
+- browser_navigate: open a page in the headless browser
 - remove_media: hide a show/season/movie in trash (kept 14 days, can be restored)
 - restore_media: put a removed item back
 - file_issue: open a GitHub issue on your-github-user/homelab-as-code (I show you a draft first)
 - forget: delete one of my saved notes
 - http_send: a POST, PUT, PATCH or DELETE request to a URL or API
 
-No approval needed (read-only, or my own notes): every check (pi_checkup, ssh_diagnose, container_check, log_search,
-media_apps, network_check, stack_info, library), read-only ssh_run
-commands (df, cat, ps, journalctl, docker ps/logs...), web_read, http_request
-(GET / HEAD a URL or API) and browsing a page,
+No approval needed (read-only, or my own notes): every check (pi_checkup, ssh_diagnose, security_audit, container_check, log_search,
+storage_diagnose, media_apps, network_check, stack_info, library), read-only ssh_run
+commands (df, ps, journalctl, docker ps/logs, reading a log...), web_read and http_request
+(GET / HEAD) on home addresses,
 GitHub reading, preview_issue (a draft only), list_hosts, playbook (my own how-to notes), recall, and remember (saving a short note; you
 can ask me to forget it).
 If you tap Deny, I stop and ask what you'd like instead; I never retry a denied call.""",
@@ -2841,21 +3779,23 @@ Read-only checks:
 - log_search: find a word in the journal and container logs
 - ssh_diagnose: one named check: hardware (temp, power), processes, memory, OOM kills, reboots, clock, timers,
   security, SSH access, services and their logs, a /var/log file, containers, web UIs, disks, the mergerfs pool,
-  missing drives, disk errors, SMART, I/O load
+  missing drives, disk errors, SMART, I/O load, SSH access, clock, OOM kills, scheduled jobs, container health, reboots, system disk
+- security_audit: SSH logins and failed logins, open ports, SSH settings, users, security updates
+- storage_diagnose: mergerfs pool, free space, missing drives, disk errors, SMART, I/O load
 - media_apps: Sonarr/Radarr queue, stuck downloads, history, missing, upcoming; qBittorrent status
 - network_check: VPN leak check, internet, DNS / Pi-hole, Cloudflare tunnel, ping, open ports, TLS certificates
-- stack_info: compose layout (no secrets), image ages, Watchtower updates, apt updates, deploy status
+- stack_info: compose layout (no secrets), image ages, container updates, apt updates, deploy status
 - library: old media, find a title, trash
 - list_hosts, recent_commits
-- web_read, browser_navigate / browser_find (open pages, check web UIs are up)
-- http_request: curl a URL or API (GET / HEAD / OPTIONS): status, timing, headers, body
+- web_read: a page as text; http_request: curl a URL or API (GET / HEAD / OPTIONS). Home addresses at once,
+  outside ones are held for web_confirm
 - GitHub: commits, files, code search, issues, PRs, CI runs (read-only)
 - recall / remember: my notes from earlier chats, stored on the Pi
 - preview_issue: draft a GitHub issue
 - playbook: my own step-by-step notes for each area (containers, storage, network...)
 - ssh_run: any read-only command on the Pi; a change is held for ssh_confirm
-Need your approval: restart_container, ssh_confirm, remove_media, restore_media, file_issue, forget,
-http_send.""",
+Need your approval: restart_container, ssh_confirm, web_confirm, browser_navigate, remove_media,
+restore_media, file_issue, forget, http_send.""",
 }
 
 

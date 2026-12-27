@@ -1,6 +1,7 @@
 """Turn command output into model objects. Pure functions: easy to test with sample text."""
 from __future__ import annotations
 
+import calendar
 import ipaddress
 import json
 import re
@@ -9,6 +10,14 @@ import time
 from .model import Container, Disk, Health, Job, Listener, Service
 
 SEP = "@@PICC@@"   # section marker in the one-shot health script
+
+
+def local_times(text: str) -> str:
+    """Docker's own timestamps (2026-12-02T21:05:00.123456789Z) on this machine's clock."""
+    def fix(m):
+        t = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    return re.sub(r"\b([2-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z", fix, text)
 
 
 # ── health ──────────────────────────────────────────────────────────────────

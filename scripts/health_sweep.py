@@ -14,6 +14,9 @@ Checks, each finding tagged PROBLEM (needs fixing) or WARNING (look at it):
   services     systemctl --failed, plus the services this Pi depends on
   bot          gsbot tracebacks and errors (journalctl -u gsbot)
   system       journal priority err, drives in the mergerfs pools answering, disks over 90%
+  uplink       the uplink monitor's state now (router, internet, DNS, tunnel, public address), and
+               the incidents the bot recorded in the window: timeouts logged while the line was
+               bad are the line's, not each app's
 
 Known-harmless lines are filtered with scripts/health-sweep.ignore (one regex per line,
 optionally "container: regex"; every entry must say WHY in a comment above it).
@@ -23,18 +26,28 @@ Read-only: it never restarts, edits or deletes anything. No sudo needed.
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+import urllib.request
 from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IGNORE_FILE = os.path.join(HERE, "health-sweep.ignore")
-KEY_SERVICES = ["gsbot", "docker", "ssh", "fail2ban", "ufw", "pi-auto-update.timer"]
+KEY_SERVICES = ["gsbot", "docker", "ssh", "fail2ban", "ufw", "pi-github-webhook", "seedbox-watch",
+                "seedbox-sync.timer", "pi-ci-switch.timer", "pi-steps.socket"]
+# may be switched off on purpose (disabled): no finding then. Not the firewall, Docker, SSH or the bot.
+OPTIONAL_SERVICES = {"pi-github-webhook", "seedbox-watch", "seedbox-sync.timer", "pi-ci-switch.timer", "pi-steps.socket"}
 POOLS = ["/storage/shows", "/storage/movies"]
+UPLINK_STATUS_URL = os.environ.get("UPLINK_STATUS_URL", "http://127.0.0.1:9104/status")
+UPLINK_STATE_FILE = os.environ.get("UPLINK_STATE_FILE", os.path.join(HERE, "gsbot", "uplink_state.json"))
+UPLINK_WORDS = {"degraded": "the line is dropping packets", "public": "Jellyfin's public address doesn't answer",
+                "tunnel": "the tunnel to Cloudflare is down", "dns": "DNS doesn't answer",
+                "internet": "no internet (the router answers)", "router": "the router doesn't answer"}
 # containers that are allowed to be stopped (they exit on purpose, or are off by choice)
 MAY_BE_STOPPED = {s for s in os.environ.get("SWEEP_MAY_BE_STOPPED", "").split(",") if s}
 
@@ -61,6 +74,16 @@ def sh(cmd: list[str] | str, timeout: int = 60) -> tuple[int, str]:
         return 124, f"(timed out after {timeout}s)"
     except FileNotFoundError as e:
         return 127, str(e)
+
+
+# A log line can carry a key in a URL (Sonarr logs Jackett's as ...&apikey=<key>&...). The report is
+# shown in Telegram and pasted into chats, so the value never leaves this script.
+_SECRET_RX = re.compile(r"(?i)\b(api_?key|access_?token|token|password|passwd|secret|x-api-key)(\s*[=:]\s*)"
+                        r"(?!\(removed\))[^\s&\"',;)]{6,}")
+
+
+def hide_secrets(text: str) -> str:
+    return _SECRET_RX.sub(r"\1\2(removed)", text or "")
 
 
 def load_ignores() -> list[tuple[str, re.Pattern]]:
@@ -113,6 +136,15 @@ def containers() -> list[dict]:
     return json.loads(out) if code == 0 else []
 
 
+def local(iso: str) -> str:
+    """One of Docker's timestamps (UTC) on the Pi's clock: "2026-12-25 08:39:00"."""
+    try:
+        t = calendar.timegm(time.strptime((iso or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    except (ValueError, OverflowError):
+        return iso or "?"
+
+
 def check_containers(cs: list[dict]) -> list[dict]:
     f = []
     for c in cs:
@@ -126,10 +158,12 @@ def check_containers(cs: list[dict]) -> list[dict]:
         elif not st.get("Running") and policy in ("always", "unless-stopped", "on-failure") \
                 and name not in MAY_BE_STOPPED:
             f.append({"level": "PROBLEM", "where": name, "what": "stopped but should be running",
-                      "detail": f"exit {st.get('ExitCode')} · finished {st.get('FinishedAt', '')[:19]}"
+                      "detail": f"exit {st.get('ExitCode')} · finished {local(st.get('FinishedAt', ''))}"
                                 + (" · OUT OF MEMORY" if st.get("OOMKilled") else "")
                                 + (f" · {st['Error']}" if st.get("Error") else "")})
-        if health == "unhealthy":
+        # Docker keeps a stopped container's last health result: only a running one is unhealthy
+        # (a stopped one that should run is reported above; one stopped on purpose is fine).
+        if health == "unhealthy" and st.get("Running"):
             log = ((st.get("Health") or {}).get("Log") or [{}])[-1]
             f.append({"level": "PROBLEM", "where": name, "what": "healthcheck says unhealthy",
                       "detail": (log.get("Output") or "").strip()[:200]})
@@ -138,7 +172,7 @@ def check_containers(cs: list[dict]) -> list[dict]:
                       "detail": f"restarts {c.get('RestartCount')}"})
         elif (c.get("RestartCount") or 0) >= 3 and st.get("Running"):
             f.append({"level": "WARNING", "where": name, "what": f"restarted {c['RestartCount']} times",
-                      "detail": f"running since {st.get('StartedAt', '')[:19]}"})
+                      "detail": f"running since {local(st.get('StartedAt', ''))}"})
     return f
 
 
@@ -177,15 +211,54 @@ def check_missing(cs: list[dict], want: dict[str, int]) -> list[dict]:
             if n > 0 and name not in have and name not in MAY_BE_STOPPED]
 
 
+TS_RX = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\S* ?")
+MAX_LINES = 20000
+
+
+def newest(lines: list[str]) -> str:
+    """The latest of Docker's own timestamps (UTC, so they compare as text), "" when there is none."""
+    return max((m.group(1) for m in map(TS_RX.match, lines) if m), default="")
+
+
+def read_log(name: str, minutes: int) -> tuple[list[str], tuple[str, str] | None]:
+    """The container's log lines of the last `minutes`, and the stretch that can't be read, if any.
+    A power cut leaves zero bytes in the log file, and `docker logs` stops there without a word: every newer
+    line is missing (on 2026-12-25 six apps looked silent for hours after a cut). Reading from the end
+    works as long as it doesn't reach the damage, so the most lines that still can be read are found."""
+    def read(tail: int) -> list[str]:
+        return sh(["docker", "logs", "-t", "--since", f"{minutes}m", "--tail", str(tail), name], timeout=90)[1].splitlines()
+    lines, hole = read(MAX_LINES), None
+    last, seen = newest(read(1)), newest(lines)
+    if last > seen:                                   # there is a newer line than what came back
+        low, high, best = 1, MAX_LINES, []
+        while low <= high:
+            mid = (low + high) // 2
+            got = read(mid)
+            if newest(got) >= last:
+                best, low = got, mid + 1
+                if len(got) < mid:                    # the whole window, and all of it readable
+                    break
+            else:
+                high = mid - 1
+        after = [ln for ln in best if (m := TS_RX.match(ln)) and m.group(1) > seen]
+        if len(after) > 5:                            # a few lines: just written while we read
+            hole = (seen, min(TS_RX.match(ln).group(1) for ln in after))
+        lines += after
+    return [TS_RX.sub("", ln) for ln in lines], hole
+
+
 def check_logs(cs: list[dict], hours: float, ignores) -> list[dict]:
     f = []
     for c in cs:
         name = c["Name"].lstrip("/")
-        since = f"{int(hours * 60)}m"
-        code, out = sh(["docker", "logs", "--since", since, "--tail", "20000", name], timeout=90)
+        lines, hole = read_log(name, int(hours * 60))
+        if hole:
+            f.append({"level": "WARNING", "where": name, "what": "part of its log can't be read",
+                      "detail": f"damaged by a power cut: lines may be missing between {local(hole[0]) if hole[0] else 'the start'} and {local(hole[1])}",
+                      "pattern": "log damaged", "count": 1})
         groups: Counter = Counter()
         example: dict[str, str] = {}
-        for line in out.splitlines():
+        for line in lines:
             if not ERR_RX.search(line) or NOISE_RX.search(line) or ignored(name, line, ignores):
                 continue
             p = pattern(line)
@@ -207,9 +280,13 @@ def check_services(hours: float, ignores) -> list[dict]:
     for s in KEY_SERVICES:
         _, load = sh(["systemctl", "show", "-p", "LoadState", "--value", s])
         if load.strip() in ("not-found", ""):
-            continue                                  # not installed here (e.g. deploys moved to the webhook)
+            continue                                  # not installed here (e.g. no seedbox)
         code, out = sh(["systemctl", "is-active", s])
         state = out.strip()
+        if state == "inactive" and s in OPTIONAL_SERVICES:
+            _, enabled = sh(["systemctl", "show", "-p", "UnitFileState", "--value", s])
+            if enabled.strip() in ("disabled", "masked"):
+                continue                              # switched off on purpose
         if state not in ("active",) and not ignored("systemd", s, ignores):
             f.append({"level": "PROBLEM" if state in ("failed", "inactive") else "WARNING",
                       "where": s, "what": f"service is {state or 'unknown'}", "detail": ""})
@@ -264,6 +341,63 @@ def check_storage() -> list[dict]:
     return f
 
 
+def uplink_now() -> dict | None:
+    """The uplink monitor's answer (monitoring/uplink/exporter.py), None when it isn't running."""
+    try:
+        with urllib.request.urlopen(UPLINK_STATUS_URL, timeout=5) as r:
+            st = json.loads(r.read(200_000))
+        return st if isinstance(st, dict) and st.get("fresh") else None
+    except Exception:  # noqa: BLE001  (monitoring off, or not deployed: nothing to say)
+        return None
+
+
+def uplink_incidents() -> list[dict]:
+    """What the bot's /uplink recorded (scripts/gsbot/uplink_state.json): past incidents, then an open one."""
+    try:
+        with open(UPLINK_STATE_FILE, encoding="utf-8") as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(saved, dict):
+        return []
+    items = [i for i in saved.get("incidents") or [] if isinstance(i, dict)]
+    if isinstance(saved.get("open"), dict):
+        items.append(saved["open"])
+    return items
+
+
+def _minutes(seconds: float) -> str:
+    m = int(max(0, seconds) // 60)
+    return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
+
+
+def check_uplink(st: dict | None, incidents: list[dict], hours: float, now: float | None = None) -> list[dict]:
+    now = now or time.time()
+    f = []
+    state = (st or {}).get("state")
+    if state in UPLINK_WORDS:
+        since = float(st.get("since") or now)
+        f.append({"level": "WARNING" if state == "degraded" else "PROBLEM", "where": "uplink",
+                  "what": f"{UPLINK_WORDS[state]}, for {_minutes(now - since)} now",
+                  "detail": "the bot's /uplink and Grafana's Uplink dashboard show each part"})
+    for inc in incidents:
+        try:
+            start, end = float(inc["start"]), inc.get("end")
+            if end is None or float(end) < now - hours * 3600:
+                continue                      # still running (reported above), or before the window
+            end = float(end)
+        except (KeyError, TypeError, ValueError):
+            continue
+        worst = UPLINK_WORDS.get(inc.get("worst"), str(inc.get("worst")))
+        loss = inc.get("max_loss") or 0
+        f.append({"level": "WARNING", "where": "uplink",
+                  "what": (f"incident {time.strftime('%d %b %H:%M', time.localtime(start))}"
+                           f"–{time.strftime('%H:%M', time.localtime(end))} ({_minutes(end - start)}): {worst}"
+                           + (f", up to {loss * 100:.0f}% of packets re-sent" if loss >= 0.01 else "")),
+                  "detail": "timeouts and connection errors logged in that time are the line's, not each app's"})
+    return f
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hours", type=float, default=24)
@@ -273,12 +407,17 @@ def main() -> int:
     t0 = time.time()
     try:
         cs = containers()
-        findings = check_containers(cs) + check_missing(cs, expected_containers()) + check_storage() + check_services(a.hours, ignores) + \
+        findings = check_containers(cs) + check_missing(cs, expected_containers()) + check_storage() + \
+            check_uplink(uplink_now(), uplink_incidents(), a.hours) + check_services(a.hours, ignores) + \
             check_logs(cs, a.hours, ignores)
     except Exception as e:  # noqa: BLE001
         print(f"health sweep failed: {e}", file=sys.stderr)
         return 2
     findings.sort(key=lambda x: (x["level"] != "PROBLEM", x["where"]))
+    for x in findings:
+        for field in ("what", "detail"):
+            if x.get(field):
+                x[field] = hide_secrets(x[field])
     if a.json:
         print(json.dumps({"hours": a.hours, "containers": len(cs), "seconds": round(time.time() - t0, 1),
                           "findings": findings}, indent=1))

@@ -29,9 +29,11 @@ import os
 import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import (ApplicationHandlerStop, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, TypeHandler, filters)
+
+import freezeguard
 
 OWNER_ID = int((os.environ.get("TELEGRAM_ALLOWED_USER_ID") or "0").strip() or "0")
 IDLE_SECONDS = max(0, int((os.environ.get("AI_CHAT_IDLE_MIN") or "30").strip() or "30")) * 60
@@ -80,17 +82,23 @@ def _load() -> dict[int, dict]:
     return out
 
 
-async def clean_stale(bot, chat_id: int | None = None) -> None:
-    """Unpin and close the bars a previous run of the bot left pinned (all chats, or one)."""
+async def clean_stale(bot, chat_id: int | None = None) -> bool:
+    """Unpin and close the bars a previous run of the bot left pinned (all chats, or one).
+    A bar is forgotten only once it's really cleaned. False = one is left, try again."""
     ids = list(_stale) if chat_id is None else [chat_id]
-    done = False
+    done, ok = False, True
     for cid in ids:
-        st = _stale.pop(cid, None)
-        if st:
+        st = _stale.get(cid)
+        if not st:
+            continue
+        if await _close(bot, cid, st, f"{NAMES[st['mode']]} · ended (bot restarted)"):
+            _stale.pop(cid, None)
             done = True
-            await _close(bot, cid, st, f"{NAMES[st['mode']]} · ended (bot restarted)")
+        else:
+            ok = False
     if done:
         _save()
+    return ok
 
 
 def _expired(st: dict) -> bool:
@@ -174,22 +182,29 @@ async def refresh_all(bot, app) -> None:
         await refresh(bot, chat_id, (getattr(app, "chat_data", None) or {}).get(chat_id))
 
 
-async def _quiet(coro) -> None:
+async def _quiet(coro) -> bool:
+    """False = Telegram couldn't be reached or was busy, so trying again can help. A final answer
+    ("message not found") counts as done."""
     try:
         await coro
-    except TelegramError:
+    except (BadRequest, Forbidden):
         pass
+    except TelegramError:
+        return False
+    return True
 
 
-async def _close(bot, chat_id: int, st: dict | None, text: str) -> None:
+async def _close(bot, chat_id: int, st: dict | None, text: str) -> bool:
     """Turn an old status bar into a plain line (no buttons), unpin it, drop any idle warning."""
+    ok = True
     if not st:
-        return
+        return ok
     if isinstance(st.get("warn"), int):
-        await _quiet(bot.delete_message(chat_id, st["warn"]))
+        ok &= await _quiet(bot.delete_message(chat_id, st["warn"]))
     if st.get("bar"):
-        await _quiet(bot.unpin_chat_message(chat_id, message_id=st["bar"]))
-        await _quiet(bot.edit_message_text(text, chat_id=chat_id, message_id=st["bar"], reply_markup=None))
+        ok &= await _quiet(bot.unpin_chat_message(chat_id, message_id=st["bar"]))
+        ok &= await _quiet(bot.edit_message_text(text, chat_id=chat_id, message_id=st["bar"], reply_markup=None))
+    return ok
 
 
 async def enter(bot, chat_id: int, mode: str, chat_data: dict | None = None, quiet: bool = False) -> None:
@@ -396,9 +411,9 @@ def register(app) -> None:
     _stale.update(_load())          # bars the previous run left pinned
     if app.job_queue:
         if _stale:
-            async def _clean_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-                await clean_stale(context.bot)
-            app.job_queue.run_once(_clean_job, when=3, name="ai_mode_stale_pins")
+            async def _clean_job(context: ContextTypes.DEFAULT_TYPE) -> bool:
+                return await clean_stale(context.bot)
+            freezeguard.run_at_start(app.job_queue, _clean_job, when=3, name="ai_mode_stale_pins")
         if IDLE_SECONDS:
             app.job_queue.run_repeating(idle_job, interval=30, first=30, name="ai_mode_idle")
     else:

@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -179,6 +180,72 @@ class Pieces(unittest.TestCase):
         self.assertEqual(calls[0], 1)
 
 
+# ---------------------------------------------------------------- lookup speed (step 6d), pure parts
+
+class Speed(unittest.TestCase):
+    def test_no_usual_until_three_runs(self):
+        self.assertEqual(pc.usual_speed([{"cached": 1.0, "new": 30.0}] * 2), {})
+        usual = pc.usual_speed([{"cached": 1.0, "new": 30.0}, {"cached": 3.0, "new": 50.0},
+                                {"cached": 2.0, "new": None}, {"cached": "x", "new": 40.0}])
+        self.assertEqual(usual, {"cached": 2.0, "new": 40.0})   # junk and missing values are skipped
+
+    def test_slow_needs_twice_the_usual_and_the_margin(self):
+        usual = {"cached": 1.0, "new": 30.0}
+        self.assertEqual(pc.slow_kinds(usual, {"cached": 9.0, "new": 100.0}), [])   # 9x but only +8 ms
+        self.assertEqual(pc.slow_kinds(usual, {"cached": 12.0, "new": 106.0}), ["cached", "new"])
+        usual = {"cached": 20.0, "new": 200.0}
+        self.assertEqual(pc.slow_kinds(usual, {"cached": 39.0, "new": 399.0}), [])   # over the margin, under 2x
+        self.assertEqual(pc.slow_kinds(usual, {"cached": None, "new": 401.0}), ["new"])
+        self.assertEqual(pc.slow_kinds({}, {"cached": 500.0, "new": 5000.0}), [])   # no usual yet: no verdict
+
+    def test_median_needs_more_than_half_answered(self):
+        self.assertEqual(pc.median_ms([1.0, 2.0, None, 9.0, None], 5), 2.0)
+        self.assertIsNone(pc.median_ms([1.0, None, None, None], 4))
+
+    def test_fresh_names_are_new_every_time(self):
+        a, b = pc.fresh_name("cloudflare.com"), pc.fresh_name("cloudflare.com")
+        self.assertNotEqual(a, b)
+        self.assertTrue(a.endswith(".cloudflare.com") and pc.NAME_RE.match(a))
+
+    def test_lines_say_whether_the_upstream_is_slow_too(self):
+        usual = {"cached": 1.0, "new": 30.0, "upstream": 25.0}
+        lines = pc.speed_lines({"cached": 1.0, "new": 300.0, "upstream": 280.0}, usual, ["new"], 5)
+        self.assertIn("SUMMARY: cached 1.0 ms, new 300 ms (usual 1.0 ms / 30 ms)", lines)
+        self.assertIn("SLOW: new lookups take 300 ms, usually 30 ms", lines)
+        self.assertTrue(any(x.startswith("NOTE: the upstream DNS is slow from the Pi itself") for x in lines))
+        lines = pc.speed_lines({"cached": 1.0, "new": 300.0, "upstream": 26.0}, usual, ["new"], 5)
+        self.assertTrue(any("so the delay is in Pi-hole" in x for x in lines))
+        lines = pc.speed_lines({"cached": 1.0, "new": 30.0, "upstream": None}, {}, [], 1)
+        self.assertIn("SUMMARY: cached 1.0 ms, new 30 ms (learning the usual speed: 1 of 3 runs)", lines)
+        self.assertFalse(any("upstream" in x for x in lines))
+
+    def test_a_slow_moment_that_passes_on_the_recheck_is_not_a_slowdown(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        hist = tmp / "speed.json"
+        hist.write_text(json.dumps([{"ts": 1, "cached": 1.0, "new": 30.0}] * 4))
+        ph = mock.Mock()
+        ph.running.return_value = True
+        ph.config.return_value = "[ 127.0.0.1#5335 ]"
+        slept = []
+        takes = iter([{"cached": 1.0, "new": 400.0}, {"cached": 1.1, "new": 32.0}])
+        with mock.patch.object(pc, "measure", side_effect=lambda *a, **k: next(takes)), \
+                mock.patch("sys.stdout"):
+            rc = pc.speed(ph, hist, recheck=20, sleep=slept.append)
+        self.assertEqual((rc, slept), (0, [20]))
+        last = json.loads(hist.read_text())[-1]
+        self.assertEqual((last["cached"], last["new"]), (1.0, 32.0))   # the better of the two
+
+    def test_history_keeps_the_last_ten_and_survives_junk(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        hist = tmp / "speed.json"
+        hist.write_text("not json")
+        self.assertEqual(pc.load_history(hist), [])
+        pc.save_history(hist, [{"ts": i, "cached": 1.0, "new": 30.0} for i in range(15)])
+        self.assertEqual([h["ts"] for h in pc.load_history(hist)], list(range(5, 15)))
+
+
 # ---------------------------------------------------------------- against fake docker + DNS
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
@@ -235,6 +302,8 @@ class DnsHandler(socketserver.BaseRequestHandler):
         if len(data) < 2:
             return
         q = self.request.recv(struct.unpack(">H", data)[0])
+        if b"phspeed-" in q:   # a made-up name: the upstream's round trip
+            time.sleep(getattr(self.server, "new_delay", 0))
         r = dns_reply(q, self.server.answers)
         self.request.sendall(struct.pack(">H", len(r)) + r)
 
@@ -266,7 +335,8 @@ class AgainstFakes(unittest.TestCase):
 
     def run_check(self, *args):
         (self.tmp / "ph.json").write_text(json.dumps(self.ph))
-        return subprocess.run([sys.executable, str(CHECK), *args, "--lists", str(self.lists)], env=self.env,
+        lists = [] if args[0] == "speed" else ["--lists", str(self.lists)]
+        return subprocess.run([sys.executable, str(CHECK), *args, *lists], env=self.env,
                               capture_output=True, text=True, timeout=60)
 
     def snapshot(self):
@@ -334,6 +404,36 @@ class AgainstFakes(unittest.TestCase):
         r = self.run_check("blocks")
         self.assertEqual(r.returncode, 2, r.stdout)
 
+    def test_speed_learns_then_flags_slow_new_lookups(self):
+        hist = self.tmp / "speed.json"
+        for i in range(3):
+            r = self.run_check("speed", "--history", str(hist), "--recheck", "0")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("SPEED: cached lookup", r.stdout)
+        self.assertIn("(learning the usual speed: 2 of 3 runs)", r.stdout)
+        self.assertEqual(len(json.loads(hist.read_text())), 3)
+        r = self.run_check("speed", "--history", str(hist), "--recheck", "0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"SUMMARY: cached \S+ ms, new \S+ ms \(usual ")
+        self.srv.new_delay = 0.3
+        r = self.run_check("speed", "--history", str(hist), "--recheck", "0")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"SLOW: new lookups take \d+ ms, usually ")
+        self.assertNotIn("SLOW: cached", r.stdout)
+        self.assertEqual(len(json.loads(hist.read_text())), 5)
+
+    def test_speed_without_pihole_or_answers(self):
+        hist = self.tmp / "speed.json"
+        self.ph["exists"] = False
+        r = self.run_check("speed", "--history", str(hist))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "Pi-hole isn't running here, nothing to time"))
+        self.ph["exists"] = True
+        self.srv.shutdown()
+        self.srv.server_close()
+        r = self.run_check("speed", "--history", str(hist))
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertFalse(hist.exists())   # a run with no answers isn't kept as the usual
+
     def test_dns_that_comes_back_within_the_wait_passes(self):
         before = self.snapshot()
         port = self.srv.server_address[1]
@@ -367,6 +467,10 @@ if cmd == "snapshot":
     log.write(f"ph snapshot {head}\n"); print(json.dumps({"running": True})); sys.exit(0)
 if cmd == "blocks":
     print("blocked: doubleclick.net"); sys.exit(0)
+if cmd == "speed":   # has the timing (pi-deploy.sh looks for: def slow_kinds)
+    log.write("speed " + " ".join(sys.argv[2:]) + "\n")
+    rc, out = json.loads(os.environ.get("FAKE_SPEED", '[0, "SUMMARY: cached 1.0 ms, new 30 ms"]'))
+    print(out); sys.exit(rc)
 log.write("ph " + " ".join(sys.argv[1:]) + "\n")
 plan = json.loads(os.environ.get("FAKE_PH_PLAN", '[[0, "OK: blocks ads (doubleclick.net)"]]'))
 n_path = os.environ["FAKE_LOG"] + ".n"
@@ -493,6 +597,56 @@ class DeployStep(unittest.TestCase):
         r = self.deploy(FAKE_PH_PLAN=json.dumps([PROBLEM]), PI_DEPLOY_PIHOLE_CHECK="off")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.calls(), [])
+        self.assertEqual(self.speed_calls(), [])   # the timing goes off with the check
+
+    # ---- 6d: lookup speed
+    def speed_calls(self):
+        p = self.tmp / "log"
+        return [x for x in p.read_text().splitlines() if x.startswith("speed ")] if p.exists() else []
+
+    def done(self):
+        return json.loads((self.pi / "scripts" / "gsbot" / "deploy_state.json").read_text())["done"]
+
+    def test_every_deploy_times_lookups_and_reports_the_numbers(self):
+        self.docs()
+        r = self.deploy()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(self.speed_calls()[0], r"^speed --history .*/pi-deploy-pihole-speed\.json$")
+        self.assertIn("Pi-hole lookups: cached 1.0 ms, new 30 ms", self.done())
+        self.assertEqual(self.telegram(), "")
+
+    def test_a_slowdown_alerts_once_never_rolls_back_then_says_when_it_is_fixed(self):
+        slow = [1, "SUMMARY: cached 1.0 ms, new 400 ms (usual 1.0 ms / 30 ms)\n"
+                   "SLOW: new lookups take 400 ms, usually 30 ms\n"
+                   "NOTE: the upstream answers the Pi itself as fast as usual (25 ms), so the delay is in Pi-hole"]
+        new = self.commit("slow", compose="services: {web: {image: s}}\n")
+        r = self.deploy(FAKE_SPEED=json.dumps(slow))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.head(), new)                         # kept: a slowdown never rolls back
+        self.assertEqual(self.state_file("pi-deploy-good"), new)
+        tg = self.telegram()
+        self.assertIn("Pi-hole lookups are slower than usual after the update", tg)
+        self.assertIn("• new lookups take 400 ms, usually 30 ms", tg)
+        self.assertIn("• the upstream answers the Pi itself", tg)
+        self.assertIn("never undoes an update", tg)
+        self.assertTrue(any(d.startswith("⚠️ Pi-hole lookups slower than usual") for d in self.done()))
+        self.docs("2")
+        self.assertEqual(self.deploy(FAKE_SPEED=json.dumps(slow)).returncode, 0)
+        self.assertEqual(self.telegram(), tg)                      # not again within 6 h
+        self.docs("3")
+        self.assertEqual(self.deploy().returncode, 0)
+        self.assertIn("Pi-hole lookups are back to their usual speed: cached 1.0 ms, new 30 ms", self.telegram())
+
+    def test_timing_that_cannot_run_or_is_switched_off_changes_nothing(self):
+        new = self.docs()
+        r = self.deploy(FAKE_SPEED=json.dumps([2, "Pi-hole lookup timing couldn't run: boom"]))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.head(), self.telegram()), (new, ""))
+        self.assertIn("⚠️ Pi-hole lookup timing couldn't run: boom", self.done())
+        self.docs("2")
+        r = self.deploy(PI_DEPLOY_PIHOLE_SPEED="off")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.speed_calls()), 1)
 
 
 # ---------------------------------------------------------------- a real Pi-hole, when Docker is here

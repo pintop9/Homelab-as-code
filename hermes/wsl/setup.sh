@@ -3,7 +3,7 @@
 #  hermes/wsl/setup.sh — the Linux half of the Windows install. Runs INSIDE WSL
 #  (Debian or Ubuntu, systemd on), started by hermes/wsl/install.ps1. Safe to re-run.
 #
-#  Builds the same Hermes as on Pop!_OS: Docker Engine in WSL, minikube, kagent,
+#  Builds the same Hermes as on Omarchy: Docker Engine in WSL, minikube, kagent,
 #  the manifests from git through Argo CD, and user units that start it all at boot.
 #  Ollama runs on Windows, not here. Long steps print a heartbeat every 30 s.
 #
@@ -53,7 +53,7 @@ hb() {
   return "$rc"
 }
 [[ $EUID -ne 0 ]] || die "run as your WSL user, not root"
-grep -qi microsoft /proc/version || echo "⚠ not WSL: this is the Windows installer's half (Pop!_OS: hermes/README.md)"
+grep -qi microsoft /proc/version || echo "⚠ not WSL: this is the Windows installer's half (Omarchy: hermes/README.md)"
 [[ -d /run/systemd/system ]] || die "systemd is off in WSL: install.ps1 turns it on (then wsl --shutdown)"
 
 # Debian's WSL image is minimal: the basics first
@@ -164,8 +164,8 @@ if ! kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}'
 fi
 
 if $NPU; then
-# The NPU agent's model: OVMS on Windows listens only on Windows's WSL adapter (hermes/npu-agent/ovms/
-# start-ovms.ps1), which is WSL's default gateway. Relay minikube's bridge :$OVMS_PORT to it
+# The NPU agent's model: OVMS on Windows (hermes/npu-agent/ovms/start-ovms.ps1), reached on Windows's
+# WSL adapter, which is WSL's default gateway. Relay minikube's bridge :$OVMS_PORT to it
 # (hermes/npu-agent/00-ovms-bridge.yaml). The gateway is read when the relay starts, so it follows
 # a new WSL address after a restart.
 BRIDGE_IP=$(docker network inspect minikube -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
@@ -203,7 +203,7 @@ else
 fi
 else
 # Ollama runs on Windows. git (00-ollama-bridge.yaml) says the cluster finds Ollama at
-# host.minikube.internal:11434, the minikube bridge, as on Pop!_OS. So WSL listens there and relays to
+# host.minikube.internal:11434, the minikube bridge, as on Omarchy. So WSL listens there and relays to
 # Ollama on Windows (hermes/wsl/ollama-relay.sh), instead of patching the manifest (Argo would revert it).
 say "   relaying Ollama (on Windows) to the minikube bridge"
 install -m 755 "$REPO/hermes/wsl/ollama-relay.sh" "$BIN/hermes-ollama-relay"
@@ -297,7 +297,7 @@ if $NPU; then
   kubectl -n kagent create secret generic ovms-api-key --from-literal=OPENAI_API_KEY=ovms-needs-no-key \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 elif ! kubectl -n kagent get secret github-mcp >/dev/null 2>&1; then
-  read -rsp "GitHub token for Hermes (same one as on Pop!_OS; Enter = skip): " T; echo
+  read -rsp "GitHub token for Hermes (same one as on Omarchy; Enter = skip): " T; echo
   # Skipped: a placeholder, because the Agent won't start while its RemoteMCPServer "github"
   # points at a missing secret. The GitHub tools just fail until a real token replaces it.
   for ns in kagent hermes-tools; do
@@ -308,7 +308,7 @@ elif ! kubectl -n kagent get secret github-mcp >/dev/null 2>&1; then
 fi
 
 # ------------------------------------------------------------------ 5b) memory on the Pi
-# Same memory as Pop!_OS: kagent-db on the Pi (hermes/kagent/use-shared-db.sh). Not fatal:
+# Same memory as Omarchy: kagent-db on the Pi (hermes/kagent/use-shared-db.sh). Not fatal:
 # without it this OS keeps its own memory. SHARED_MEMORY=no skips it.
 if $NPU; then
   # One writer to the Pi's database: the NPU agent switches by hand, after checking that the main Hermes
@@ -341,7 +341,7 @@ for f in 01-modelconfig 02-ssh-mcp 03-harness 06-playwright-mcp 07-github-mcp 04
   kubectl apply -f "$REPO/hermes/manifests/$f.yaml" >/dev/null
 done
 hb "Hermes SSH tools" kubectl -n hermes-tools rollout status deploy/hermes-ssh --timeout=300s
-# Argo CD keeps it equal to main from now on, like on Pop!_OS.
+# Argo CD keeps it equal to main from now on, like on Omarchy.
 if ! kubectl get namespace argocd >/dev/null 2>&1; then
   say "   Argo CD"
   kubectl create namespace argocd >/dev/null

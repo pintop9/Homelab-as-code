@@ -200,5 +200,46 @@ class Screen(unittest.TestCase):
         self.assertEqual(menu.ITEMS["hnt"][2], "hunt")
 
 
+
+class Room(unittest.TestCase):
+    """seedbox_room: the sync's hourly disk check, ignored once it's old (the sync isn't running)."""
+    def room(self, at):
+        import json, os, tempfile
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "seedbox-sync"))
+        with open(os.path.join(d, "seedbox-sync", "state.json"), "w") as fh:
+            json.dump({"usage": {"used": 500 * GB, "at": at}}, fh)
+        env = os.path.join(d, "seedbox.env")
+        with open(env, "w") as fh:
+            fh.write("SEEDBOX_QUOTA_GB=2000\n")
+        with mock.patch.dict("os.environ", {"XDG_STATE_HOME": d}), mock.patch.object(t, "SEEDBOX_ENV", env):
+            return hunt.seedbox_room()
+
+    def test_fresh_check_counts(self):
+        free, pct = self.room(time.time() - 600)
+        self.assertEqual(round(pct), 25)
+        self.assertEqual(round(free / GB), 1500)
+
+    def test_old_check_is_unknown(self):
+        self.assertEqual(self.room(time.time() - 2 * 86400), (None, None))
+
+
+class NothingFound(unittest.TestCase):
+    def test_reason_is_only_what_was_left_out(self):
+        found = {"picks": [], "free": 3, "checked": 9, "too_big": 0, "no_room": 0, "room": 10 * GB,
+                 "pct": 50.0, "newest": False, "ratio": "📊 Ratio 1.2", "error": ""}
+        msg = mock.AsyncMock()
+        with mock.patch.object(hunt, "find", return_value=found), \
+                mock.patch.object(t, "_edit_msg", new=mock.AsyncMock()) as edit:
+            asyncio.run(hunt._run(msg, SimpleNamespace()))
+        text = edit.call_args[0][1]
+        self.assertNotIn("Ratio", text)
+        self.assertNotIn("full", text)
+        found["too_big"] = 2
+        with mock.patch.object(hunt, "find", return_value=found), \
+                mock.patch.object(t, "_edit_msg", new=mock.AsyncMock()) as edit:
+            asyncio.run(hunt._run(msg, SimpleNamespace()))
+        self.assertIn("Left out: 2 over", edit.call_args[0][1])
+
 if __name__ == "__main__":
     unittest.main()

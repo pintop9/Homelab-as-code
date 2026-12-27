@@ -18,7 +18,7 @@ class FakeQbit:
     def downloads(self, category=None):
         return []
 
-    def add(self, urls, *, category="", save_path="", paused=False, torrent_file=None):
+    def add(self, urls, *, category="", save_path="", paused=False, torrent_file=None, tags=()):
         self.added.append(("a" * 40, category))
         self.last = {"urls": urls, "category": category, "save_path": save_path}
         return {"state": "added"}
@@ -31,8 +31,9 @@ class SeedboxAdds(unittest.TestCase):
             fh.write("SEEDBOX_QBIT_URL=https://u.s.seedbox.example.com/qbittorrent   # comment\n"
                      "SEEDBOX_QBIT_USER=\"me\"\nSEEDBOX_QBIT_PASS=pw\n")
 
-    def test_off_by_default(self):
-        with mock.patch.object(t, "QBIT_SEEDBOX", False), mock.patch.object(t, "SEEDBOX_ENV", self.env):
+    def test_off_by_default(self):   # with a qBittorrent on the Pi (without one: test_seedbox_only.py)
+        with mock.patch.object(t, "QBIT_SEEDBOX", False), mock.patch.object(t, "SEEDBOX_ENV", self.env), \
+                mock.patch.object(t, "QBIT_USER", "admin"), mock.patch.object(t, "QBIT_PASS", "pw"):
             self.assertFalse(t.seedbox_adds_on())
 
     def test_needs_the_login(self):

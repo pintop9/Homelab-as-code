@@ -1,5 +1,5 @@
 # the NPU agent's model: Phi-4-mini-instruct, channel-wise int4 (AWQ), on the laptop's NPU through
-# OpenVINO Model Server's OpenAI-compatible API (/v3). See npu/README.md for how the model is built.
+# OpenVINO Model Server's OpenAI-compatible API (/v3). See ovms/README.md for how the model is built.
 # OVMS needs no API key, but kagent's OpenAI provider reads one from a Secret: wsl/setup.sh creates
 # Secret ovms-api-key with a placeholder value (nothing secret, so nothing in git).
 apiVersion: api.kagent.dev/v1alpha3

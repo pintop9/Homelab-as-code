@@ -62,6 +62,11 @@ class BotSwitchTests(unittest.TestCase):
         features.RUNNING_OFF = set()
         self.assertIn("🎛 Features", [b.text for row in menu.more_keyboard().inline_keyboard for b in row])
 
+    def test_docs_pr_switches(self):
+        self.assertIn("DOCS_SYNC", features.CI_VARS)          # docs-sync.yml reads vars.DOCS_SYNC
+        self.assertIn("PUBLIC_DOCS_SYNC", features.CI_VARS)   # public-docs-sync.yml reads vars.PUBLIC_DOCS_SYNC
+        self.assertIn("PUBLIC_LIVE_DATA", features.CI_VARS)   # public-live-data.yml reads vars.PUBLIC_LIVE_DATA
+
     def test_every_hidden_button_is_a_menu_button(self):
         for fid, _, _, _, items in features.FEATURES:
             for item in items:
@@ -144,6 +149,68 @@ class CiSwitchTests(unittest.TestCase):
         blob = "\n".join(texts)
         for var in features.CI_VARS:
             self.assertTrue(f"vars.{var}" in blob or f'"{var}"' in blob, var)
+
+
+class AwayTests(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"CI_SWITCH_REPO": "o/r"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_toggle_keeps_the_other_words(self):
+        self.assertEqual(features.maint_toggle(None, "pad"), "pad")
+        self.assertEqual(features.maint_toggle("pc, hermes", "pad"), "pc,hermes,pad")
+        self.assertEqual(features.maint_toggle("PC hermes", "pc"), "hermes")
+        self.assertEqual(features.maint_toggle("pad", "pad"), "")
+        self.assertEqual(features.maint_toggle("pad,other,pad", "pc"), "pad,other,pc")
+
+    def test_set_creates_changes_and_removes_the_variable(self):
+        calls = []
+        with mock.patch.object(features, "_gh", side_effect=lambda a, **k: calls.append(a) or ""):
+            self.assertTrue(features.maint_set("pad", None))
+            self.assertTrue(features.maint_set("pc", "pad"))
+            self.assertFalse(features.maint_set("pad", "pad,pc"))
+            self.assertFalse(features.maint_set("pc", "pc"))
+            self.assertTrue(features.maint_set("pad", ""))
+        base = "repos/o/r/actions/variables"
+        self.assertEqual(calls, [
+            ["api", "-X", "POST", base, "-f", "name=MAINTENANCE", "-f", "value=pad"],
+            ["api", "-X", "PATCH", base + "/MAINTENANCE", "-f", "name=MAINTENANCE", "-f", "value=pad,pc"],
+            ["api", "-X", "PATCH", base + "/MAINTENANCE", "-f", "name=MAINTENANCE", "-f", "value=pc"],
+            ["api", "-X", "DELETE", base + "/MAINTENANCE"],
+            ["api", "-X", "PATCH", base + "/MAINTENANCE", "-f", "name=MAINTENANCE", "-f", "value=pad"],
+        ])
+
+    def test_only_known_machines(self):
+        with mock.patch.object(features, "_gh") as gh:
+            with self.assertRaises(features.GhError):
+                features.maint_set("everything", "pad")
+        gh.assert_not_called()
+
+    def test_screen_shows_what_is_paused_and_the_right_buttons(self):
+        text, kb = features.screen(set(features.RUNNING_OFF), {"MAINTENANCE": "pad, lab"})
+        self.assertIn("⏸ 💻 NpuLaptop: paused", text)
+        self.assertIn("▶️ 🖥 PC: in use", text)
+        self.assertIn("Also in MAINTENANCE: lab", text)
+        btns = {b.callback_data: b.text for row in kb.inline_keyboard for b in row}
+        self.assertEqual(btns["ft:m:pad"], "▶️ Use NpuLaptop")
+        self.assertEqual(btns["ft:m:pc"], "⏸ Pause PC")
+        self.assertEqual(btns["ft:m:hermes"], "⏸ Pause Hermes")
+
+    def test_no_buttons_when_github_cannot_be_read(self):
+        _, kb = features.screen(set(features.RUNNING_OFF), None, "gh isn't signed in")
+        self.assertFalse([b for row in kb.inline_keyboard for b in row if b.callback_data.startswith("ft:m:")])
+
+    def test_words_match_the_ones_the_workflows_read(self):
+        import sys
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        sys.path.insert(0, os.path.join(root, "scripts"))
+        try:
+            import ci_switch
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(set(features.MAINT_IDS), set(ci_switch.MAINTENANCE_WORDS))
+        self.assertEqual(features.maint_words(" PC, hermes  pad"), ci_switch.maintenance_words(" PC, hermes  pad"))
 
 
 if __name__ == "__main__":

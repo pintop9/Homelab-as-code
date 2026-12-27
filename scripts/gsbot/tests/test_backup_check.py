@@ -111,6 +111,41 @@ class Schedule(unittest.TestCase):
         self.assertEqual(st["tries"], 1)
 
 
+    def test_retry_after_midnight_finishes_the_run(self):
+        at = (23, 55)          # first try 23:55, retry 00:05: the next day by the clock
+        st = {}
+        self.assertTrue(bc.due(st, datetime(2026, 12, 17, 23, 55), at, 2))
+        self.assertFalse(bc.record(st, datetime(2026, 12, 17, 23, 55), False, "no reply", 1, 2))
+        self.assertTrue(bc.due(st, datetime(2026, 12, 18, 0, 5), at, 2))      # same run goes on
+        self.assertTrue(bc.record(st, datetime(2026, 12, 18, 0, 5), False, "no reply", 1, 2))  # message
+        self.assertEqual(st["day"], "2026-12-17")
+        self.assertFalse(bc.due(st, datetime(2026, 12, 18, 0, 15), at, 2))
+        self.assertTrue(bc.due(st, datetime(2026, 12, 18, 23, 55), at, 2))    # that day's own check
+
+    def test_old_unfinished_run_is_not_carried_on(self):
+        st = {}
+        bc.record(st, datetime(2026, 12, 17, 8, 0), False, "no reply", 1, 2)   # bot stopped after this
+        self.assertFalse(bc.due(st, datetime(2026, 12, 18, 7, 0), self.AT, 2))
+        self.assertTrue(bc.due(st, datetime(2026, 12, 18, 8, 0), self.AT, 2))
+        self.assertFalse(bc.record(st, datetime(2026, 12, 18, 8, 0), False, "no reply", 1, 2))
+        self.assertEqual((st["day"], st["tries"]), ("2026-12-18", 1))
+
+
+class StatusLine(unittest.TestCase):
+    def test_off(self):
+        with patch.dict(os.environ, {"HERMES_BACKUP_URL": ""}):
+            self.assertIn("daily check off", bc.status_line({}))
+
+    def test_results(self):
+        ts = datetime(2026, 12, 17, 8, 0).timestamp()
+        with patch.dict(os.environ, {"HERMES_BACKUP_URL": "http://pc:1/v3", "HERMES_BACKUP_CHECK_AT": "07:30"}):
+            self.assertIn("not checked yet (daily at 07:30)", bc.status_line({}))
+            self.assertIn("passed its check 17 Dec 08:00 (6 s)",
+                          bc.status_line({"last": {"ts": ts, "ok": True, "reason": "tool call ok", "seconds": 6.2}}))
+            self.assertIn("failed its check 17 Dec 08:00: no reply within 120 s",
+                          bc.status_line({"last": {"ts": ts, "ok": False, "reason": "no reply within 120 s"}}))
+
+
 class Evaluate(unittest.TestCase):
     def test_tool_call_passes(self):
         self.assertEqual(bc.evaluate(reply([call()])), (True, "tool call ok"))

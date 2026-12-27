@@ -2,15 +2,11 @@
 # combination, the Hermes manifests fit together, the Hermes Terraform is valid, and the
 # Hermes PowerShell scripts parse.
 # Runs on the PC's own runners (hermes/ci/install-ci-runner.sh, label pc-ci; Dependabot's PRs on pc-ci-dep), not GitHub's paid minutes.
+# While the PC is away (PC_CI=off), a PR's helm and terraform run on the Pi instead (pwsh needs the PC's PowerShell).
 # These are optional: they guard Hermes, which runs on the PC, so while the PC is off the merge gate
 # skips them (.github/scripts/required-checks.tsv). The crucial checks run on the Pi (pi-checks.yml).
 name: checks
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  pull_request:
-#  push:
-#    branches: [main]
 on:
   workflow_dispatch:   # by hand only, in the public copy
 
@@ -23,7 +19,10 @@ env:
 
 jobs:
   helm:
-    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
+    if: ${{ !contains(vars.MAINTENANCE, 'pc') || github.event.pull_request.user.login == 'dependabot[bot]' }}   # MAINTENANCE=pc: skipped (Dependabot's wait for the PC)
+    # PC_CI=off (the CI switch: none of the PC's pc-ci runners online): a PR's run goes to the Pi instead of
+    # waiting for the PC; one already waiting 15 min is started again there (scripts/ci_switch.py). Pushes stay on the PC.
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || (github.event_name == 'pull_request' && vars.PC_CI == 'off' && fromJSON('["self-hosted","linux","pi"]')) || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
     steps:
       - uses: actions/checkout@v7
       - name: chart matches docker-compose.yml
@@ -53,14 +52,21 @@ jobs:
           done
       - name: validate against the Kubernetes API schema
         run: |
-          # the release binary, not its Docker image: the PC's runners have no Docker
-          curl -fsSL -o "$RUNNER_TEMP/kc.tgz" https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
-          echo "95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73  $RUNNER_TEMP/kc.tgz" | sha256sum -c -
+          # the release binary, not its Docker image: the PC's runners have no Docker. arm64 on the Pi.
+          case "$(uname -m)" in
+            aarch64|arm64) arch=arm64; sum=dc82f79bb03c5479b1ae5fd4af221e4b5a3111f62bf01a2795d9c5c20fa96644 ;;
+            *)             arch=amd64; sum=95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73 ;;
+          esac
+          curl -fsSL -o "$RUNNER_TEMP/kc.tgz" "https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-$arch.tar.gz"
+          echo "$sum  $RUNNER_TEMP/kc.tgz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/kc.tgz" -C "$RUNNER_TEMP" kubeconform
           "$RUNNER_TEMP/kubeconform" -kubernetes-version 1.31.0 -strict -summary -ignore-missing-schemas out
 
   terraform:
-    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
+    if: ${{ !contains(vars.MAINTENANCE, 'pc') || github.event.pull_request.user.login == 'dependabot[bot]' }}   # MAINTENANCE=pc: skipped (Dependabot's wait for the PC)
+    # PC_CI=off (the CI switch: none of the PC's pc-ci runners online): a PR's run goes to the Pi instead of
+    # waiting for the PC; one already waiting 15 min is started again there (scripts/ci_switch.py). Pushes stay on the PC.
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || (github.event_name == 'pull_request' && vars.PC_CI == 'off' && fromJSON('["self-hosted","linux","pi"]')) || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
     defaults:
       run:
         working-directory: hermes/terraform
@@ -78,6 +84,7 @@ jobs:
     # optional (GamingPC only): the Hermes PowerShell scripts parse with PowerShell 7. Windows
     # PowerShell 5.1 checks them all again in ps1-check.yml. The rest of the old `scripts` job runs on
     # the Pi now (pi-checks.yml), so it still runs while the PC is off.
+    if: ${{ !contains(vars.MAINTENANCE, 'pc') || github.event.pull_request.user.login == 'dependabot[bot]' }}   # MAINTENANCE=pc: skipped (Dependabot's wait for the PC)
     runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]') }}   # Dependabot's PRs: a fresh runner per job
     steps:
       - uses: actions/checkout@v7

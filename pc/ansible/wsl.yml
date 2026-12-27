@@ -1,0 +1,77 @@
+# WSL control from the Pi. Only runs on Windows; scripts/pc_remote.py calls it for the
+# wsl-status, wsl-restart and wsl-stop jobs (-e pc_remote_wsl=status|restart|stop).
+# WSL stops a distro soon after its last wsl.exe ends, and anything started over SSH ends with the
+# session, so what keeps WSL up is the "Hermes WSL" task (hermes/wsl/keep-wsl-running.ps1: it holds a
+# wsl.exe open and starts WSL again within 5 minutes if it stops). Restart goes through that task,
+# like /pc's wsl-restart in pc/pc-power.ps1.
+- name: WSL (Windows)
+  hosts: windows
+  gather_facts: false
+  vars:
+    wsl_action: "{{ pc_remote_wsl | default('status') }}"
+  tasks:
+    - name: Collect WSL state
+      ansible.windows.win_shell: |
+        $rows = wsl.exe --list --verbose 2>&1
+        if ($LASTEXITCODE -ne 0) { throw 'wsl.exe --list failed' }
+        $distros = $rows | Select-Object -Skip 1 | Where-Object { $_ -match '\S' } | ForEach-Object {
+          $clean = ($_ -replace [char]0, '') -replace '\*', ' '
+          $cols = ($clean -split '\s+') | Where-Object { $_ }
+          if ($cols.Count -ge 3) { [pscustomobject]@{ Name = $cols[0]; State = $cols[1]; Version = $cols[2] } }
+        }
+        if (-not $distros) { 'WSL: no distributions installed'; exit 0 }
+        $running = @($distros | Where-Object { $_.State -eq 'Running' } | ForEach-Object { $_.Name })
+        $stopped = @($distros | Where-Object { $_.State -ne 'Running' } | ForEach-Object { $_.Name })
+        $parts = @()
+        if ($running.Count) { $parts += "running: $($running -join ', ')" }
+        if ($stopped.Count) { $parts += "stopped: $($stopped -join ', ')" }
+        if (-not $parts) { $parts = 'WSL: no distributions installed' }
+        $parts -join '; '
+      register: wsl_state
+      changed_when: false
+
+    - name: Stop WSL
+      ansible.windows.win_shell: |
+        $task = Get-ScheduledTask -TaskName 'Hermes WSL' -ErrorAction SilentlyContinue
+        if ($task) { Stop-ScheduledTask -TaskName 'Hermes WSL' -ErrorAction SilentlyContinue }
+        wsl.exe --shutdown
+        if ($task) { "WSL stopped (the 'Hermes WSL' task starts it again within 5 minutes)" } else { 'WSL stopped' }
+      register: wsl_stop
+      when: wsl_action == 'stop'
+      changed_when: true
+
+    - name: Restart WSL (shut down, then start it again through the "Hermes WSL" task)
+      ansible.windows.win_shell: |
+        $task = Get-ScheduledTask -TaskName 'Hermes WSL' -ErrorAction SilentlyContinue
+        if ($task) { Stop-ScheduledTask -TaskName 'Hermes WSL' -ErrorAction SilentlyContinue }
+        wsl.exe --shutdown
+        Start-Sleep -Seconds 3
+        if (-not $task) {
+          "WSL shut down; it starts again the next time something opens it (no 'Hermes WSL' task on this PC keeps it running)"
+          exit 0
+        }
+        Start-ScheduledTask -TaskName 'Hermes WSL'
+        $until = (Get-Date).AddSeconds(120)
+        do {
+          Start-Sleep -Seconds 3
+          # names only: with none running, wsl.exe prints a sentence instead, which has spaces
+          $up = @(((wsl.exe --list --running --quiet 2>$null) -replace [char]0, '') | ForEach-Object { $_.Trim() } |
+                  Where-Object { $_ -and $_ -notmatch '\s' })
+        } until ($up.Count -or (Get-Date) -gt $until)
+        if (-not $up.Count) { throw "started the 'Hermes WSL' task, but WSL wasn't running after 2 minutes" }
+        "WSL restarted ($($up -join ', ') running)"
+      register: wsl_restart
+      when: wsl_action == 'restart'
+      changed_when: true
+
+    - name: Result
+      ansible.builtin.include_tasks: result.yml
+      vars:
+        pc_remote_msg: >-
+          {%- if wsl_action == 'restart' and wsl_restart is not skipped -%}
+            {{ wsl_restart.stdout | trim }}; before: {{ wsl_state.stdout | trim }}
+          {%- elif wsl_action == 'stop' and wsl_stop is not skipped -%}
+            {{ wsl_stop.stdout | trim }}; before: {{ wsl_state.stdout | trim }}
+          {%- else -%}
+            {{ wsl_state.stdout | trim }}
+          {%- endif -%}

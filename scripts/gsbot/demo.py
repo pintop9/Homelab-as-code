@@ -129,7 +129,6 @@ CONTAINERS = [
     ("kometa",       "lscr.io/linuxserver/kometa:latest",       0,   0.0, 0,    "runs nightly at 03:00"),
     ("pihole",       "pihole/pihole:2026.11.0",                 171, 0.6, 92,   "53 · 8053"),
     ("cloudflared",  "cloudflare/cloudflared:latest",           171, 0.2, 24,   "Jellyfin from anywhere"),
-    ("watchtower",   "nickfedor/watchtower:latest",             171, 0.0, 14,   "checks images daily"),
 ]
 
 MOVIES = [
@@ -452,7 +451,8 @@ def scr_torrent(s: DemoState, tid: int, note: str = ""):
              f"💾 {_hb(t['size'] * p / 100)} / {_hb(t['size'])} · category <b>{t['cat']}</b>",
              f"🌱 {t['seeds']} seeds · 👥 {t['peers']} peers · 📅 added "
              f"{datetime.fromtimestamp(t['added']):%d/%m %H:%M}",
-             f"📁 <code>/storage/{'movies/.radarr' if t['cat'] == 'radarr' else 'shows/.tv-sonarr'}</code>"]
+             ("🌱 seedbox only, never copied to the Pi" if t["cat"] in ("seed", "pt-hunt") else
+              f"📁 <code>/storage/{'movies/.radarr' if t['cat'] == 'radarr' else 'shows/.tv-sonarr'}</code>")]
     if note:
         lines += ["", note]
     if p < 100:
@@ -545,7 +545,7 @@ def scr_search(s: DemoState):
                 "your TV + sound system, and one tap sends it to qBittorrent.",
                 _back([[("🎲 Try: dune part two", "s:dune part two"), ("🎲 Try: the bear", "s:the bear")]]))
     best = max(s.search, key=lambda r: (("1080p" in r["name"]) * 2 + ("x265" in r["name"]) + r["seeds"] / 1000))
-    lines = [f"🔍 <b>{html.escape(s.search_q)}</b> · {len(s.search)} results from 5 indexers  {BANNER}", ""]
+    lines = [f"🔍 <b>{html.escape(s.search_q)}</b> · {len(s.search)} results from 5 sites  {BANNER}", ""]
     for r in s.search:
         star = "🧠 " if r is best else ""
         lines.append(f"{r['i'] + 1}. {star}<b>{html.escape(r['name'][:70])}</b>\n"
@@ -556,7 +556,30 @@ def scr_search(s: DemoState):
     return "\n".join(lines), _back([btns[:3], btns[3:], [("📥 Downloads", "dls:run")]])
 
 
-def grab(s: DemoState, idx: int) -> int | str:
+def scr_copy_question(s: DemoState, idx: int, kind: str = ""):
+    """Demo of the seedbox question after 📥: copy to the Pi, or only seed (🏹 Hunt: seed first)."""
+    r = next((r for r in s.search if r["i"] == idx), None)
+    if r is None:
+        return scr_search(s)
+    why = " <i>(you switched it)</i>" if kind else ""
+    kind = kind or ("show" if " S0" in r["name"].replace(".", " ") else "movie")
+    other = ("movie", "🎬 Movie") if kind == "show" else ("show", "📺 Show")
+    lines = [f"📥 <b>Copy it to the Pi?</b>  {BANNER}", "",
+             f"  • <b>#{idx + 1}</b> {html.escape(r['name'][:70])}",
+             f"📂 Goes to: <b>{'📺 Shows' if kind == 'show' else '🎬 Movies'}</b>{why}", "",
+             "📥 <b>Copy to the Pi</b>: the seedbox downloads it, seeds it, and a copy comes home "
+             "for Plex and Jellyfin.",
+             "🌱 <b>Seed only</b>: it stays on the seedbox just to seed (upload ratio) and is never "
+             "copied to the Pi. It leaves the seedbox by the usual clean-up rules."]
+    copy = ("📥 Copy to the Pi", f"gk:{s.search_id}:{idx}:pi")
+    seed = ("🌱 Seed only", f"gk:{s.search_id}:{idx}:seed")
+    first = [seed, copy] if s.search_q.startswith("🏹") else [copy, seed]
+    return "\n".join(lines), _back([
+        first, [(f"🔄 Wrong, it's a {other[1]}", f"gk:{s.search_id}:{idx}:{other[0]}")],
+        [("↩️ Back to the list", "srch")]])
+
+
+def grab(s: DemoState, idx: int, seed_only: bool = False) -> int | str:
     r = next((r for r in s.search if r["i"] == idx), None)
     if r is None:
         return "Search again"
@@ -565,7 +588,8 @@ def grab(s: DemoState, idx: int) -> int | str:
     s.torrents.insert(0, {"id": tid, "name": r["name"], "size": r["size"], "p0": 0.0, "t0": time.time(),
                           "state": "downloading", "dl": int(random.uniform(5, 11) * MB), "up": int(0.1 * MB),
                           "seeds": r["seeds"], "peers": max(3, r["seeds"] // 8),
-                          "cat": "sonarr" if " S0" in r["name"].replace(".", " ") else "radarr",
+                          "cat": ("pt-hunt" if s.search_q.startswith("🏹") else "seed") if seed_only
+                          else "sonarr" if " S0" in r["name"].replace(".", " ") else "radarr",
                           "added": time.time()})
     return tid
 
@@ -616,13 +640,13 @@ def scr_radarr(s: DemoState):
 
 def scr_bazarr(s: DemoState):
     return (f"💬 <b>Bazarr · subtitles</b>  {BANNER}\n\n"
-            "Languages: Spanish, English\n"
+            "Languages: German, English\n"
             "✅ 98.2% of episodes · ✅ 99.1% of movies have subtitles\n\n"
             "🔎 <b>Missing</b> (4)\n"
-            "   Low Tide S04E03 · Spanish\n"
-            "   Station Eleven Bravo S03E06 · Spanish\n"
-            "   The Quiet Engine (2024) · Spanish\n"
-            "   Signal &amp; Noise S01E07 · Spanish, English\n\n"
+            "   Low Tide S04E03 · German\n"
+            "   Station Eleven Bravo S03E06 · German\n"
+            "   The Quiet Engine (2024) · German\n"
+            "   Signal &amp; Noise S01E07 · German, English\n\n"
             "Providers: OpenSubtitles ✅ · Ktuvit ✅ · Wizdom ✅",
             _back([[("🔄 Search missing", "baz:s")]]))
 
@@ -737,7 +761,7 @@ def scr_alerts(s: DemoState):
           (95, "✅", "Downloaded: The Copper Line S02 (8 episodes), Plex and Jellyfin updated"),
           (190, "🟡", "Midnight Cartographers stalled for 2h (0 seeds); 🧠 suggests another release"),
           (420, "💾", "/storage/shows passed 85%"),
-          (1310, "🔁", "Watchtower updated sonarr, radarr (new images)"),
+          (1310, "🔁", "Safe update: sonarr, radarr updated (new images)"),
           (2900, "🛡", "VPN reconnected (Netherlands) after a 40 s drop; downloads paused meanwhile")]
     lines = [f"🔔 <b>Recent alerts</b>  {BANNER}", ""]
     for mins, ic, msg in ev:
@@ -770,6 +794,42 @@ def scr_uploads(s: DemoState):
             "downloading": [{"name": "The.Bear.S05.1080p.WEB", "progress": 0.62, "dlspeed": 0, "eta": 1500}]}
     text, _ = seedbox_view.render(snap)
     return text.replace("📤 <b>Seedbox → Pi</b>", f"📤 <b>Seedbox → Pi</b>  {BANNER}", 1), _back([[("🔄 Refresh", "upl")]])
+
+
+def scr_uplink(s: DemoState):
+    """/uplink: uplink.render on a made-up healthy line with one past incident."""
+    import uplink
+    now = time.time()
+    st = {"state": "ok", "since": now - 7560, "fresh": True,
+          "router": {"host": "192.168.1.1", "ok": True, "seconds": 0.0014},
+          "targets": [{"target": "1.1.1.1:443", "ok": True, "seconds": 0.0046},
+                      {"target": "8.8.8.8:443", "ok": True, "seconds": 0.0056},
+                      {"target": "9.9.9.9:443", "ok": True, "seconds": 0.0055}],
+          "dns": {"ok": True, "seconds": 0.065}, "tunnel": 4,
+          "public": {"ok": True, "seconds": 0.27, "status": 200}, "retrans_ratio": 0.0001, "success_ratio": 1.0}
+    mem = {"open": None, "incidents": [
+        {"start": now - 11640, "end": now - 7560, "worst": "internet", "max_loss": 0.39, "tunnel_down": 720,
+         "states": {"degraded": 2880, "tunnel": 720, "internet": 480}}]}
+    text, _ = uplink.render(st, mem, now)
+    return text.replace("🌐 <b>Uplink</b>", f"🌐 <b>Uplink</b>  {BANNER}", 1), _back([[("🔄 Refresh", "upk")]])
+
+
+def scr_ratio(s: DemoState):
+    """/ratio: ratio.render on made-up numbers."""
+    import ratio
+    g = 2 ** 30
+    now = time.time()
+    snap = {"at": now, "trackers": ["privtracker", "booktracker"], "seedbox_on": True, "seedbox_offline": False,
+            "accounts": {"privtracker": {"up": int(812.4 * g), "down": int(571.9 * g), "ratio": 1.42, "at": now - 240},
+                         "booktracker": {"up": int(2.1 * 1024 * g), "down": int(96.3 * g), "ratio": 22.33,
+                                          "class": "Power User", "bonus": 48210, "at": now - 240}},
+            "seedbox": {"privtracker": {"up": int(214.7 * g), "down": int(88.2 * g), "counted": int(51.6 * g),
+                                         "free": int(36.6 * g), "unknown": 3, "n": 37},
+                        "booktracker": {"up": int(41.0 * g), "down": int(3.4 * g), "counted": int(3.4 * g),
+                                         "free": 0, "unknown": 0, "n": 12}}}
+    text, _ = ratio.render(snap)
+    return text.replace("📊 <b>Private tracker ratio</b>", f"📊 <b>Private tracker ratio</b>  {BANNER}", 1), \
+        _back([[("🔄 Refresh", "rto")]])
 
 
 def scr_top(s: DemoState):
@@ -856,7 +916,7 @@ def _cmd_screen(s: DemoState, cmd: str, args: str):
         return scr_search(s)
     if cmd == "stream":
         return scr_stream(s)
-    if cmd in ("plexcheck",):
+    if cmd in ("mediacheck", "plexcheck"):
         return scr_libraries(s)
     if cmd == "watchsync":
         return scr_watchsync(s)
@@ -880,6 +940,10 @@ def _cmd_screen(s: DemoState, cmd: str, args: str):
         return scr_alerts(s)
     if cmd in ("uploads", "seedboxcopy"):
         return scr_uploads(s)
+    if cmd == "uplink":
+        return scr_uplink(s)
+    if cmd in ("ratio", "trackerratio"):
+        return scr_ratio(s)
     if cmd == "top":
         return scr_top(s)
     if cmd in ("diag", "temps", "mounts"):
@@ -906,6 +970,10 @@ def _cb_screen(s: DemoState, data: str):
         return None, scr_status(s)
     if k == "upl":
         return None, scr_uploads(s)
+    if k == "upk":
+        return None, scr_uplink(s)
+    if k == "rto":
+        return None, scr_ratio(s)
     if k == "top":
         return None, scr_top(s)
     if k == "svc":
@@ -935,9 +1003,20 @@ def _cb_screen(s: DemoState, data: str):
         sid, _, idx = arg.partition(":")
         if int(sid) != s.search_id:
             return "That's an older search. Use the newest results.", scr_search(s)
-        tid = grab(s, int(idx))
+        return None, scr_copy_question(s, int(idx))
+    if k == "gk":
+        sid, idx, where = (arg.split(":") + ["", "", ""])[:3]
+        if int(sid) != s.search_id:
+            return "That's an older search. Use the newest results.", scr_search(s)
+        if where in ("movie", "show"):
+            return None, scr_copy_question(s, int(idx), where)
+        tid = grab(s, int(idx), seed_only=where == "seed")
         if isinstance(tid, str):
             return tid, scr_search(s)
+        if where == "seed":
+            return "🌱 Sent to the seedbox to seed (demo)", scr_torrent(
+                s, tid, "🌱 <b>Seed only:</b> it stays on the seedbox for upload and is never copied "
+                        "to the Pi.")
         return "✅ Sent to qBittorrent (demo)", scr_torrent(
             s, tid, "✅ <b>Sent to qBittorrent.</b> You get a message when it's done; "
                     "Plex and Jellyfin pick it up on their own.")

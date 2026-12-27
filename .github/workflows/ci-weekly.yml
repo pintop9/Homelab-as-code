@@ -1,7 +1,7 @@
 # One short CI health message a week on Telegram (.github/scripts/ci-weekly.py): PRs the merge gate is
 # holding, checks failing now or often this week, optional PC checks the gate skipped because the PC was
 # off, runner groups whose jobs got no runner, and Codex's week (asks, usage limits, reviews on the Pi).
-# Sundays at 06:00 UTC.
+# Sundays at 08:00 in Germany, summer and winter.
 # Try it by hand: Actions → ci-weekly → Run workflow; tick "dry run" to see the message in the run's
 # summary without sending it.
 # Reads GitHub only, with this run's token; no model, nothing paid. Telegram: secrets TELEGRAM_BOT_TOKEN and
@@ -12,16 +12,6 @@
 # "failing", comma-separated).
 name: ci-weekly
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  schedule:
-#    - cron: "0 6 * * 0"
-#  workflow_dispatch:
-#    inputs:
-#      dry_run:
-#        description: "Only show the message in the run's summary, don't send it"
-#        type: boolean
-#        default: false
 on:
   workflow_dispatch:   # by hand only, in the public copy
 

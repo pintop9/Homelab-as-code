@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  pc-power: what the Pi's bot (/pc) may do on Pop!_OS. Installed by pc/install-linux.sh as
+#  pc-power: what the Pi's bot (/pc) may do on Omarchy. Installed by pc/install-linux.sh as
 #  /usr/local/sbin/pc-power, run through sudo by the bot's SSH key (forced command, so the
 #  key can run nothing else). One argument, from a fixed list:
 #    status | reboot-windows | reboot-linux | reboot | shutdown

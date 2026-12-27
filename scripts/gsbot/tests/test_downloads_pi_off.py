@@ -22,6 +22,8 @@ class PiQbitOff(unittest.TestCase):
             fh.write("SEEDBOX_QBIT_URL=https://u.s.seedbox.example.com/qbittorrent\nSEEDBOX_QBIT_USER=me\n"
                      "SEEDBOX_QBIT_PASS=pw\n")
         self.patches = [mock.patch.object(t, "SEEDBOX_ENV", env),
+                        # this install has a qBittorrent on the Pi (none at all: test_seedbox_only.py)
+                        mock.patch.object(t, "QBIT_USER", "admin"), mock.patch.object(t, "QBIT_PASS", "pw"),
                         mock.patch.object(t, "DOWNLOADS_SEEDBOX", True),
                         mock.patch.object(t, "SEEDBOX_SYNC_STATE", os.path.join(self.dir, "none.json"))]
         for p in self.patches:
@@ -55,6 +57,16 @@ class PiQbitOff(unittest.TestCase):
         self.assertEqual([i["hash"] for i in items], [SB["hash"]])
         self.assertTrue(t.pi_qbit_down())
         self.assertIn(t.PI_QBIT_DOWN_NOTE, dv._header("run", items, [], None))
+
+    def test_pi_off_on_purpose_says_where_to_start_it(self):
+        import scheduler
+        with self._seedbox(), mock.patch.object(t, "qbit_downloads", side_effect=ConnectionError("refused")), \
+                mock.patch.object(scheduler, "SCHEDULE", {"qbittorrent": []}), \
+                mock.patch.dict(scheduler._state, {"enabled": True, "manual": []}):
+            items = t.qbit_downloads_all()
+            head = dv._header("run", items, [], None)
+        self.assertIn("/schedule", head)
+        self.assertNotIn(t.PI_QBIT_DOWN_NOTE, head)
 
     def test_pi_back_clears_note(self):
         with self._seedbox(), mock.patch.object(t, "qbit_downloads", side_effect=ConnectionError("refused")):

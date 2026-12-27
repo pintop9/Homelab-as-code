@@ -11,18 +11,6 @@
 # PC off: the run waits for the runner; a newer one replaces a waiting one, so it never piles up.
 name: hermes-health
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  push:
-#    branches: [main]
-#    paths: ["hermes/manifests/**"]
-#  workflow_run:
-#    workflows: [hermes-image]
-#    types: [completed]
-#    branches: [main]
-#  schedule:
-#    - cron: "17 * * * *"
-#  workflow_dispatch:
 on:
   workflow_dispatch:   # by hand only, in the public copy
 
@@ -36,7 +24,7 @@ concurrency:
 jobs:
   health:
     if: >-
-      github.ref == 'refs/heads/main' &&
+      !contains(vars.MAINTENANCE, 'hermes') && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' &&
        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
     runs-on: [self-hosted, linux, hermes-pc]

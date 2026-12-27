@@ -1,7 +1,7 @@
 """
 📤 seedbox_view.py — live status of what is being copied from the seedbox  (/uploads)
 =================================================================
-The seedbox sync (scripts/seedbox/seedbox_sync.py, every 10 min) copies finished downloads
+The seedbox sync (scripts/seedbox/seedbox_sync.py, within ~15 s of a download finishing) copies finished downloads
 to the Pi with rclone (or rsync) into a hidden staging folder, then moves them into the
 library. /uploads shows, per FILE:
   • 📤 Copying now: progress bar, GB copied of the file's real size, speed, time left
@@ -12,7 +12,8 @@ Buttons: 🔄 Refresh · 📡 Live (edits the message every LIVE_EVERY s for LIV
 How progress is measured: rclone pre-sizes a big file and fills it in chunks (multi-thread
 streams), so its size on disk lies. "Copied" = bytes really written (allocated blocks),
 capped at the file's size. Totals come from the seedbox's qBittorrent (exact), else from
-the local size. Speed = bytes written since the previous look (kept per file in memory).
+the local size. The torrent list comes from qBittorrent's /sync/maindata on one session kept between
+looks: after the first, only what changed (a few hundred bytes), not the full list and a new login. Speed = bytes written since the previous look (kept per file in memory).
 
 Read-only: never starts, stops or moves anything. The transfer is found in /proc (the
 rclone/rsync process the sync started); seedbox credentials come from
@@ -26,6 +27,7 @@ import html
 import importlib.util
 import os
 import re
+import threading
 import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -47,6 +49,9 @@ MAX_FILES = 12                  # per transfer, in the message
 
 _prev: dict[str, tuple[float, int]] = {}      # local file → (time, bytes written) at the last look
 _seedbox_cache: dict = {"t": 0.0, "torrents": [], "files": {}, "error": ""}
+_info_lock = threading.Lock()   # seedbox_info: one look at the seedbox at a time
+# one qBittorrent session kept between looks, and its /sync/maindata state (hash → full row)
+_session: dict = {"key": None, "sync": None, "cfg": None, "qb": None, "rid": 0, "rows": {}}
 _live: set = set()
 
 
@@ -63,7 +68,7 @@ def parse_transfer(argv: list[str]) -> dict | None:
         remote, local = pos[1], pos[2]
         if not local.startswith("/"):
             return None
-        rpath = remote.rsplit(":", 1)[-1] if ":" in remote else remote
+        rpath = _remote_path(remote)
         name = os.path.basename(rpath.rstrip("/")) or os.path.basename(local.rstrip("/"))
         local = local.rstrip("/")
         return {"tool": "rclone", "name": name, "local": local}
@@ -72,6 +77,26 @@ def parse_transfer(argv: list[str]) -> dict | None:
         name = os.path.basename(rpath)
         return {"tool": "rsync", "name": name, "local": os.path.join(pos[-1].rstrip("/"), name)}
     return None
+
+
+def _remote_path(remote: str) -> str:
+    """The path part of an rclone remote: ":sftp,host=…,key_file='…':/path" or "name:/path". The path
+    itself may hold a colon ("Title: Subtitle"), so it starts at the first colon after the remote's name
+    and options (outside their quotes), never at the last one."""
+    if ":" not in remote:
+        return remote
+    if not remote.startswith(":"):
+        return remote.split(":", 1)[1]
+    quote = ""
+    for i, ch in enumerate(remote[1:], 1):
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == ":":
+            return remote[i + 1:]
+    return remote
 
 
 def running_transfers() -> list[dict]:
@@ -118,19 +143,53 @@ def _sync_module():
     return mod
 
 
-def seedbox_info(names: list[str]) -> dict:
-    """{"torrents": [...], "files": {torrent name: {relative path: size}}, "error": str}. Cached."""
-    now = time.time()
-    if now - _seedbox_cache["t"] < SEEDBOX_CACHE_S and all(n in _seedbox_cache["files"] for n in names):
-        return _seedbox_cache
+def _client():
+    """(sync module, Config, Qbit) kept between looks; a new session when seedbox.env or the sync's
+    code changed (new settings, new login)."""
     try:
+        key = (os.path.getmtime(SEEDBOX_ENV), os.path.getmtime(os.path.join(SEEDBOX_DIR, "seedbox_sync.py")))
+    except OSError:
+        key = None
+    if _session["qb"] is None or key != _session["key"]:
         sync = _sync_module()
         cfg = sync.Config(SEEDBOX_ENV)
         if not cfg.qbit_url:
             raise RuntimeError("SEEDBOX_QBIT_URL isn't set in seedbox.env")
-        qb = sync.Qbit(cfg)
+        _session.update(key=key, sync=sync, cfg=cfg, qb=sync.Qbit(cfg), rid=0, rows={})
+    return _session["sync"], _session["cfg"], _session["qb"]
+
+
+def _torrents(qb) -> list[dict]:
+    """The seedbox's torrents. The first call logs in and gets them all; later calls only what changed
+    since (/sync/maindata with the last rid), merged into the rows kept here."""
+    if _session["rid"] == 0:
         qb.login()
-        torrents = qb.torrents()
+    data = qb.maindata(_session["rid"])
+    rows = {} if data.get("full_update") else _session["rows"]
+    for h, row in (data.get("torrents") or {}).items():
+        if isinstance(row, dict):
+            rows[h] = {**rows.get(h, {}), **row, "hash": h}
+    for h in data.get("torrents_removed") or []:
+        rows.pop(h, None)
+    _session.update(rid=int(data.get("rid") or 0), rows=rows)
+    return [dict(t) for t in rows.values()]
+
+
+def seedbox_info(names: list[str]) -> dict:
+    """{"torrents": [...], "files": {torrent name: {relative path: size}}, "error": str}. Cached.
+    One look at a time: two live views share the session and cache (before, one could break the
+    other's update and show "seedbox not reachable" for a while)."""
+    with _info_lock:
+        return _seedbox_info(names)
+
+
+def _seedbox_info(names: list[str]) -> dict:
+    now = time.time()
+    if now - _seedbox_cache["t"] < SEEDBOX_CACHE_S and all(n in _seedbox_cache["files"] for n in names):
+        return _seedbox_cache
+    try:
+        sync, cfg, qb = _client()
+        torrents = _torrents(qb)
         files = dict(_seedbox_cache["files"]) if now - _seedbox_cache["t"] < SEEDBOX_CACHE_S else {}
         import json, urllib.parse
         for t in torrents:
@@ -138,15 +197,27 @@ def seedbox_info(names: list[str]) -> dict:
             t["_name"] = name
             if name in names and name not in files:
                 fl = json.loads(qb._req("/api/v2/torrents/files?" + urllib.parse.urlencode({"hash": t["hash"]})))
+                pick = getattr(sync, "files_to_copy", None)   # a movie or show: what the sync leaves out isn't "to come"
+                only = pick(cfg, t, fl) if pick else None
+                if only is not None:
+                    files[name] = {f["path"]: f["size"] for f in only}
+                    continue
                 # file names start with the torrent's folder; strip it so they match the local layout
                 files[name] = {f["name"].split("/", 1)[1] if "/" in f["name"] else f["name"]: int(f.get("size") or 0)
                                for f in fl if int(f.get("priority", 1)) != 0}
         st = sync.load_state()
         synced = set((st.get("synced") or {}).keys())
+        refused = st.get("refused") or {}
         for t in torrents:
             t["_synced"] = t["hash"] in synced or "synced" in sync.tags_of(t)
+            # seed-only (e.g. /hunt's pt-hunt) or no destination: the sync never copies it, so it isn't "waiting";
+            # nor is one it refused (a program in it, no video) while it stays in that category
+            no = refused.get(t["hash"])
+            t["_no_copy"] = not sync.dest_for(cfg, t) or bool(
+                isinstance(no, dict) and no.get("category", "") == (t.get("category") or ""))
         _seedbox_cache.update(t=now, torrents=torrents, files=files, error="")
     except Exception as e:  # noqa: BLE001 — the view still shows local progress
+        _session.update(qb=None, rid=0, rows={})     # start over with a new login next time
         _seedbox_cache.update(t=now, error=f"{type(e).__name__}: {str(e)[:120]}")
     return _seedbox_cache
 
@@ -194,7 +265,7 @@ def snapshot() -> dict:
     copying = {t["name"] for t in transfers}
     waiting, downloading = [], []
     for t in info.get("torrents", []):
-        if t.get("_name") in copying or t.get("_synced"):
+        if t.get("_name") in copying or t.get("_synced") or t.get("_no_copy"):
             continue
         if float(t.get("progress") or 0) >= 1:
             waiting.append({"name": t.get("_name") or t.get("name"), "size": int(t.get("size") or 0)})
@@ -258,17 +329,28 @@ def render(snap: dict, live_left: int = 0) -> tuple[str, InlineKeyboardMarkup]:
     lines = [f"📤 <b>Seedbox → Pi</b> · {time.strftime('%H:%M:%S', time.localtime(snap['at']))}"]
     trs = snap["transfers"]
     if not trs:
-        lines += ["", "😴 Nothing is being copied right now. The sync checks the seedbox every 10 minutes."]
+        lines += ["", "😴 Nothing is being copied right now. A copy starts within seconds of a download finishing."]
+    if trs:                                          # on top: everything being copied, as one bar
+        done, total = sum(t["done"] for t in trs), sum(t["total"] for t in trs)
+        rates = [t["rate"] for t in trs if t.get("rate")]
+        rate = sum(rates) if rates else None
+        pct = done / total * 100 if total else 0
+        spd = f" · ⚡ {_gb(rate)}/s" if rate else ""
+        left = f" · ⏳ {_dur((total - done) / rate)} left" if rate and total > done else ""
+        count = sum(len(t["files"]) for t in trs)
+        lines += ["", f"📦 <b>Total</b> · {count} file{'s' if count != 1 else ''}",
+                  f"<code>{_bar(done, total, 12)}</code> <b>{pct:.0f}%</b> · {_gb(done)} of {_gb(total)}{spd}{left}"]
     for tr in trs:
-        pct = tr["done"] / tr["total"] * 100 if tr["total"] else 0
-        head = f"\n📤 <b>{html.escape(_shown(tr['name'])[:70])}</b>"
-        spd = f" · ⚡ {_gb(tr['rate'])}/s" if tr.get("rate") else ""
-        left = (f" · ⏳ {_dur((tr['total'] - tr['done']) / tr['rate'])} left"
-                if tr.get("rate") and tr["total"] > tr["done"] else "")
-        lines += [head, f"<code>{_bar(tr['done'], tr['total'], 12)}</code> <b>{pct:.0f}%</b> · "
-                        f"{_gb(tr['done'])} of {_gb(tr['total'])}{spd}{left}"]
+        lines.append("")
+        if len(tr["files"]) > 1:                     # a folder: its name once, then each file
+            pct = tr["done"] / tr["total"] * 100 if tr["total"] else 0
+            lines.append(f"📁 <b>{html.escape(_shown(tr['name'])[:70])}</b> · {pct:.0f}% · "
+                         f"{_gb(tr['done'])} of {_gb(tr['total'])}")
         files = tr["files"]
-        labels = [_short(f["name"]) for f in files]
+        if len(files) == 1:                          # one file: its own name, not just "S04E10"
+            labels = [_shown(os.path.basename(files[0]["name"]))[:60]]
+        else:
+            labels = [_short(f["name"]) for f in files]
         for f, label in zip(files, labels):   # two files with one label: show their real names
             f["_label"] = label if labels.count(label) == 1 else os.path.basename(f["name"])[:60]
         for f in files[:MAX_FILES]:

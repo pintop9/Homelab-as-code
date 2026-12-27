@@ -5,7 +5,7 @@ Every AVAIL_ALERT_INTERVAL seconds (default 120, 0 = off) the bot runs the same 
 /services (availability.py) and compares them with the last round:
 
   🔴 down      a service failed AVAIL_ALERT_CONFIRM checks in a row (default 2, so a quick
-               restart, a deploy or Watchtower's nightly recreate doesn't alert)
+               restart or a deploy doesn't alert)
   🟢 back up   a service that was reported down answers again (with how long it was down)
 
 Everything that changed in one round goes in one message. Only "down" counts: a container
@@ -48,6 +48,8 @@ import html
 import json
 import os
 import time
+
+import statefile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(HERE, "avail_alert_state.json")
@@ -263,10 +265,7 @@ def load_state(path: str = "") -> dict:
 def save_state(state: dict, path: str = "") -> None:
     path = path or STATE_FILE
     try:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(state, fh)
-        os.replace(tmp, path)
+        statefile.write_json(path, state)   # only when it changed
     except OSError as e:
         print(f"[avail_alerts] can't save state: {e}")
 

@@ -57,6 +57,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
 
+import statefile
 import torrent2 as torrent
 
 
@@ -213,10 +214,7 @@ def save_state(st: dict) -> None:
     if len(handled) > _KEEP_HANDLED:
         keep = sorted(handled.items(), key=lambda kv: kv[1].get("at", 0))[-_KEEP_HANDLED:]
         st["handled"] = dict(keep)
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(st, f, indent=1)
-    os.replace(tmp, STATE_FILE)
+    statefile.write_json(STATE_FILE, st, indent=1)   # only when it changed
 
 
 # ---------------------------------------------------------------- one round
@@ -332,8 +330,8 @@ def report(res: dict) -> tuple[str, InlineKeyboardMarkup | None]:
 
 
 async def _job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not torrent.qbit_is_configured():
-        return
+    if not torrent.qbit_is_configured() or torrent.pi_qbit_parked():
+        return            # not set up, or off on purpose (/schedule): no torrents to sort
     try:
         res = await asyncio.to_thread(sort_round)
     except Exception as e:  # noqa: BLE001 — qBittorrent down: try next round
@@ -347,6 +345,11 @@ async def _job(context: ContextTypes.DEFAULT_TYPE) -> None:
             await context.bot.send_message(OWNER_ID, text, parse_mode="HTML", reply_markup=kb)
         except TelegramError as e:
             print(f"[library-sort] message failed: {e}")
+
+
+# Seedbox only: nothing lands in a default folder on the Pi, so there is nothing to sort.
+SEEDBOX_ONLY_TEXT = ("📂 <b>Library sort</b>\n\nNot needed with the seedbox: its sync puts each download "
+                     "into Movies or Shows by its category.")
 
 
 def status_text() -> str:
@@ -376,6 +379,9 @@ def _owner(update: Update) -> bool:
 async def librarysort_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _owner(update):
         return
+    if torrent.seedbox_only():
+        await update.effective_message.reply_text(SEEDBOX_ONLY_TEXT, parse_mode="HTML")
+        return
     await update.effective_message.reply_text(status_text(), parse_mode="HTML", reply_markup=_kb())
 
 
@@ -386,6 +392,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     await q.answer()
     data = q.data or ""
+    if torrent.seedbox_only():      # a button on an older message
+        await q.message.reply_text(SEEDBOX_ONLY_TEXT, parse_mode="HTML")
+        return
     if data.startswith("ls:sw:"):
         try:
             ok, msg = await asyncio.to_thread(switch, data[6:])

@@ -30,6 +30,7 @@ spec:
     - One change at a time; verify before the next one.
     - Never run destructive commands (rm -rf, mkfs, dd, DROP, reboot, iptables -F,
       kubectl delete namespace) unless the user explicitly asked for exactly that.
+    - Never read or print a Secret, a kubeconfig or any other login.
     - Back up a config file (cp file file.bak-$(date +%s)) before editing it.
     - Prefer restarting a single service over rebooting a host.
     - Keep tool output focused: one check per call; don't dump huge files.
@@ -41,7 +42,6 @@ spec:
         tools:
           - k8s_get_resources
           - k8s_describe_resource
-          - k8s_get_resource_yaml
           - k8s_get_pod_logs
           - k8s_get_events
           - k8s_get_cluster_configuration
@@ -58,4 +58,5 @@ spec:
           - k8s_apply_manifest
           - k8s_delete_resource
           - k8s_execute_command
+          - k8s_get_resource_yaml   # shows a Secret's value
         requireApproval: true

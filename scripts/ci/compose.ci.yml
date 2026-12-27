@@ -32,3 +32,8 @@ services:
     environment:
       JPW_SERVER_TOKENS: '{"plex-pi": "ci-only-dummy", "jellyfin-pi": "ci-only-dummy"}'
       JPW_DRYRUN: "true"
+  # No bot settings on a runner: no token, so it answers without ever calling GitHub (and the
+  # runner's checkout never shows it a real .env).
+  ci-runners:
+    volumes: !override
+      - ./monitoring/ci-runners/exporter.py:/app/exporter.py:ro

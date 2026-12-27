@@ -58,6 +58,8 @@ WATCHLIST_SEEN_FILE = _env("WATCHLIST_SEEN_FILE", "watch_list_seen.json")   # RS
 RSS_FEED_URL = _env("EPISODEFEED_RSS_URL", "")
 POLL_MINUTES = max(5, int(_env("WATCH_POLL_MINUTES", "30")))
 GRACE_MINUTES = int(_env("WATCH_GRACE_MINUTES", "30"))     # wait after airing before searching
+# A release uploaded this long before its episode aired is a fake (real ones appear hours before at most)
+EARLY_HOURS = float(_env("WATCH_EARLY_HOURS") or "24")   # empty in .env = the default
 MIN_SEEDERS = int(_env("WATCH_MIN_SEEDERS", "3"))         # fresh episodes have few seeders
 MAX_TRIES = int(_env("WATCH_MAX_TRIES", "96"))            # ≈2 days at 30-min polls
 PER_SHOW_PER_POLL = int(_env("WATCH_MAX_PER_POLL", "3"))
@@ -288,7 +290,17 @@ def _search_title(name: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", (name or "").replace("'", ""))).strip()
 
 
-async def _grab_episode(show: dict, season: int, number: int) -> dict | None:
+def drop_too_early(results: list[dict], airstamp: str) -> list[dict]:
+    """Without the releases uploaded before the episode can have existed. On 2026-12-25 the pick with the most
+    seeders was a virus uploaded three days before the episode aired. No upload date or air time: kept."""
+    aired = _ts(airstamp or "")
+    if not aired:
+        return results
+    first = aired - EARLY_HOURS * 3600
+    return [r for r in results if not r.get("published") or float(r["published"]) >= first]
+
+
+async def _grab_episode(show: dict, season: int, number: int, airstamp: str = "") -> dict | None:
     """Search Jackett for one episode and send the best hit to qBittorrent.
     Returns the chosen result dict, or None if nothing suitable was found."""
     title = _search_title(show["name"])
@@ -300,6 +312,10 @@ async def _grab_episode(show: dict, season: int, number: int) -> dict | None:
     parsed = {"title": title, "season": season, "episode": number,
               "quality": show.get("quality") or "any"}
     results = torrent._filter_and_sort(search.results_so_far(), parsed, min_seeders=MIN_SEEDERS)
+    found = len(results)
+    results = drop_too_early(results, airstamp)
+    if len(results) < found:
+        print(f"[watch] {show['name']} {key.upper()}: {found - len(results)} release(s) uploaded before it aired, left out")
     if not results:
         return None
     results = rank_for_follow(results, show.get("quality") or "any")
@@ -370,7 +386,7 @@ async def check_show(show: dict, limit: int | None = None) -> dict:
     for e in _wanted(show, eps)[:(PER_SHOW_PER_POLL if limit is None else limit)]:
         key = _ep_key(e["season"], e["number"])
         try:
-            best = await _grab_episode(show, e["season"], e["number"])
+            best = await _grab_episode(show, e["season"], e["number"], e.get("airstamp") or "")
         except Exception as ex:
             out["error"] = f"{key.upper()}: {ex}"
             best = None
@@ -534,7 +550,7 @@ async def _catch_up(bot, chat_id: int, tid: int, quality: str, do_follow: bool) 
                     tmp = {"name": name, "quality": quality}
                     okc = 0
                     for e in season_eps:
-                        if await _grab_episode(tmp, e["season"], e["number"]):
+                        if await _grab_episode(tmp, e["season"], e["number"], e.get("airstamp") or ""):
                             okc += 1
                             got_keys.append(_ep_key(e["season"], e["number"]))
                     if okc < len([e for e in _aired(eps) if e["season"] == sn]):
@@ -555,7 +571,7 @@ async def _catch_up(bot, chat_id: int, tid: int, quality: str, do_follow: bool) 
                         tmp = {"name": name, "quality": quality}
                         okc = 0
                         for e in plan["current_eps"]:
-                            if await _grab_episode(tmp, e["season"], e["number"]):
+                            if await _grab_episode(tmp, e["season"], e["number"], e.get("airstamp") or ""):
                                 okc += 1
                     total = len(plan["current_eps"])
                     it["st"] = "ok" if okc == total else ("eps" if okc else "miss")
@@ -673,7 +689,7 @@ _POLL_LOCK = asyncio.Lock()
 
 async def poll_all(only_id: str | None = None) -> dict:
     """Run one check over all (or one) followed shows."""
-    if not torrent.qbit_is_configured():
+    if not torrent.downloads_ready():
         return {"ok": False, "error": "qBittorrent is not configured", "grabbed": [], "gave_up": []}
     if _POLL_LOCK.locked():
         return {"ok": False, "error": "a check is already running", "grabbed": [], "gave_up": []}

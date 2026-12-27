@@ -16,7 +16,7 @@
 #     (--remove keeps the saves)
 #
 #  Then on the PC: pc/install-ansible-windows.ps1 (Windows) / pc/install-ansible-linux.sh
-#  (Pop!_OS). Both need /pc set up first (pc/install-windows.ps1, pc/install-linux.sh).
+#  (Omarchy). Both need /pc set up first (pc/install-windows.ps1, pc/install-linux.sh).
 # ==============================================================================
 set -euo pipefail
 [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]] || { echo "Run with sudo as your normal user: sudo bash $0"; exit 1; }
@@ -149,6 +149,6 @@ echo "  $(cut -d= -f2- "$ENVF")"
 echo
 echo "Next, on the PC (after /pc's own installer):"
 echo "  Windows, PowerShell as Administrator:  powershell -ExecutionPolicy Bypass -File pc\\install-ansible-windows.ps1"
-echo "  Pop!_OS:                               sudo bash pc/install-ansible-linux.sh"
+echo "  Omarchy:                               sudo bash pc/install-ansible-linux.sh"
 echo "Handheld save backups (once muOS is on it): handheld/README.md"
 echo "Logs: journalctl -u $UNIT -f"

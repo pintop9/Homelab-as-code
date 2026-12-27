@@ -228,6 +228,7 @@ FIXES = {
     "ollama": "start the 'Hermes Ollama' task on Windows",
     "relay": "restart the relay (hermes-ollama-relay)",
     "redirect": "restart the bridge redirect (hermes-ollama-redirect)",
+    "host": "restart Ollama (systemctl restart ollama)",
 }
 HEAL_SOCKET = "/run/hermes-heal.sock"
 NOT_INSTALLED = ("the fixer isn't installed on the PC (once, in WSL from the repo folder: "

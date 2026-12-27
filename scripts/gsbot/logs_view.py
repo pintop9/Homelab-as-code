@@ -354,7 +354,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     elif action == "R":
         await q.answer("Restarting…")
         import autodiag
-        ok, msg = await asyncio.to_thread(autodiag.restart_container, name)
+        ok, msg = await asyncio.to_thread(autodiag.restart_container, name, media=(host == "media"))
         await q.message.reply_text(html.escape(msg), parse_mode="HTML")
         c = await asyncio.to_thread(find, host, name) or c
         text, kb = await asyncio.to_thread(log_screen, c, "c")

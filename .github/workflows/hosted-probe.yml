@@ -3,9 +3,6 @@
 # costs nothing; once this one runs, the switch sets HOSTED_CI=on and starts the waiting runs again.
 name: GitHub runners probe
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  workflow_dispatch:
 on:
   workflow_dispatch:   # by hand only, in the public copy
 

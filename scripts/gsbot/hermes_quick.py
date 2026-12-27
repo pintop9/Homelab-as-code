@@ -8,6 +8,9 @@ Every other ask of the owner's ends with "/think": qwen3 follows the newest swit
 an earlier "/no_think" stays in it, so troubleshooting ("sonarr keeps crashing", "why is it slow?")
 after a quick ask still gets the full reasoning.
 
+qwen3.5 (Hermes since 2026-12-19) has no soft switch: hermes/think-switch, the proxy in front of
+Ollama for Hermes, removes the mark and sends a "/no_think" ask with Ollama's "think": false.
+
 Pure and standard library only: the bot (hermes.py) and hermes/evals/run_evals.py both use it.
 """
 from __future__ import annotations
@@ -26,7 +29,8 @@ _HARD = re.compile(
     r"leak\w*|wrong|problems?|issue with|not working|doesn'?t|won'?t|can'?t|cannot|keeps?|again|"
     r"investigate|debug\w*|diagnos\w*|troubleshoot\w*|should|better|best|recommend\w*|vs|versus|"
     r"pick|compare|explain|install\w*|update it|upgrade\w*|config\w*|set ?up|change|"
-    r"is it|safe\w*|idea|worth|good|bad|risk\w*|(ok|okay|fine) to|can i|turn|leave|keep)\b",
+    r"is it|safe\w*|idea|worth|good|bad|risk\w*|(ok|okay|fine) to|can i|turn|leave|keep)\b"
+    r"|warum|hängt|langsam|kaputt|fehler|reparier|neustart",
     re.I)
 
 # The quick routes, matched against the whole ask (lowercase, end punctuation dropped). Most mirror
@@ -55,6 +59,10 @@ _QUICK = [re.compile(p, re.I) for p in (
     r"is (any|a) (disk|drive) (getting |almost )?full",
     r"(how much )?(disk|free) space( is)?( left)?( on the pi)?",
     r"what do you remember about [\w .:'-]{1,40}",
+    r"wie geht es( dem pi)?",
+    r"wie geht's",
+    r"hilfe",
+    r"wer bist du",
 )]
 
 

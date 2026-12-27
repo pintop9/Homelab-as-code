@@ -29,7 +29,7 @@ class SiteTags(unittest.TestCase):
                 self.assertEqual(renamer.strip_foreign(raw), want)
 
     def test_shown_name_keeps_other_scripts_and_never_empties(self):
-        self.assertEqual(renamer.shown_name("www.uindex.com - 你好 2021"), "你好 2021")
+        self.assertEqual(renamer.shown_name("www.uindex.com - Grüße 2021"), "Grüße 2021")
         self.assertEqual(renamer.shown_name("www.uindex.com"), "www.uindex.com")
 
     def test_parse_movie_from_uindex_name(self):

@@ -10,9 +10,19 @@ import menu
 BOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# Starting the whole bot in the simulator takes well under a minute on an idle Pi. On 2026-12-23 it
+# took over 300 s at a load of 17 and failed this file for a PR that hadn't touched it. The tests now
+# run first in line (pitests.slice), and the limit is doubled for the day they don't.
+SIM_TIMEOUT = int(os.environ.get("TGSIM_TEST_TIMEOUT") or 600)
+
+
 def _sim(*steps):
-    p = subprocess.run([sys.executable, os.path.join(BOT_DIR, "tgsim.py"), "--json", "--real", *steps],
-                       capture_output=True, text=True, timeout=300)
+    try:
+        p = subprocess.run([sys.executable, os.path.join(BOT_DIR, "tgsim.py"), "--json", "--real", *steps],
+                           capture_output=True, text=True, timeout=SIM_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"the bot didn't start in the simulator within {SIM_TIMEOUT} s: the machine "
+                             "is overloaded (check its load), or the bot hangs at start") from None
     return p.returncode, json.loads(p.stdout)
 
 

@@ -1,0 +1,54 @@
+# The deploy's Pi-hole gate end to end, on GitHub's runners: scripts/ci/tests/test-pi-deploy-pihole.sh runs
+# the REAL scripts/pi-deploy.sh against a temp clone with real Docker and checks that a good Pi-hole change
+# is tested and swapped in, a broken one keeps the live Pi-hole, and DNS failing after the swap rolls back.
+#
+# Why not on the Pi or the PC: the test runs the PR's own deploy script with Docker (Docker access is root),
+# and it needs ports 53 and 8053 and a container named pihole, which belong to the live Pi-hole on the Pi.
+# The self-hosted runners have no Docker on purpose. GitHub's runner is a throwaway VM, so neither matters.
+#
+# Only PRs that change the deploy script or the Pi-hole scripts start it (~10 min of GitHub's free minutes
+# each); no AI is used. While GitHub refuses its runners for billing (repo variable HOSTED_CI=off, set by
+# scripts/ci_switch.py on the Pi) the job is skipped. A failure blocks the gate's auto-merge like any check.
+name: Pi-hole deploy test
+
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions:
+  contents: read
+
+# one group per PR: a new push replaces that PR's older run
+concurrency:
+  group: pihole-deploy-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy-pihole:
+    if: ${{ vars.HOSTED_CI != 'off' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Ubuntu's own DNS stub holds 127.0.0.53:53, and the test needs port 53 for the Pi-hole it deploys.
+      # The VM is thrown away after the job, so turning the stub off here changes nothing that lasts.
+      - name: Free port 53 (Ubuntu's DNS stub off)
+        run: |
+          sudo mkdir -p /etc/systemd/resolved.conf.d
+          printf '[Resolve]\nDNSStubListener=no\n' | sudo tee /etc/systemd/resolved.conf.d/ci-no-stub.conf >/dev/null
+          sudo ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+          sudo systemctl restart systemd-resolved
+          command -v dig >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq dnsutils; }
+
+      # The test pulls nothing: the Pi-hole images it and docker-compose.yml name, fetched here
+      - name: Pi-hole images
+        run: |
+          imgs=$( { sed -n 's/^BASE_IMAGE=//p' scripts/ci/tests/test-pi-deploy-pihole.sh
+                    sed -n 's/^ *image: *\(pihole\/pihole:[^ #]*\).*/\1/p' docker-compose.yml; } | sort -u)
+          [ -n "$imgs" ] || { echo "::error::no Pi-hole image found in the test or docker-compose.yml"; exit 1; }
+          for i in $imgs; do docker pull -q "$i"; done
+
+      - name: Deploy's Pi-hole gate, end to end
+        run: bash scripts/ci/tests/test-pi-deploy-pihole.sh

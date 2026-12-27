@@ -196,25 +196,34 @@ class Callers(unittest.TestCase):
 
     def test_plex_check_uses_the_socket(self):
         import gsbot2
-        with mock.patch.object(autodiag, "container_running", return_value=True), \
+        with mock.patch.object(autodiag, "container_state", return_value=(True, "bbb")), \
                 mock.patch.object(gsbot2, "run_command") as cli:
             self.assertTrue(gsbot2.is_plex_up())
+            self.assertEqual(gsbot2.plex_status(), (True, "bbb"))
         cli.assert_not_called()
 
     def test_plex_check_falls_back_to_the_cli(self):
         import gsbot2
-        with mock.patch.object(autodiag, "container_running", return_value=None), \
-                mock.patch.object(gsbot2, "run_command", return_value="false") as cli:
+        with mock.patch.object(autodiag, "container_state", return_value=None), \
+                mock.patch.object(gsbot2, "run_command", return_value="false abc") as cli:
             self.assertFalse(gsbot2.is_plex_up())
         self.assertIn("inspect", cli.call_args.args[0])
+        self.assertIn(".Id", cli.call_args.args[0])
 
     def test_plex_on_the_media_pc_uses_the_cli(self):
         import gsbot2
         with mock.patch("media_host.on_media", return_value=True), \
-                mock.patch.object(autodiag, "container_running") as sock, \
-                mock.patch.object(gsbot2, "run_command", return_value="true"):
-            self.assertTrue(gsbot2.is_plex_up())
+                mock.patch.object(autodiag, "container_state") as sock, \
+                mock.patch.object(gsbot2, "run_command", return_value="true abc\n"):
+            self.assertEqual(gsbot2.plex_status(), (True, "abc"))
         sock.assert_not_called()
+
+    def test_plex_cli_answer_that_isnt_a_state_is_unknown(self):
+        import gsbot2
+        with mock.patch.object(autodiag, "container_state", return_value=None):
+            for raw, want in (("[TIMEOUT]", (None, "")), ("", (None, "")), ("true", (True, ""))):
+                with mock.patch.object(gsbot2, "run_command", return_value=raw):
+                    self.assertEqual(gsbot2.plex_status(), want, raw)
 
     def test_container_running_from_the_socket(self):
         with mock.patch.object(docker_api, "inspect", return_value=CONTAINERS["bbb"]):

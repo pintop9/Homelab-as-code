@@ -2,8 +2,9 @@
 """Check that helm/pi-stack/values.yaml still matches docker-compose.yml.
 
 Per service: present in both, same image, same role, same host folders → container
-paths, same ports, same memory limit, a probe where compose has a healthcheck, and
-allowPrivilegeEscalation off where compose has no-new-privileges. Exits 1 with a list of differences.
+paths (read-only where compose says :ro), same ports, same memory limit, a probe where compose
+has a healthcheck, allowPrivilegeEscalation off where compose has no-new-privileges, and the
+same dropped capabilities. Exits 1 with a list of differences.
 Run from the repo root:  python3 helm/pi-stack/ci/check-compose-sync.py
 """
 import re
@@ -14,9 +15,12 @@ import yaml
 PROFILE_TO_ROLE = {"media": "mediaServer", "remote": "remote", "downloader": "downloader",
                    "vpn": "vpn", "dns": "dns", "hermes": "aiMemory",
                    "watchsync": "watchSync"}
-NOT_IN_CHART = {"watchtower"}          # Kubernetes doesn't let a container update others
+# Monitoring is Docker-specific (it reads Docker's API); a cluster uses kube-prometheus-stack.
+NOT_IN_CHART = {"victoriametrics", "grafana", "node-exporter", "docker-stats", "socket-proxy-ro", "ci-runners", "seedbox-exporter",
+                "uplink-exporter", "status-page"}
 # compose paths the chart replaces on purpose (relative to the repo → emptyDir / ConfigMap)
-RELATIVE_OK = {("gluetun", "/gluetun"), ("qbittorrent", "/custom-cont-init.d")}
+RELATIVE_OK = {("gluetun", "/gluetun"), ("qbittorrent", "/custom-cont-init.d"), ("sonarr", "/custom-cont-init.d"),
+               ("radarr", "/custom-cont-init.d"), ("bazarr", "/custom-cont-init.d")}
 
 
 def mem_bytes(v) -> int:
@@ -63,11 +67,13 @@ def main() -> int:
                 continue
             if src == "/var/run/docker.sock":
                 continue
-            cv.add((src, dst, "rslave" in parts[2:] if len(parts) > 2 else False))
-        av = {(v["hostPath"], v["mountPath"], v.get("propagation") == "HostToContainer")
+            opts = parts[2].split(",") if len(parts) > 2 else []
+            cv.add((src, dst, "rslave" in opts, "ro" in opts))
+        av = {(v["hostPath"], v["mountPath"], v.get("propagation") == "HostToContainer", bool(v.get("readOnly")))
               for v in a.get("volumes") or []}
         for x in sorted(cv - av):
-            errors.append(f"{name}: compose folder {x[0]} → {x[1]}{' (rslave)' if x[2] else ''} missing in chart")
+            errors.append(f"{name}: compose folder {x[0]} → {x[1]}{' (rslave)' if x[2] else ''}"
+                          f"{' (read-only)' if x[3] else ''} missing in chart")
         for x in sorted(av - cv):
             errors.append(f"{name}: chart folder {x[0]} → {x[1]} not in compose")
 
@@ -99,6 +105,9 @@ def main() -> int:
             if nnp == bool(a.get("allowPrivilegeEscalation")):
                 errors.append(f"{name}: compose no-new-privileges {'on' if nnp else 'off'}, "
                               f"chart allowPrivilegeEscalation {bool(a.get('allowPrivilegeEscalation'))}")
+            cdrop, adrop = set(c.get("cap_drop") or []), set(a.get("capDrop") or [])
+            if cdrop != adrop:
+                errors.append(f"{name}: cap_drop {sorted(cdrop)} (compose) ≠ capDrop {sorted(adrop)} (chart)")
 
         limit = ((a.get("resources") or {}).get("limits") or {}).get("memory")
         if c.get("mem_limit") and mem_bytes(c["mem_limit"]) != mem_bytes(limit):
@@ -113,7 +122,7 @@ def main() -> int:
         print("✘ helm/pi-stack is out of sync with docker-compose.yml:")
         print("\n".join(f"  • {e}" for e in errors))
         return 1
-    print(f"✔ helm/pi-stack matches docker-compose.yml ({len(want)} services, watchtower excluded)")
+    print(f"✔ helm/pi-stack matches docker-compose.yml ({len(want)} services; monitoring excluded)")
     return 0
 
 

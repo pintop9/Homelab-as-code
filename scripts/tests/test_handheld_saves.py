@@ -10,9 +10,11 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -182,6 +184,18 @@ class ServerTest(_Server):
         self.assertEqual(self.sent, ["💾 Handheld saves (rg40xxh): 3 new, 5 already backed up"])
         self.assertEqual(self.post("/api/saves/done", b'{"new": "x"}', {"X-Token": TOKEN})[0], 400)
 
+    def raw(self, request: bytes) -> bytes:
+        host, port = self.httpd.server_address[:2]
+        with socket.create_connection((host, port), timeout=5) as s:
+            s.sendall(request)
+            return s.recv(200)   # a hang (the old bug) raises socket.timeout here
+
+    def test_negative_content_length_is_refused_not_waited_on(self) -> None:
+        for path in ("/api/saves/done", "/api/saves/upload", "/api/run"):
+            answer = self.raw(f"POST {path} HTTP/1.1\r\nHost: pi\r\nX-Token: {TOKEN}\r\n"
+                              f"X-Save-Path: {enc('file/a/b.srm')}\r\nContent-Length: -1\r\n\r\n{{}}".encode())
+            self.assertRegex(answer, rb"^HTTP/1\.[01] 4(00|11) ", path)
+
 
 @unittest.skipUnless(shutil.which("sh") and shutil.which("curl") and shutil.which("od"),
                      "needs sh, curl and od")
@@ -189,9 +203,13 @@ class ClientTest(_Server):
     """handheld/save-backup.sh against the real handler, with a fake /run/muos/storage/save."""
 
     def run_client(self, http: str = "curl") -> subprocess.CompletedProcess:
+        return subprocess.run(["sh", str(CLIENT)], env=self.client_env(http), capture_output=True, text=True,
+                              timeout=60)
+
+    def client_env(self, http: str = "curl", url: str = "") -> dict:
         work = Path(self.tmp.name)
         conf = work / "save-backup.conf"
-        conf.write_text(f"PI_URL={self.base}/\nPI_TOKEN={TOKEN}\nDEVICE=rg40xxh\nSAVE_ROOT={work / 'save'}\n")
+        conf.write_text(f"PI_URL={url or self.base}/\nPI_TOKEN={TOKEN}\nDEVICE=rg40xxh\nSAVE_ROOT={work / 'save'}\n")
         env = dict(os.environ, SAVE_BACKUP_CONF=str(conf), SAVE_BACKUP_SENT=str(work / "sent"),
                    TMPDIR=str(work))
         env.pop("http_proxy", None)
@@ -205,7 +223,7 @@ class ClientTest(_Server):
                 if not (bin_dir / tool).exists() and shutil.which(tool):
                     (bin_dir / tool).symlink_to(shutil.which(tool))
             env["PATH"] = str(bin_dir)
-        return subprocess.run(["sh", str(CLIENT)], env=env, capture_output=True, text=True, timeout=60)
+        return env
 
     def make_saves(self) -> Path:
         save = Path(self.tmp.name) / "save"
@@ -254,6 +272,45 @@ class ClientTest(_Server):
         self.assertIn("failed 2", r.stdout)
         r = self.run_client()   # nothing was marked as sent, so it all goes now
         self.assertIn("new 2", r.stdout)
+
+    def test_no_expect_100_continue(self) -> None:
+        """curl asks "Expect: 100-continue" for bodies over 1 MB; the Pi never answers it, so each such
+        save cost a 1 s wait. The script turns it off."""
+        seen: list[str | None] = []
+        handler = self.httpd.RequestHandlerClass
+
+        class Recording(handler):
+            def do_POST(self) -> None:
+                seen.append(self.headers.get("Expect"))
+                super().do_POST()
+
+        self.httpd.RequestHandlerClass = Recording
+        save = self.make_saves()
+        (save / "state" / "PCSX-ReARMed" / "Big.state").write_bytes(b"s" * (2 << 20))
+        r = self.run_client()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("new 3", r.stdout)
+        self.assertTrue(seen)
+        self.assertEqual([e for e in seen if e], [])
+
+    def test_stops_on_term(self) -> None:
+        """A shutdown's TERM ends the script (it used to clean up and then carry on with the loop)."""
+        self.make_saves()
+        # /health answers 404 under this prefix, so the script sits in its 6 x 5 s wait for the Pi
+        p = subprocess.Popen(["sh", str(CLIENT)], env=self.client_env(url=self.base + "/no-pi"),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(1)
+        p.terminate()
+        try:
+            p.wait(timeout=12)   # the 5 s sleep in progress finishes, then it exits
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            self.fail("save-backup.sh kept going after TERM")
+        finally:
+            p.stdout.close()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse((Path(self.tmp.name) / "save-backup.lock").exists())
 
     @unittest.skipUnless(shutil.which("wget"), "needs wget")
     def test_wget_when_there_is_no_curl(self) -> None:

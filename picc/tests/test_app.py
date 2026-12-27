@@ -180,7 +180,7 @@ class Screen(unittest.IsolatedAsyncioTestCase):
             await pilot.press("2")
             self.assertEqual(app.query_one(TabbedContent).active, "containers")
             table = app.query_one("#pane-containers", ListPane).table
-            self.assertEqual(table.row_count, 13)
+            self.assertEqual(table.row_count, 12)
 
             # "/" searches the current tab
             await pilot.press("slash")
@@ -191,7 +191,7 @@ class Screen(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             await pilot.pause(0.1)
             self.assertEqual(app.query_one("#pane-containers", ListPane).query_one(Input).value, "")
-            self.assertEqual(table.row_count, 13)
+            self.assertEqual(table.row_count, 12)
 
             # details pane fills in for the highlighted row
             await pilot.pause(0.8)
@@ -411,6 +411,15 @@ class Actions(unittest.IsolatedAsyncioTestCase):
             await pilot.press("q")
             await pilot.pause(0.1)
         self.assertFalse(app.is_running)
+
+    async def test_a_refresh_that_comes_due_while_closing_does_nothing(self):
+        """An action sets a refresh for 1 s later. When picc closed in that second, it crashed
+        ("No screens on stack"); on a busy Pi that also failed the Pi-hole tab's test."""
+        app = CommandCenter(DemoSource(seed=1), refresh_s=60)
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+        self.assertEqual(app.screen_stack, [])
+        app.action_refresh()
 
     async def test_go_to_a_hidden_or_filtered_owner(self):
         app = CommandCenter(DemoSource(seed=1), refresh_s=60)

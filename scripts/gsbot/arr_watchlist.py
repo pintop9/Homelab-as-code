@@ -34,7 +34,7 @@ they tie with freeleech and still win on priority. A profile that upgrades by cu
 yourself (not 0) is kept.
 
 Env
-  PLEX_TOKEN                the same token /plexcheck uses (its account's watchlist is read)
+  PLEX_TOKEN                the same token /mediacheck uses (its account's watchlist is read)
   RADARR_URL / SONARR_URL   default http://127.0.0.1:7878 / :8989
   RADARR_API_KEY / SONARR_API_KEY   default: read from ARR_APPDATA/<app>/config/config.xml
   ARR_APPDATA               default /mnt/HDD/appdata
@@ -58,6 +58,8 @@ import time
 import urllib.error
 import urllib.request
 
+import freezeguard
+import statefile
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
@@ -118,10 +120,7 @@ def load_state() -> dict:
 
 
 def save_state(st: dict) -> None:
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(st, f)
-    os.replace(tmp, STATE_FILE)
+    statefile.write_json(STATE_FILE, st)   # only when it changed
 
 
 # =============================================================
@@ -229,6 +228,8 @@ def _qbit_categories(app_cfgs: list[dict]) -> str:
     two apps and qBittorrent all see the same way. Best-effort."""
     try:
         import torrent2
+        if torrent2.seedbox_only():     # no qBittorrent on the Pi to add categories to
+            return ""
         qb = torrent2._get_qbit()
         qb._ensure_login()
         st, body = qb._call("/api/v2/torrents/categories")
@@ -288,8 +289,9 @@ def setup_app(app: str, indexers: dict[str, str]) -> list[str]:
         out.append(f"root folder {root}")
     # qBittorrent
     clients = call(app, "/api/v3/downloadclient") or []
-    if not any(c.get("implementation") == "QBittorrent" for c in clients):
-        import torrent2
+    import torrent2
+    # (seedbox only: there is none on the Pi to add; the seedbox's client is set in the app itself)
+    if not any(c.get("implementation") == "QBittorrent" for c in clients) and not torrent2.seedbox_only():
         host, _, port = QBIT_HOST.partition(":")
         dc = pick_schema(call(app, "/api/v3/downloadclient/schema"), "QBittorrent")
         dc.update(name="qBittorrent", enable=True, priority=1)
@@ -575,18 +577,36 @@ async def sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     await check_new(context.bot)
 
 
-async def setup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Once per start: add what's missing and tell the owner if anything changed."""
+def setup_failed(text: str) -> bool:
+    """True when setup_all's text says an app or Jackett couldn't be reached or refused."""
+    return "⚠️ Jackett: " in text or any(f"{cfg['label']}: ❌" in text for cfg in APPS.values())
+
+
+async def setup_job(context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Once per start: add what's missing and tell the owner if anything changed. False = it (or its
+    message) failed: tried again, and not kept as the last setup."""
     text = await asyncio.to_thread(setup_all)
     st = load_state()
-    if text != st.get("last_setup") and OWNER_ID and ("added" in text or "❌" in text):
+    ok, sent = not setup_failed(text), True
+    news = st.get("setup_unsent") or ""       # what an earlier try added, its message lost
+    if text not in (st.get("last_setup"), st.get("setup_told")) and ("added" in text or "❌" in text):
+        news = text
+    if news and OWNER_ID:
         try:
             await context.bot.send_message(OWNER_ID, "📌 <b>Plex watchlist → Radarr/Sonarr</b>\n"
-                                           + html.escape(text), parse_mode="HTML")
-        except TelegramError:
-            pass
-    st["last_setup"] = text
+                                           + html.escape(news), parse_mode="HTML")
+            st["setup_told"] = news
+            st.pop("setup_unsent", None)
+        except TelegramError as e:
+            print(f"[arrwl] setup message failed: {e}")
+            sent = False
+            if "added" in news:
+                st["setup_unsent"] = news
+    if ok and sent:
+        st["last_setup"] = text
+        st.pop("setup_told", None)
     save_state(st)
+    return ok and sent
 
 
 # =============================================================
@@ -666,7 +686,7 @@ def register(app) -> None:
     if not (PLEX_TOKEN and app.job_queue):
         print("✅ /plexwl registered  (no setup: needs PLEX_TOKEN)")
         return
-    app.job_queue.run_once(setup_job, when=45, name="arr_watchlist_setup")
+    freezeguard.run_at_start(app.job_queue, setup_job, when=45, name="arr_watchlist_setup")
     if MINUTES > 0:
         app.job_queue.run_repeating(sync_job, interval=MINUTES * 60, first=120, name="arr_watchlist_sync")
     print(f"✅ /plexwl registered  (Plex watchlist via Radarr/Sonarr, sync every {MINUTES} min)")

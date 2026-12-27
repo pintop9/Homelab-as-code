@@ -2,7 +2,9 @@
 Run from hermes/ssh-mcp:  python -m unittest discover -s tests"""
 import asyncio
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -17,6 +19,46 @@ def run(**kw):
             patch.object(server, "_py_on", AsyncMock(return_value="py")) as py:
         out = asyncio.run(server.ssh_diagnose(**kw))
     return out, ro, py
+
+
+# A docker that knows one container, started at 21:30 UTC on 1 July 2027 (00:30 on 2 July in Germany)
+FAKE_DOCKER = '''#!/bin/bash
+case "$*" in
+  "ps -a"*) echo sonarr ;;
+  *"{{.State.StartedAt}}"*"{{"*) echo "BAD: the raw time is still in the format: $*" ;;
+  *"{{.State.StartedAt}}"*) echo 2027-07-01T21:30:00.123456789Z ;;
+  "inspect --format "*) echo "$3" ;;
+esac
+'''
+
+
+class LocalTimes(unittest.TestCase):
+    def sh(self, cmd):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "docker")
+            with open(exe, "w", encoding="utf-8") as f:
+                f.write(FAKE_DOCKER)
+            os.chmod(exe, 0o755)
+            env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "TZ": "Etc/UTC"}
+            return subprocess.run(["bash", "-c", cmd], env=env, capture_output=True, text=True, timeout=20).stdout
+
+    def test_a_containers_start_is_on_the_pis_clock(self):
+        for cmd in (server.CHECKS["container_health"], server.CHECKS["container_inspect"].replace("{container}", "sonarr"),
+                    server.STACK_CHECKS["images"], server.NET_CHECKS["tunnel"].split("curl")[0] + "true"):
+            out = self.sh(cmd)
+            self.assertIn("2027-07-02 00:30", out)
+            self.assertNotIn("BAD", out)
+            self.assertNotIn("21:30", out)
+
+    def test_restart_says_when_it_started(self):
+        sent = []
+
+        async def run_on(host, cmd, timeout=0):
+            sent.append(cmd)
+            return "[exit 0]"
+        with patch.object(server, "run_on", run_on):
+            asyncio.run(server.restart_container("pi", "sonarr"))
+        self.assertIn("started 2027-07-02 00:30:00", self.sh(sent[-1]))
 
 
 class DiagnoseTests(unittest.TestCase):

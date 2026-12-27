@@ -7,7 +7,12 @@ Every AUTODIAG_INTERVAL seconds it checks:
               answers (a crashed mergerfs pool says "Transport endpoint is not
               connected" even though it still looks mounted)
   Containers  every container with a restart policy (unless-stopped / always /
-              on-failure) is running and not crash-looping
+              on-failure) is running and not crash-looping (2+ restarts since the
+              last check, or LOOP_RESTARTS within the last LOOP_WINDOW checks)
+
+A machine that can't be read (the media PC's SSH or Docker) is one "diagnostics
+unavailable" problem; the other machine is still checked, and that machine's open
+problems stay open (no "✅ fixed") until it answers again.
 
 When something is wrong it works out WHY from what the Pi shows, then sends
 one message per problem with the likely cause, the evidence, and buttons:
@@ -24,8 +29,9 @@ one message per problem with the likely cause, the evidence, and buttons:
 
 Buttons: 🔌 Mount / 🔄 Restart, 📜 Logs (+ 🔵 Summarize), 🔵 Explain (local AI,
 free), 🟠 Ask Claude (hands the diagnosis to /claude), 🔁 Check again, 🔕 Mute 24h. A problem must show up twice in a row
-before it's reported, so Watchtower's nightly recreate doesn't alert. You get a
-"✅ fixed" message when it recovers and a reminder every AUTODIAG_REMIND_HOURS.
+before it's reported, so an update's recreate doesn't alert. You get a
+"✅ fixed" message when it recovers and a reminder every AUTODIAG_REMIND_HOURS. An
+alert Telegram didn't take is tried again at the next check.
 
 Env
   AUTODIAG_INTERVAL      seconds between checks (default 60, 0 = off; /diag still works)
@@ -38,6 +44,7 @@ Callback prefix "ad:"
 from __future__ import annotations
 
 import asyncio
+import calendar
 import hashlib
 import html
 import json
@@ -48,6 +55,7 @@ import subprocess
 import threading
 import time
 
+import statefile
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
@@ -138,9 +146,7 @@ def _load() -> dict:
 
 def _save(state: dict) -> None:
     try:
-        with open(f"{STATE_FILE}.tmp", "w") as f:
-            json.dump(state, f)
-        os.replace(f"{STATE_FILE}.tmp", STATE_FILE)   # whole file or the old one, never half
+        statefile.write_json(STATE_FILE, state)   # only when it changed
     except OSError:
         pass
 
@@ -434,8 +440,10 @@ def invalidate() -> None:
         _snap = None
 
 
-def container_running(name: str) -> bool | None:
-    """Is this Pi container running? From the Docker socket; None when the socket can't answer."""
+def container_state(name: str) -> tuple[bool, str] | None:
+    """(running, container id) of this Pi container, from the Docker socket; (False, "") when it
+    doesn't exist, None when the socket can't answer. A recreated container (compose up after its
+    definition changed, an image update) has a new id; a restarted one keeps its id."""
     import docker_api
     if DOCKER != "docker":
         return None
@@ -443,13 +451,32 @@ def container_running(name: str) -> bool | None:
         c = docker_api.inspect(name)
     except docker_api.Unavailable:
         return None
-    return bool(c and (c.get("State") or {}).get("Running"))
+    if not c:
+        return False, ""
+    return bool((c.get("State") or {}).get("Running")), c.get("Id") or ""
+
+
+def container_running(name: str) -> bool | None:
+    """Is this Pi container running? From the Docker socket; None when the socket can't answer."""
+    st = container_state(name)
+    return None if st is None else st[0]
+
+
+def _retired() -> set[str]:
+    """Seedbox only: the Pi's qBittorrent container isn't used, so it stopping is no problem."""
+    try:
+        import torrent2
+        if torrent2.seedbox_only():
+            return {_env("QBIT_CONTAINER", "qbittorrent") or "qbittorrent"}
+    except Exception:  # noqa: BLE001
+        pass
+    return set()
 
 
 def _expected(c: dict) -> bool:
     name = c.get("Name", "").lstrip("/")
     policy = (c.get("HostConfig", {}).get("RestartPolicy") or {}).get("Name", "no")
-    return name not in IGNORE and policy in ("always", "unless-stopped", "on-failure")
+    return name not in IGNORE | _retired() and policy in ("always", "unless-stopped", "on-failure")
 
 
 def container_logs(name: str, n: int = 40) -> str:
@@ -506,20 +533,28 @@ def diagnose_container(c: dict, missing_mounts: set[str], restarts_grew: bool) -
             d["cause"] = f"It crashed (exit {code}). See the logs for why."
 
     d["evidence"].append(f"status {st.get('Status')} · exit {code} · restarts {c.get('RestartCount', 0)}"
-                         + (f" · stopped {st.get('FinishedAt', '')[:19].replace('T', ' ')} UTC"
+                         + (f" · stopped {_local(st['FinishedAt'])}"
                             if st.get("FinishedAt", "").startswith("2") else ""))
     for why, ln in log_hits[:3]:
         d["evidence"].append(f"log: {ln}")
     return d
 
 
-def restart_container(name: str) -> tuple[bool, str]:
-    rc, out = _run(_dk(name) + ["restart", name], 90)
+def _local(iso: str) -> str:
+    """Docker's UTC timestamp on the Pi's clock: "2026-12-25 08:39:00"."""
+    t = calendar.timegm(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S"))
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+def restart_container(name: str, media: bool | None = None) -> tuple[bool, str]:
+    """Restart a container. media=True/False picks the machine (a 🐳 button knows it); None goes by
+    the name (MEDIA_CONTAINERS), which can't tell apart two containers with the same name."""
+    rc, out = _run(_dk(name, media) + ["restart", name], 90)
     invalidate()
     if rc != 0:
         return False, f"❌ restart {name} failed: {redact(out)[-400:]}"
     time.sleep(4)
-    rc, run = _run(_dk(name) + ["inspect", "-f", "{{.State.Running}}", name], 10)
+    rc, run = _run(_dk(name, media) + ["inspect", "-f", "{{.State.Running}}", name], 10)
     return (True, f"✅ {name} restarted and is running.") if run.strip() == "true" else \
         (False, f"⚠️ {name} restarted but stopped again. Tap 📜 Logs.")
 
@@ -527,30 +562,102 @@ def restart_container(name: str) -> tuple[bool, str]:
 # =============================================================
 # 🔎 one full check
 # =============================================================
+LOOP_WINDOW = 5      # checks of restart history kept per container
+LOOP_RESTARTS = 3    # this many restarts within LOOP_WINDOW checks = crash-looping
+
+
+def _host_id(label: str) -> str:
+    return "media" if label == "media PC" else "pi"
+
+
+def _ctr_host(name: str) -> str:
+    """'media' or 'pi': the machine a container (by name) runs on."""
+    import media_host
+    return "media" if media_host.on_media(name) else "pi"
+
+
+def _inspect_hosts() -> tuple[list[dict], dict[str, str]]:
+    """(containers, {host label: error}) — one machine that can't be read doesn't hide the other."""
+    try:
+        return inspect_all(), {}
+    except RuntimeError:
+        pass
+    import media_host
+    hosts = media_host.hosts() if DOCKER == "docker" else [("", [DOCKER])]
+    out, failed = [], {}
+    for label, argv in hosts:
+        try:
+            out += _host_inspect(label, argv)
+        except RuntimeError as e:
+            failed[label or "Pi"] = str(e)
+    return out, failed
+
+
+def _history(prev) -> list[int]:
+    """Earlier restart counts of one container, oldest first (old state files kept one number)."""
+    return [int(x) for x in prev] if isinstance(prev, list) else [int(prev)]
+
+
 def _run_checks(prev: dict) -> tuple[list[dict], dict, int, int]:
-    """Returns (problems, restart_counts, n_mounts, n_containers)."""
-    entries = fstab_entries()
+    """Returns (problems, restart_counts, n_mounts, n_containers). A machine that can't be read is
+    one "host" problem; its "unchecked" list says which earlier problems we couldn't look at."""
+    import media_host
+    failed: dict[str, list] = {}       # host label → [errors, unchecked scopes]
+    try:
+        entries = fstab_entries()
+    except RuntimeError as e:          # the media PC's drives (fstab is only read remotely over SSH)
+        entries = []
+        failed.setdefault("media PC", [[], []])
+        failed["media PC"][0].append(str(e))
+        failed["media PC"][1].append("drives")
     states = {e["target"]: _mount_state(e["target"]) for e in entries}
     problems = [diagnose_mount(e, states[e["target"]], entries) for e in entries if states[e["target"]] != "ok"]
     missing = {t for t, s in states.items() if s != "ok"}
 
+    allc, down = _inspect_hosts()
+    for label, err in down.items():
+        failed.setdefault(label, [[], []])
+        failed[label][0].append(err)
+        failed[label][1].append(f"ctr:{_host_id(label)}")
+
     counts = {}
-    cs = [c for c in inspect_all() if _expected(c)]
+    cs = [c for c in allc if _expected(c)]
     for c in cs:
         name = c.get("Name", "").lstrip("/")
         rc = int(c.get("RestartCount") or 0)
-        counts[name] = rc
+        hist = _history(prev.get(name, rc))
+        if rc < hist[-1]:
+            hist = [rc]                # recreated (new container): its count starts again
+        counts[name] = (hist + [rc])[-LOOP_WINDOW:]
         st = c.get("State", {})
-        grew = rc - int(prev.get(name, rc)) >= 2
+        # crash-looping: 2+ restarts since the last check, or LOOP_RESTARTS within the window
+        # (one that runs ~40 s between crashes is running at every check and restarts 1-2 a minute)
+        grew = rc - hist[-1] >= 2 or rc - hist[0] >= LOOP_RESTARTS
         if not st.get("Running") or st.get("Restarting") or grew:
             problems.append(diagnose_container(c, missing, grew))
+    # keep the history of containers on a machine we couldn't read this time
+    unread = {s for _, scopes in failed.values() for s in scopes}
+    for name, v in prev.items():
+        if name not in counts and f"ctr:{_ctr_host(name)}" in unread:
+            counts[name] = v
 
     # a container that's down because of a missing drive is reported under the drive
     for p in problems:
         if p["kind"] == "mount":
             p["affected"] = [q["name"] for q in problems if q.get("drive") == p["name"]]
     problems = [p for p in problems if not p.get("drive") or p["drive"] not in missing]
+    for label, (errs, scopes) in failed.items():
+        problems.append(_host_problem(label, "; ".join(errs), scopes))
     return problems, counts, len(entries), len(cs)
+
+
+def _host_problem(host: str, cause: str, unchecked: list[str]) -> dict:
+    what = {"drives": "Drive checks", "ctr:pi": "Container checks on the Pi",
+            "ctr:media": "Container checks on the media PC"}
+    return {"key": f"host:{host}", "kind": "host", "name": host,
+            "title": f"{host} diagnostics unavailable", "cause": cause,
+            "evidence": [f"{what[s]} did not complete." for s in unchecked], "fix": None,
+            "unchecked": unchecked}
 
 
 def run_checks(prev: dict) -> tuple[list[dict], dict, int, int]:
@@ -560,12 +667,17 @@ def run_checks(prev: dict) -> tuple[list[dict], dict, int, int]:
     except RuntimeError as e:
         import media_host
         host = "media PC" if media_host.remote() else "Pi"
-        problem = {
-            "key": "host:unavailable", "kind": "host", "name": host,
-            "title": f"{host} diagnostics unavailable", "cause": str(e),
-            "evidence": ["Drive and container checks did not complete."], "fix": None,
-        }
-        return [problem], {}, 0, 0
+        return [_host_problem(host, str(e), ["drives", "ctr:pi", "ctr:media"])], dict(prev), 0, 0
+
+
+def _unchecked(key: str, problems: list[dict]) -> bool:
+    """Was this earlier problem on a machine this check couldn't read? Then it isn't fixed."""
+    scopes = {s for p in problems if p["kind"] == "host" for s in p.get("unchecked", ())}
+    if key.startswith("mnt:"):
+        return "drives" in scopes
+    if key.startswith("ctr:"):
+        return f"ctr:{_ctr_host(key[4:])}" in scopes
+    return False
 
 
 # =============================================================
@@ -613,12 +725,21 @@ def _plain(p: dict) -> str:
     return "\n".join(lines)
 
 
-async def _send(bot, text: str, kb=None) -> None:
+async def _send(bot, text: str, kb=None) -> bool:
+    """Send to the owner. True when Telegram took it (False: logged, the caller may retry)."""
     try:
         await bot.send_message(OWNER_ID, text, parse_mode="HTML", reply_markup=kb,
                                disable_web_page_preview=True)
+        return True
     except TelegramError as e:
         print(f"[autodiag] send failed: {e}")
+        return False
+
+
+def _merge_mutes(muted: dict) -> None:
+    """Add 🔕 Mute taps saved to disk since this check loaded its state (the check runs for seconds)."""
+    for key, until in (_load().get("muted") or {}).items():
+        muted[key] = max(muted.get(key, 0), until)
 
 
 # =============================================================
@@ -634,6 +755,7 @@ async def watch_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         print(f"[autodiag] check failed: {type(e).__name__}: {e}")
         return
     state["restarts"] = counts
+    _merge_mutes(muted)
     now = time.time()
     seen = set()
     for p in problems:
@@ -642,20 +764,24 @@ async def watch_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         inc = incidents.setdefault(key, {"since": now, "count": 0, "notified": 0})
         inc["count"] += 1
         if inc["count"] < 2 or muted.get(key, 0) > now:
-            continue      # must fail twice in a row (Watchtower recreates containers nightly)
+            continue      # must fail twice in a row (an update recreates containers)
         if not inc["notified"] or now - inc["notified"] > REMIND:
-            inc["notified"] = now
             kind = "hermes_storage" if p["kind"] == "mount" else "hermes_crash"
-            if _alert_log:      # one history entry, whoever delivers it (Hermes or the plain alert)
+            if _alert_log and inc.get("noted", 0) <= inc["notified"]:
+                # one history entry, whoever delivers it (Hermes or the plain alert), not one per retry
                 _alert_log.note("diag", _plain(p), kind)
+                inc["noted"] = now
             if _hermes and await _hermes.take_over(context.application, kind, _plain(p), f"autodiag:{key}",
                                                    _render(p, inc["since"]), _kb(p)):
+                inc["notified"] = now
                 continue      # Hermes reports instead (plain alert if it can't)
-            await _send(context.bot, _render(p, inc["since"]), _kb(p))
-            if _hermes:
-                _hermes.notify_problem(context.application, kind, _plain(p), key=f"autodiag:{key}")
+            # marked notified only once delivered: a failed send is tried again next check
+            if await _send(context.bot, _render(p, inc["since"]), _kb(p)):
+                inc["notified"] = now
+                if _hermes:
+                    _hermes.notify_problem(context.application, kind, _plain(p), key=f"autodiag:{key}")
     for key in list(incidents):
-        if key not in seen:
+        if key not in seen and not _unchecked(key, problems):
             inc = incidents.pop(key)
             if inc.get("notified"):
                 name = key.split(":", 1)[1]
@@ -663,6 +789,7 @@ async def watch_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                     _alert_log.note("diag", f"Fixed: {name} is back (was down {_ago(inc['since'])})")
                 await _send(context.bot, f"✅ <b>Fixed:</b> <code>{_esc(name)}</code> is back "
                                          f"(was down {_ago(inc['since'])}).")
+    _merge_mutes(muted)        # a tap made while the alerts above were sending
     for key in [k for k, v in muted.items() if v < now]:
         muted.pop(key)
     _save(state)

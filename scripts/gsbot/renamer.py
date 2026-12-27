@@ -93,6 +93,8 @@ VIDEO_EXT = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".webm", ".m
 SUB_EXT = {".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup"}
 
 _LOCK = threading.Lock()
+_CHANGE = threading.Lock()      # one change of the settings at a time (load, edit, save)
+_WORK = threading.Lock()        # an auto-rename and an undo never run at the same moment
 
 
 # =============================================================
@@ -131,6 +133,17 @@ def save_settings(s: dict) -> None:
     s["done"] = list(dict.fromkeys(s.get("done") or []))[-3000:]
     with _LOCK:
         _save(SETTINGS_FILE, s)
+
+
+def change_settings(edit) -> dict:
+    """Blocking. edit(settings) on what is saved now, then save: the auto job, the buttons and undo run
+    side by side, and one saving an old copy would lose the others' changes. Returns the new settings."""
+    with _CHANGE:
+        s = load_settings()
+        s.setdefault("retry", {})        # hash → {"n": failed tries, "at": not before}
+        edit(s)
+        save_settings(s)
+        return s
 
 
 def load_log() -> dict:
@@ -449,8 +462,46 @@ def is_show_torrent(t: dict) -> bool:
     return bool(_SXE.search(name) or _SEASON.search(name))
 
 
-def make_plan(t: dict, s: dict, override: int | None = None) -> dict:
-    """Blocking. Work out the new name of every episode file in a torrent."""
+def library_folders(host_dir: str) -> list[str] | None:
+    """Blocking. Names of the folders right inside host_dir on the machine with the drives (None = can't tell)."""
+    import shlex
+    import media_host
+    rc, out = media_host.run(f"find {shlex.quote(host_dir)} -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'",
+                             timeout=20)
+    return [ln for ln in out.splitlines() if ln and not ln.startswith(".")] if rc == 0 else None
+
+
+def existing_show_folder(t: dict, show_name: str, release: str = "", folders=None) -> str:
+    """The show's folder already at the top of the Shows library ("Jujutsu Kaisen (2020)", Sonarr's
+    or an earlier download's), so a new season goes in with the others: Jellyfin makes one show per
+    top folder. Only for a torrent saved at the top of the library; else show_name as it is."""
+    import showfolders
+    import library_sort
+    save = library_sort._host(t.get("save_path") or "").rstrip("/")
+    shows = library_sort._host(torrent.QBIT_SHOWS_PATH).rstrip("/")
+    if not save or save != shows:
+        return show_name
+    try:
+        folders = library_folders(save) if folders is None else folders
+    except Exception as e:  # noqa: BLE001 — drives away: a new folder, as before
+        print(f"[rename] listing {save}: {e!r}")
+        folders = None
+    if not folders:
+        return show_name
+    aliases = showfolders.load_aliases()
+    hit = showfolders.find_folder(show_name, folders, aliases)
+    # the show's name often has no year (a pick in /rename, TVmaze down): the release's year,
+    # when it has one, must still agree, or "Ghosts.2021.S04" lands in "Ghosts (2019)"
+    ry = showfolders.show_key(release)[1] if release else None
+    if hit and ry and showfolders.show_key(hit)[1] not in (None, ry):
+        hit = None
+    hit = hit or (showfolders.find_folder(release, folders, aliases) if release else None)
+    return hit or show_name
+
+
+def make_plan(t: dict, s: dict, override: int | None = None, keep=()) -> dict:
+    """Blocking. Work out the new name of every episode file in a torrent.
+    keep: names an earlier, partly failed round gave; they stay as they are."""
     plan = {"hash": t["hash"], "name": t.get("name") or "?", "pairs": [], "skipped": [],
             "show": None, "candidates": [], "note": "", "hint": ""}
     files = torrent._get_qbit().files(t["hash"])
@@ -490,13 +541,16 @@ def make_plan(t: dict, s: dict, override: int | None = None) -> dict:
                           or "Unknown Show")
     if not plan["show"] and not plan["note"]:
         plan["note"] = "TVmaze didn't recognize the show — name capitalized from the file name, no episode titles."
+    if s["folders"]:
+        show_name = existing_show_folder(t, show_name, plan["name"])
 
     taken = set(names)
     by_ep: dict[tuple, str] = {}
     for rel, ext, info in sorted(videos, key=lambda v: (v[2]["season"], v[2]["episodes"])):
         title = _episode_title(titles, info["season"], info["episodes"]) if s["titles"] else ""
         new = _target(show_name, info["season"], info["episodes"], title, ext, rel, s)
-        if new == rel:
+        if new == rel or rel in keep:
+            by_ep[(info["season"], tuple(info["episodes"]))] = os.path.splitext(rel)[0]
             continue
         if new in taken:
             plan["skipped"].append((rel, "another file already has that name"))
@@ -511,7 +565,7 @@ def make_plan(t: dict, s: dict, override: int | None = None) -> dict:
             continue
         info = parse_episode(rel)
         base = by_ep.get((info["season"], tuple(info["episodes"]))) if info else None
-        if not base:
+        if not base or rel.startswith(base + "."):     # no episode here, or named after it already
             continue
         new = base + _sub_lang(os.path.splitext(rel)[0]) + ext
         n = 2
@@ -522,6 +576,9 @@ def make_plan(t: dict, s: dict, override: int | None = None) -> dict:
             taken.add(new)
             plan["pairs"].append((rel, new))
     return plan
+
+
+NAME_TAKEN = "a file with that name already exists"
 
 
 def apply_plan(plan: dict, *, manual: bool) -> tuple[list, list]:
@@ -535,7 +592,7 @@ def apply_plan(plan: dict, *, manual: bool) -> tuple[list, list]:
         except Exception as e:
             msg = str(e)
             if "409" in msg:
-                msg = "a file with that name already exists"
+                msg = NAME_TAKEN
             errors.append((old, msg[:120]))
     if done:
         log = load_log()
@@ -611,8 +668,8 @@ def is_movie_torrent(t: dict) -> bool:
     return "/." not in sp[len(movies):]      # .radarr: Radarr names those itself
 
 
-def make_movie_plan(t: dict) -> dict:
-    """Blocking. Main video → 'Title (Year)/Title (Year).ext', subtitles follow it."""
+def make_movie_plan(t: dict, keep=()) -> dict:
+    """Blocking. Main video → 'Title (Year)/Title (Year).ext', subtitles follow it. keep: as in make_plan."""
     plan = {"hash": t["hash"], "name": t.get("name") or "?", "pairs": [], "skipped": [],
             "show": None, "candidates": [], "note": "", "hint": ""}
     files = torrent._get_qbit().files(t["hash"])
@@ -637,21 +694,23 @@ def make_movie_plan(t: dict) -> dict:
     name = safe_name(strip_foreign(title)) or "Movie"
     base = f"{name} ({year})" if year else name
     new = f"{base}/{base}{os.path.splitext(main)[1].lower()}"
+    if main in keep:
+        new = main
     if new != main:
         plan["pairs"].append((main, new))
-    taken = {new}
+    stem = os.path.splitext(new)[0]
+    taken = {new} | {f.get("name") or "" for f in files}
     for f in files:
         rel = f.get("name") or ""
         ext = os.path.splitext(rel)[1].lower()
-        if ext in SUB_EXT:
-            sub = f"{base}/{base}{_sub_lang(os.path.splitext(os.path.basename(rel))[0])}{ext}"
+        if ext in SUB_EXT and not rel.startswith(stem + "."):
+            sub = f"{stem}{_sub_lang(os.path.splitext(os.path.basename(rel))[0])}{ext}"
             n = 2
             while sub in taken:
-                sub = f"{base}/{base}{_sub_lang(os.path.splitext(os.path.basename(rel))[0])}.{n}{ext}"
+                sub = f"{stem}{_sub_lang(os.path.splitext(os.path.basename(rel))[0])}.{n}{ext}"
                 n += 1
             taken.add(sub)
-            if sub != rel:
-                plan["pairs"].append((rel, sub))
+            plan["pairs"].append((rel, sub))
     return plan
 
 
@@ -690,6 +749,11 @@ def skip_junk(t: dict) -> tuple[int, bool]:
 
 
 def undo(full_hash: str) -> tuple[int, list]:
+    with _WORK:
+        return _undo(full_hash)
+
+
+def _undo(full_hash: str) -> tuple[int, list]:
     log = load_log()
     entry = log.get(full_hash)
     if not entry:
@@ -712,6 +776,11 @@ def undo(full_hash: str) -> tuple[int, list]:
     else:
         log.pop(full_hash, None)
     _save_log(log)
+
+    def no_retry(s: dict) -> None:       # auto-rename must not do again what you undid
+        if s["retry"].pop(full_hash, None):
+            s["done"].append(full_hash)
+    change_settings(no_retry)
     print(f"[rename] undo {entry.get('name', '?')[:60]!r}: {ok} restored, {len(errors)} failed")
     return ok, errors
 
@@ -739,14 +808,74 @@ def baseline(s: dict) -> None:
     s["baseline"] = time.time()
 
 
+def _baselined(st: dict, s: dict) -> None:
+    """Put what baseline(s) found into the saved settings st."""
+    st["done"] = st["done"] + s["done"]
+    st["baseline"] = s["baseline"]
+
+
+MAX_TRIES = 5
+RETRY_WAITS = (300, 900, 3600, 4 * 3600)      # after the 1st … 4th failed try
+
+
+def _auto_rename(t: dict, s: dict) -> tuple[bool, list, list] | None:
+    """Blocking. Rename one finished torrent: (is a movie, done pairs, errors), or None when there is
+    nothing to do (Sonarr's/Radarr's, not a show or movie, already named)."""
+    if arr_owned(t):
+        return None
+    movie = not is_show_torrent(t)
+    if movie and not (s.get("movies", True) and is_movie_torrent(t)):
+        return None
+    # an earlier try may have renamed some files: those keep their names, also with TVmaze or TMDB down now
+    keep = {new for _, new in load_log().get(t["hash"], {}).get("pairs") or []}
+    kw = {"keep": keep} if keep else {}
+    plan = make_movie_plan(t, **kw) if movie else make_plan(t, s, **kw)
+    if not plan["pairs"]:
+        return None
+    return (movie, *apply_plan(plan, manual=False))
+
+
+def _auto_step(t: dict) -> tuple[dict, bool, list, list, str] | None:
+    """Blocking. One finished torrent of the auto job: rename it and save how it went. Returns (settings,
+    is a movie, done pairs, errors, why it is given up or ""), or None when it isn't its turn."""
+    h = t["hash"]
+    with _WORK:
+        s = load_settings()              # as it is now: you may have undone it or turned this off meanwhile
+        tried = (s.get("retry") or {}).get(h) or {}
+        if not s["auto"] or h in s["done"]:
+            return None
+        movie, ok, errs, failed = False, [], [], ""
+        try:
+            if (float(t.get("progress") or 0) < 1 or t.get("state") in ("moving", "checkingUP")
+                    or tried.get("at", 0) > time.time()):
+                return None
+            res = _auto_rename(t, s)
+            if res:
+                movie, ok, errs = res
+                failed = next((m for _, m in errs if m != NAME_TAKEN), "")   # a taken name stays taken
+        except Exception as e:  # noqa: BLE001 — one bad torrent must not stop the ones after it
+            failed = repr(e)
+        n = tried.get("n", 0) + 1
+        if failed:
+            print(f"[rename] auto rename of {t.get('name')!r} failed (try {n} of {MAX_TRIES}): {failed}")
+
+        def outcome(st: dict) -> None:
+            if failed and n < MAX_TRIES:
+                st["retry"][h] = {"n": n, "at": time.time() + RETRY_WAITS[n - 1]}
+            else:
+                st["retry"].pop(h, None)
+                st["done"].append(h)
+        return change_settings(outcome), movie, ok, errs, failed if n >= MAX_TRIES else ""
+
+
 async def auto_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     s = await asyncio.to_thread(load_settings)
-    if not s["auto"] or not torrent.qbit_is_configured():
-        return
+    if not s["auto"] or not torrent.qbit_is_configured() or torrent.pi_qbit_parked():
+        return            # off, not set up, or the Pi's qBittorrent is off on purpose (/schedule)
     try:
         if not s.get("baseline"):
             await asyncio.to_thread(baseline, s)
-            await asyncio.to_thread(save_settings, s)
+            await asyncio.to_thread(change_settings, lambda st: _baselined(st, s))
             print(f"[rename] auto baseline: {len(s['done'])} existing torrent(s) left as they are")
             return
         items = await asyncio.to_thread(torrent.qbit_downloads, "")
@@ -754,9 +883,9 @@ async def auto_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         print(f"[rename] auto check failed: {e}")
         return
     done = set(s["done"])
-    changed = False
     if s.get("junk", True):
         junked = s.setdefault("junked", [])
+        before = len(junked)
         for t in items:
             if t["hash"] in done or t["hash"] in junked:
                 continue
@@ -768,7 +897,6 @@ async def auto_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             if n == 0 and not fake and not (t.get("total_size") or t.get("size")):
                 continue                              # no file list yet (fetching metadata): try next round
             junked.append(t["hash"])
-            changed = True
             if n:
                 print(f"[rename] {t.get('name', '?')[:60]!r}: skipping {n} junk file(s)")
             if fake and OWNER_ID:
@@ -779,56 +907,56 @@ async def auto_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                                   "delete it in /downloads.", parse_mode="HTML")
                 except TelegramError as e:
                     print(f"[rename] notify failed: {e}")
-        del junked[:-500]                             # keep the list short
+        if len(junked) > before:
+            await asyncio.to_thread(change_settings, lambda st: st.update(junked=junked[-500:]))   # a short list
+    left = set(s.get("retry") or {}) - {t.get("hash") for t in items}
+    if left:                                          # deleted meanwhile
+        await asyncio.to_thread(change_settings, lambda st: [st["retry"].pop(h, None) for h in left])
     for t in items:
-        if t["hash"] in done or float(t.get("progress") or 0) < 1 or t.get("state") in ("moving", "checkingUP"):
+        if not t.get("hash") or t["hash"] in done:
             continue
-        s["done"].append(t["hash"])
-        changed = True
-        if arr_owned(t):
-            continue
-        movie = False
-        if not is_show_torrent(t):
-            if not (s.get("movies", True) and is_movie_torrent(t)):
-                continue
-            movie = True
         try:
-            plan = await asyncio.to_thread(make_movie_plan, t) if movie else await asyncio.to_thread(make_plan, t, s)
-            if not plan["pairs"]:
-                continue
-            ok, errs = await asyncio.to_thread(apply_plan, plan, manual=False)
-        except Exception as e:
-            print(f"[rename] auto rename of {t.get('name')!r} failed: {e!r}")
-            continue
-        if ok and OWNER_ID and s.get("notify", True):
-            first = ok[0][1]
-            text = (f"✏️ <b>Renamed {len(ok)} file(s)</b> of <b>{html.escape((t.get('name') or '?')[:70])}</b>\n"
-                    f"<code>{html.escape(first[:120])}</code>"
-                    + (f"\n… and {len(ok) - 1} more" if len(ok) > 1 else "")
-                    + (f"\n⚠️ {len(errs)} couldn't be renamed" if errs else "")
-                    + "\n<i>Seeding continues. Turn this off in /rename.</i>")
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Undo", callback_data=f"rn:u:{t['hash'][:16]}"),
-                                        InlineKeyboardButton("⚙️ Naming", callback_data="rn:open")]])
-            if _alert_log:
-                _alert_log.note('rename', text)
-            try:
-                await context.bot.send_message(OWNER_ID, text, parse_mode="HTML", reply_markup=kb)
-            except TelegramError as e:
-                print(f"[rename] notify failed: {e}")
-            if _hermes:
-                where = (t.get("save_path") or "").rstrip("/")
-                facts = (f"The auto-renamer just finished {'a movie' if movie else 'a show'} download: "
-                         f"{(t.get('name') or '?')[:100]}\nSaved under: {where}\nNew names (relative):\n"
-                         + "\n".join(f"- {new}" for _, new in ok[:12])
-                         + (f"\n... and {len(ok) - 12} more" if len(ok) > 12 else "")
-                         + ("\nCould NOT rename:\n" + "\n".join(f"- {o}: {m}" for o, m in errs[:6]) if errs else ""))
-                good, wrong = _hermes.naming_verdict([new for _, new in ok], movie)
-                facts += (f"\nVERDICT (checked by the bot): {len(good)} video file(s) match the Plex/Jellyfin "
-                          f"naming rules, {len(wrong)} don't"
-                          + ("".join(f"\n  ✗ {w}" for w in wrong[:8]) if wrong else "") + ".")
-                _hermes.notify_problem(context.application, "hermes_media", facts, key=f"rename:{t['hash']}")
-    if changed:
-        await asyncio.to_thread(save_settings, s)
+            res = await asyncio.to_thread(_auto_step, t)     # saved before any message, so none is sent twice
+            if res:
+                await _tell_renamed(context, t, *res)
+        except Exception as e:  # noqa: BLE001
+            print(f"[rename] {t.get('name')!r}: {e!r}")
+
+
+async def _tell_renamed(context, t: dict, s: dict, movie: bool, ok: list, errs: list, gave_up: str) -> None:
+    """The messages about one auto-renamed torrent. gave_up: why it is left as it is, after MAX_TRIES tries."""
+    if gave_up and OWNER_ID:
+        await context.bot.send_message(
+            OWNER_ID, f"⚠️ Couldn't rename <b>{html.escape((t.get('name') or '?')[:70])}</b> after {MAX_TRIES} tries: "
+                      f"<code>{html.escape(gave_up[:150])}</code>\nI leave it as it is. /rename lets you try again.",
+            parse_mode="HTML")
+    if ok and OWNER_ID and s.get("notify", True):
+        first, again = ok[0][1], t["hash"] in s["retry"]
+        text = (f"✏️ <b>Renamed {len(ok)} file(s)</b> of <b>{html.escape((t.get('name') or '?')[:70])}</b>\n"
+                f"<code>{html.escape(first[:120])}</code>"
+                + (f"\n… and {len(ok) - 1} more" if len(ok) > 1 else "")
+                + (f"\n⚠️ {len(errs)} couldn't be renamed" + (" yet: I try again later" if again else "") if errs else "")
+                + "\n<i>Seeding continues. Turn this off in /rename.</i>")
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Undo", callback_data=f"rn:u:{t['hash'][:16]}"),
+                                    InlineKeyboardButton("⚙️ Naming", callback_data="rn:open")]])
+        if _alert_log:
+            _alert_log.note('rename', text)
+        try:
+            await context.bot.send_message(OWNER_ID, text, parse_mode="HTML", reply_markup=kb)
+        except TelegramError as e:
+            print(f"[rename] notify failed: {e}")
+        if _hermes and not again:         # a half-done rename isn't his to finish
+            where = (t.get("save_path") or "").rstrip("/")
+            facts = (f"The auto-renamer just finished {'a movie' if movie else 'a show'} download: "
+                     f"{(t.get('name') or '?')[:100]}\nSaved under: {where}\nNew names (relative):\n"
+                     + "\n".join(f"- {new}" for _, new in ok[:12])
+                     + (f"\n... and {len(ok) - 12} more" if len(ok) > 12 else "")
+                     + ("\nCould NOT rename:\n" + "\n".join(f"- {o}: {m}" for o, m in errs[:6]) if errs else ""))
+            good, wrong = _hermes.naming_verdict([new for _, new in ok], movie)
+            facts += (f"\nVERDICT (checked by the bot): {len(good)} video file(s) match the Plex/Jellyfin "
+                      f"naming rules, {len(wrong)} don't"
+                      + ("".join(f"\n  ✗ {w}" for w in wrong[:8]) if wrong else "") + ".")
+            _hermes.notify_problem(context.application, "hermes_media", facts, key=f"rename:{t['hash']}")
 
 
 # =============================================================
@@ -843,7 +971,16 @@ def _onoff(v: bool) -> str:
     return "✅ On" if v else "❌ Off"
 
 
+# Seedbox only: the bot renames through a qBittorrent next to the files, and the seedbox's files are
+# the seedbox's own (the sync copies them as they are), so /rename has nothing to work on.
+SEEDBOX_ONLY_TEXT = ("✏️ <b>Episode naming</b>\n\nNot available with the seedbox: the bot doesn't rename "
+                     "files there, and its copies arrive on the Pi under their own names. Sonarr and Radarr "
+                     "name what they import; /clean drops site tags from the rest.")
+
+
 async def render_panel(context, note: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    if torrent.seedbox_only():
+        return SEEDBOX_ONLY_TEXT, InlineKeyboardMarkup([])
     s = await asyncio.to_thread(load_settings)
     log = await asyncio.to_thread(load_log)
     # The buttons below show each setting; the quote says what they do, opened only if you want it.
@@ -957,8 +1094,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     action = parts[1] if len(parts) > 1 else "open"
     arg = parts[2] if len(parts) > 2 else ""
     note = ""
+    if torrent.seedbox_only():      # a button on an older message: only the panel's note is left
+        action = "open"
     if action == "set" and arg:
         s = await asyncio.to_thread(load_settings)
+        was = {k: v for k, v in s.items() if k not in ("done", "retry", "junked")}
         if arg == "auto":
             s["auto"] = not s["auto"]
             if s["auto"]:
@@ -974,7 +1114,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             s["ep"] = EP_STYLES[(EP_STYLES.index(s["ep"]) + 1) % len(EP_STYLES)]
         elif arg in ("titles", "folders", "movies", "junk", "notify"):
             s[arg] = not s.get(arg, True)
-        await asyncio.to_thread(save_settings, s)
+
+        def pressed(st: dict) -> None:       # only what this button changed
+            if arg == "auto" and s["auto"] and s.get("baseline") != was.get("baseline"):
+                _baselined(st, s)
+            st.update({k: s[k] for k in ("auto", "season", "ep", "titles", "folders", "movies", "junk", "notify")
+                       if k in s and s[k] != was.get(k)})
+        await asyncio.to_thread(change_settings, pressed)
     elif action in ("p", "alt") and arg:
         t = (context.chat_data.get("rn_items") or {}).get(arg)
         if not t:
@@ -991,8 +1137,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 note = f"❌ Couldn't read the torrent: <code>{html.escape(str(e)[:150])}</code>"
             else:
                 if override and plan["hint"]:
-                    s["shows"][" ".join(_norm(plan["hint"]))] = override  # remember the user's pick
-                    await asyncio.to_thread(save_settings, s)
+                    key = " ".join(_norm(plan["hint"]))              # remember the user's pick
+                    await asyncio.to_thread(change_settings, lambda st: st["shows"].__setitem__(key, override))
                 context.chat_data.setdefault("rn_plans", {})[arg] = plan
                 await _edit(query, *render_plan(plan))
                 return

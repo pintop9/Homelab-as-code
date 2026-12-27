@@ -20,14 +20,16 @@
       vars:
         pc_remote_msg: "{{ out.stdout | trim }}"
 
-- name: Status (Pop!_OS)
+- name: Status (Omarchy)
   hosts: linux
   gather_facts: false
   tasks:
     - name: Read uptime, disk and waiting updates
       ansible.builtin.shell: |
         . /etc/os-release
-        n=$(apt list --upgradable 2>/dev/null | grep -c upgradable || true)
+        # checkupdates (pacman-contrib) syncs a copy of the package db, changes nothing. Exit 2 = none waiting.
+        u=$(checkupdates 2>/dev/null); rc=$?
+        case $rc in 0) n=$(printf '%s\n' "$u" | grep -c .) ;; 2) n=0 ;; *) n=unknown ;; esac
         echo "${PRETTY_NAME}, $(uptime -p), / $(df -h --output=avail / | tail -1 | tr -d ' ') free, ${n:-0} updates waiting"
       register: out
       changed_when: false

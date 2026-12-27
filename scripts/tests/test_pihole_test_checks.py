@@ -130,5 +130,47 @@ class LocalDomainRealRun(unittest.TestCase):
         self.assertIn("skipped", line)
 
 
+DEPLOY_TEST = SCRIPT.parent / "tests" / "test-pi-deploy-pihole.sh"
+COMPOSE = SCRIPT.parents[2] / "docker-compose.yml"
+
+
+class DeployTestFixture(unittest.TestCase):
+    """scripts/ci/tests/test-pi-deploy-pihole.sh (the deploy's Pi-hole gate, end to end, by hand) adds a
+    stand-in service to a copy of docker-compose.yml. Appended at the end it landed under `networks:`
+    once the file grew one, and the whole test stopped at its first `docker compose up`."""
+
+    def fixture_copy(self) -> str:
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "docker-compose.yml"
+            f.write_text(COMPOSE.read_text(encoding="utf-8"), encoding="utf-8")
+            p = subprocess.run(["bash", str(DEPLOY_TEST), "--add-fixture", str(f)],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            return f.read_text(encoding="utf-8")
+
+    def test_the_stand_in_is_a_service(self):
+        lines = self.fixture_copy().splitlines()
+        at = lines.index("  ci-other:")
+        top = [ln for ln in lines[:at] if ln[:1].isalpha()]
+        self.assertEqual(top[-1], "services:", "ci-other must sit under services:, not under " + top[-1])
+        self.assertIn("      - ci.rev=0", lines[at:at + 10])
+
+    def test_the_rest_of_the_file_is_unchanged(self):
+        added = self.fixture_copy().splitlines()
+        original = COMPOSE.read_text(encoding="utf-8").splitlines()
+        at = added.index("  ci-other:")            # its comment is the line above, a blank line ends it
+        self.assertTrue(added[at - 1].startswith("  # test fixture"))
+        self.assertEqual(added[:at - 1] + added[added.index("", at) + 1:], original)
+
+    def test_a_file_without_services_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "docker-compose.yml"
+            f.write_text("networks:\n  x: {}\n", encoding="utf-8")
+            p = subprocess.run(["bash", str(DEPLOY_TEST), "--add-fixture", str(f)],
+                               capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("no top-level services:", p.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

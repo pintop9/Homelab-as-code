@@ -3,6 +3,7 @@
 It runs only a step from steps.tsv as committed at the Pi's HEAD, with no local edits, in one of the
 allowed command shapes; output reaches the bot with secrets hidden; every run is logged."""
 import io
+import pwd
 import re
 import subprocess
 import sys
@@ -43,6 +44,52 @@ class Catalog(unittest.TestCase):
         text = "Bad_Id\tpi\t-\t5\tx.sh\tt\tu\nok-1\tmars\t-\t5\tx.sh\tt\tu\nok-2\tpi\t([\t5\tx.sh\tt\tu\nok-3\tpi\t-\tsoon\tx.sh\tt\tu\n"
         self.assertEqual(r.parse_catalog(text), {})
 
+    def test_tree_diff_runs_as_the_owner_when_root(self):
+        """The repo's own clean filters (its .git/config) must never run as root."""
+        seen = []
+        with mock.patch.object(r.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or
+                               subprocess.CompletedProcess(cmd, 0, "", "")), \
+                mock.patch.object(r.os, "geteuid", lambda: 0):
+            r.git(Path("/r"), "diff", "--quiet", "HEAD", check=False, as_user="admin")
+            r.git(Path("/r"), "rev-parse", "HEAD")
+        self.assertEqual(seen[0][:4], ["/usr/sbin/runuser", "-u", "admin", "--"])
+        self.assertEqual(seen[1][0], "git")
+
+    def test_a_diff_git_cant_run_is_refused_not_clean(self):
+        for rc, want in [(0, False), (1, True)]:
+            with mock.patch.object(r.subprocess, "run", lambda cmd, rc=rc, **kw: subprocess.CompletedProcess(
+                    cmd, 0 if "ls-files" in cmd else rc, "", "")):
+                self.assertIs(r.tree_dirty(Path("/r"), "admin"), want)
+        with mock.patch.object(r.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+                cmd, 0 if "ls-files" in cmd else 128, "", "denied")):
+            with self.assertRaises(r.Refused):
+                r.tree_dirty(Path("/r"), "admin")
+
+    def test_a_file_git_is_told_to_skip_counts_as_edited(self):
+        replies = {"ls-files": "H scripts/a.sh\nh scripts/b.sh\nS scripts/c.sh\n"}
+        fake = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, replies.get(next(
+            (a for a in cmd if a in replies), ""), ""), "")
+        with mock.patch.object(r.subprocess, "run", fake):
+            with self.assertRaisesRegex(r.Refused, "scripts/b.sh and 1 more"):
+                r.tree_dirty(Path("/r"))
+            replies["ls-files"] = "H scripts/a.sh\n"
+            self.assertFalse(r.tree_dirty(Path("/r")))
+
+    def test_a_row_can_name_one_pc(self):
+        text = ("a-1\twsl@pad\t-\t5\thermes/a.sh\tt\tu\n"
+                "a-2\tmanual@gaming\t-\t5\tpc/x.ps1\tt\tu\n"
+                "a-3\tlinux\t-\t5\tpc/x.sh\tt\tu\n"
+                "b-1\tpi@pad\t-\t5\tx.sh\tt\tu\n"          # the Pi is one machine
+                "b-2\tenv@pad\t-\t1\tTOKEN\tt\tu\n"
+                "b-3\twsl@Pad\t-\t5\thermes/a.sh\tt\tu\n"
+                "b-4\twsl@\t-\t5\thermes/a.sh\tt\tu\n"
+                "b-5\twsl@pad@x\t-\t5\thermes/a.sh\tt\tu\n")
+        steps = r.parse_catalog(text)
+        self.assertEqual(list(steps), ["a-1", "a-2", "a-3"])
+        self.assertEqual((steps["a-1"]["host"], steps["a-1"]["pc"]), ("wsl", "pad"))
+        self.assertEqual((steps["a-2"]["host"], steps["a-2"]["pc"]), ("manual", "gaming"))
+        self.assertEqual((steps["a-3"]["host"], steps["a-3"]["pc"]), ("linux", ""))
+
     def test_repo_catalog_is_valid(self):
         text = (ROOT / r.CATALOG).read_text()
         rows = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
@@ -53,10 +100,14 @@ class Catalog(unittest.TestCase):
                 argv = r.pi_argv(st["command"], ROOT)
                 if argv[0] != "/usr/bin/systemctl":
                     self.assertTrue(Path(argv[1]).is_file(), argv[1])
+            elif st["host"] in ("wsl", "windows", "linux"):
+                self.assertTrue((ROOT / st["command"].split()[0]).is_file(), st["command"])
         # installers that print a token for you to copy, or restart the bot itself, aren't steps
         cmds = " ".join(st["command"] for st in steps.values())
         self.assertNotIn("install-pc-remote", cmds)
-        self.assertNotIn("gsbot/install-service", cmds)
+        # the bot's installer only as --unit-only, which never restarts it (test_install_service.py)
+        self.assertEqual({st["command"] for st in steps.values() if "gsbot/install-service" in st["command"]},
+                         {"scripts/gsbot/install-service.sh --unit-only"})
 
 
 class Commands(unittest.TestCase):
@@ -103,7 +154,7 @@ class Runner(unittest.TestCase):
         self.sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True,
                                   text=True, check=True).stdout.strip()
         self.logs = base / "logs"
-        self.conf = {"REPO": str(self.repo), "OWNER": "nobody", "LOG_DIR": str(self.logs), "NO_DEPLOY_WAIT": "1"}
+        self.conf = {"REPO": str(self.repo), "OWNER": pwd.getpwuid(self.repo.stat().st_uid).pw_name, "LOG_DIR": str(self.logs), "NO_DEPLOY_WAIT": "1"}
 
     def go(self, line):
         out = io.StringIO()
@@ -114,7 +165,7 @@ class Runner(unittest.TestCase):
         rc, lines = self.go(f"run ok-step {self.sha}")
         self.assertEqual(rc, 0)
         self.assertTrue(lines[-1].startswith("RESULT 0 "), lines)
-        self.assertIn(f"hi --flag from {self.repo} as nobody", lines)
+        self.assertIn(f"hi --flag from {self.repo} as {self.conf['OWNER']}", lines)
         self.assertIn("TOKEN=«hidden»", lines)                          # hidden on the way to Telegram
         log = next(p for p in self.logs.iterdir() if p.name.endswith("-ok-step.log"))
         self.assertIn("supersecretvalue", log.read_text())              # the full log keeps it (root only)
@@ -130,7 +181,7 @@ class Runner(unittest.TestCase):
                              text=True, check=True).stdout.strip()
         rc, lines = self.go(f"run file-install-new {sha}")
         self.assertEqual(rc, 0, lines)
-        self.assertIn("installed as nobody", lines)
+        self.assertIn(f"installed as {self.conf['OWNER']}", lines)
         rc, lines = self.go(f"run file-install-missing {sha}")    # not in the repo at that commit
         self.assertEqual(rc, 2)
         self.assertIn("not in the repo", lines[-1])
@@ -255,6 +306,9 @@ class Installer(unittest.TestCase):
         self.assertIn("SocketUser=$OWNER", text)
         # root runs its own copy, never the checkout's file directly
         self.assertIn("ExecStart=/usr/bin/python3 -I $LIB/pi_step_run.py", text)
+        # a step cut off midway doesn't stay "failed", and the update clears marks left from before
+        self.assertIn("CollectMode=inactive-or-failed", text)
+        self.assertIn("systemctl reset-failed 'pi-steps@*.service'", text)
         self.assertEqual(subprocess.run(["bash", "-n", str(ROOT / "scripts" / "install-pi-steps.sh")]).returncode, 0)
 
     def test_every_step_script_is_owner_merge_only(self):
@@ -264,15 +318,24 @@ class Installer(unittest.TestCase):
         protected = re.compile(line.split("=", 1)[1].strip("'"))
         steps = r.parse_catalog((ROOT / "scripts" / "steps" / "steps.tsv").read_text())
         scripts = [st["command"].split()[0] for st in steps.values()
-                   if st["host"] == "pi" and not st["command"].startswith("systemctl")]
+                   if st["host"] in ("pi", "wsl", "windows", "linux") and not st["command"].startswith("systemctl")]
         self.assertTrue(scripts)
+        # and what runs them on the PC (as root in WSL / as Administrator on Windows)
+        scripts += ["pc/pc-step.ps1", "pc/install-pc-steps.ps1", "pc/install-pc-steps.sh", "scripts/steps/pc_step_run.py"]
+        # and the files a step script brings with it (# pc-steps-needs:), which run or install as root too
+        needs = re.compile(r"^#\s*pc-steps-needs:[ \t]*(.*)$", re.M)
+        for script in list(scripts):
+            m = needs.search((ROOT / script).read_bytes()[:16384].decode("utf-8", "replace"))
+            scripts += m.group(1).split() if m else []
+        self.assertIn("hermes/ci/hermes-heal.sh", scripts)
         for script in scripts:
             self.assertRegex(script, protected, f"{script} runs as root: add it to PROTECTED in ai-review-gate.sh")
 
     def test_gate_keeps_these_for_the_owner(self):
         gate = (ROOT / ".github" / "scripts" / "ai-review-gate.sh").read_text()
         line = next(ln for ln in gate.splitlines() if ln.startswith("PROTECTED="))
-        for path in ("^scripts/steps/", "^scripts/(ci/)?install-[^/]*\\.sh$", "^scripts/gsbot/rootsteps\\.py$"):
+        for path in ("^scripts/steps/", "^scripts/(ci/)?install-[^/]*\\.sh$", "^scripts/gsbot/rootsteps\\.py$",
+                     "^scripts/gsbot/install-service\\.sh$"):
             self.assertIn(path, line)
 
     def test_every_installer_is_owner_merge_only(self):

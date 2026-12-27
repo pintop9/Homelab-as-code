@@ -721,7 +721,7 @@ async def show_browse(query, context, page: int = 0, note: str = "") -> None:
     import downloads_view as dv
     msg = query.message
     dv.stop_live(context, msg.chat_id)
-    if not torrent.qbit_is_configured():
+    if not torrent.downloads_ready():
         await dv._edit(context.bot, msg.chat_id, msg.message_id, dv._not_configured(),
                        InlineKeyboardMarkup([_nav_row()]))
         return

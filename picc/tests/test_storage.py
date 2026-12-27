@@ -1,10 +1,13 @@
 """Storage: drive and pool parsing, SMART, big files, delete safety, and the tab headless."""
+import fnmatch
 import json
+import re
 import unittest
+from pathlib import Path
 
 from picc import actions as A
-from picc.storage import (BigItem, StorageSource, big_files_cmd, parse_big, parse_cleanup, parse_drives,
-                          parse_smart)
+from picc.storage import (SMART_FIX, BigItem, StorageSource, big_files_cmd, parse_big, parse_cleanup,
+                          parse_drives, parse_smart, smart_cmds)
 from picc.source import Result
 
 try:
@@ -108,6 +111,75 @@ class DeleteSafety(unittest.TestCase):
         s = StorageSource(r, sudo=True).smart("/dev/sda")
         self.assertTrue(s.ok)
         self.assertTrue(r.calls[0].startswith("sudo -n smartctl -j -H"))
+
+
+class SmartRule(unittest.TestCase):
+    """picc's sudo commands and the sudoers rule in install.sh must be the same text."""
+    INSTALL = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+    RULES = re.findall(r"^\$1 ALL=\(root\) NOPASSWD: (.+)$", INSTALL, re.M)
+
+    @staticmethod
+    def ran(disk):
+        """What sudo is asked to run for this disk, without picc's own `sudo -n ` and ` 2>&1`."""
+        cmds = smart_cmds(disk, full_sudo=False)
+        assert all(c.startswith("sudo -n ") and c.endswith(" 2>&1") for c in cmds), cmds
+        return [c[len("sudo -n "):-len(" 2>&1")] for c in cmds]
+
+    def test_every_command_picc_runs_is_allowed(self):
+        self.assertEqual(len(self.RULES), 4)
+        for disk in ("/dev/sda", "/dev/sdf", "/dev/sdz", "/dev/nvme0n1"):
+            for cmd in self.ran(disk):
+                self.assertTrue(any(fnmatch.fnmatchcase(cmd, rule) for rule in self.RULES), cmd)
+
+    def test_every_rule_is_a_command_picc_runs(self):
+        made = set(self.ran("/dev/sda") + self.ran("/dev/nvme0n1"))
+        for rule in self.RULES:
+            self.assertIn(rule.replace("[a-z]", "a").replace("[0-9]n[0-9]", "0n1"), made)
+
+    def test_rule_allows_nothing_extra(self):
+        for rule in self.RULES:
+            self.assertNotIn("*", rule)
+            self.assertNotIn("?", rule)
+            self.assertTrue(rule.startswith("/usr/sbin/smartctl -j "), rule)
+            for extra in (" -s off", "/../sdb", "1", " /dev/sdb", ""):
+                bad = rule.replace("[a-z]", "a" + extra).replace("[0-9]n[0-9]", "0n1" + extra)
+                if bad != rule.replace("[a-z]", "a").replace("[0-9]n[0-9]", "0n1"):
+                    self.assertFalse(any(fnmatch.fnmatchcase(bad, r) for r in self.RULES), bad)
+        self.assertIn('visudo -cf "$TMP"', self.INSTALL)
+        self.assertIn("-m 0440", self.INSTALL)
+
+    def test_other_disks_never_go_through_the_rule(self):
+        for disk in ("/dev/mmcblk0", "/dev/sda1", "/dev/sdaa", "/dev/sda -s off", "/dev/nvme0n1p1"):
+            self.assertTrue(all(c.startswith("smartctl ") for c in smart_cmds(disk, full_sudo=False)), disk)
+        # full passwordless sudo and root keep the old command
+        self.assertTrue(smart_cmds("/dev/sda", full_sudo=True)[0].startswith("sudo -n smartctl -j -H"))
+
+    def test_refused_sudo_names_the_fix(self):
+        class R:
+            calls = []
+
+            def run(self, cmd, timeout=0):
+                self.calls.append(cmd)
+                return Result(1, "sudo: a password is required\n")
+        r = R()
+        s = StorageSource(r, sudo=False).smart("/dev/sda")
+        self.assertEqual(s.error, SMART_FIX)
+        self.assertIn("picc/install.sh --smart", s.error)
+        self.assertEqual(r.calls, ["sudo -n /usr/sbin/smartctl -j -H -A -i /dev/sda 2>&1"])
+
+    def test_rule_reads_usb_drive_with_sat(self):
+        class R:
+            calls = []
+
+            def run(self, cmd, timeout=0):
+                self.calls.append(cmd)
+                if "-d sat" in cmd:
+                    return Result(4, json.dumps({"smart_status": {"passed": True}, "temperature": {"current": 35}}))
+                return Result(1, json.dumps({"smartctl": {"messages": [{"string": "Unknown USB bridge"}]}}))
+        r = R()
+        s = StorageSource(r, sudo=False).smart("/dev/sdb")
+        self.assertTrue(s.ok)
+        self.assertEqual(r.calls[1], "sudo -n /usr/sbin/smartctl -j -d sat -H -A -i /dev/sdb 2>&1")
 
 
 @unittest.skipUnless(HAVE_TEXTUAL, "textual not installed")

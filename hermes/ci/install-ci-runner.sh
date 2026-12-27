@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  install-ci-runner.sh: GitHub Actions runners on the PC (WSL) for the repo's everyday checks
+#  install-ci-runner.sh: GitHub Actions runners on the PC (WSL, or native Linux) for the repo's everyday checks
 #  (checks, ai-review, Bot compiles, picc, docs-sync, the Pi deploy request), so they don't use
 #  GitHub's paid minutes. Label: pc-ci. Separate from install-pc-runner.sh (hermes-health only).
 #
-#  Usage (inside WSL, from the repo folder):
+#  A dual-boot PC (GamingPC: Windows + Omarchy) runs it once in each OS. Both sets carry the same labels,
+#  so the checks run on whichever OS is booted, and their names differ (WSL: pc-ci-<host>-N, native:
+#  pc-ci-<host>-<distro>-N), so one OS's --replace never takes over the other's runners. Natively they
+#  start at boot with no sign-in; in WSL hermes/wsl/keep-wsl-running.ps1 does that.
+#
+#  Usage (inside WSL, or on the PC's Linux: Omarchy/Ubuntu with apt, Arch/Omarchy with pacman; repo folder):
 #      sudo bash hermes/ci/install-ci-runner.sh              install / re-register (3 runners)
 #      sudo bash hermes/ci/install-ci-runner.sh --count 2    another number of runners (2-6)
 #      sudo bash hermes/ci/install-ci-runner.sh --dep-count 2  another number of Dependabot runners (2-6)
 #      sudo bash hermes/ci/install-ci-runner.sh --refresh    re-write the hooks, the firewall rule and the services
 #      sudo bash hermes/ci/install-ci-runner.sh --remove     stop and unregister them all
+#      sudo bash hermes/ci/install-ci-runner.sh --reregister register them all again with a new token, under
+#                                                            this OS's names: after GitHub dropped them
+#                                                            (offline 14 days, the other OS booted that
+#                                                            long) or to move them to the per-OS names
 #      sudo bash hermes/ci/install-ci-runner.sh --pad        on NpuLaptop instead: 2 runners, label pad-ci,
 #                                                            for the scripts check only (pi-checks.yml), no
 #                                                            Dependabot runners. --refresh / --remove remember it
@@ -38,9 +47,13 @@
 #  Runners → New self-hosted runner → copy the token after "--token" (one token works for all of
 #  them for an hour). It's asked for without echo and not stored. --remove needs a removal token
 #  instead: the Runners page → a pc-ci runner → Remove → the token after "--token".
+#  (the bot's /steps runs --refresh from a checked, root-only copy, never your checkout, with this file:)
+# pc-steps-needs: hermes/ci/os.sh
 # ==============================================================================
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run with sudo: sudo bash $0"; exit 1; }
+# what kind of Linux this is (WSL or not, apt or pacman): read from the OS, see os.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/os.sh"
 REPO_URL="https://github.com/your-github-user/homelab-as-code"
 REPO_NAME="your-github-user/homelab-as-code"
 RUSER=pcci
@@ -58,19 +71,34 @@ DEP_CLEAN=/var/lib/pcdep    # the clean, root-owned copy of each Dependabot runn
 MODE=install
 PAD=0                       # --pad: NpuLaptop's runners for the scripts check (scripts/ci_switch.py, PAD_CI)
 COUNT_SET=0
+REREG=0                     # --reregister: forget the local registrations and register again
+DEP_SET=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --count) COUNT="${2:-}"; COUNT_SET=1; shift ;;
     --pad) PAD=1 ;;
-    --dep-count) DEP_COUNT="${2:-}"; shift ;;
+    --dep-count) DEP_COUNT="${2:-}"; DEP_SET=1; shift ;;
     --refresh) MODE=refresh ;;
     --remove) MODE=remove ;;
-    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+    --reregister) MODE=install REREG=1 ;;
+    -h|--help) sed -n '2,49p' "$0"; exit 0 ;;
     *) echo "unknown option: $1"; exit 2 ;;
   esac
   shift
 done
-[[ -f $CFG/pad ]] && PAD=1   # installed with --pad: --refresh and --remove stay NpuLaptop's
+[[ -f $CFG/pad ]] && PAD=1   # installed with --pad: --refresh, --remove and --reregister stay NpuLaptop's
+if (( REREG )); then
+  # --reregister keeps the runners this PC already has: as many as are installed, unless told otherwise
+  n=$(ls -d "$RHOME"/runner-* 2>/dev/null | wc -l || true)
+  (( COUNT_SET )) || (( n == 0 )) || { COUNT=$n; COUNT_SET=1; }
+  n=$(ls -d "$DEP_CLEAN"/runner-* 2>/dev/null | wc -l || true)
+  (( DEP_SET )) || (( n == 0 )) || DEP_COUNT=$n
+fi
+# runner names: WSL keeps the ones it always had; a native install adds its distro, because a dual-boot
+# PC's two OSes share a hostname and --replace would otherwise take over the other OS's runners
+OS_ID=$( . /etc/os-release 2>/dev/null; echo "${ID:-linux}" | tr -cd 'a-z0-9-' )
+HOST_TAG=$(hostname)
+(( IS_WSL )) || HOST_TAG="$HOST_TAG-${OS_ID:-linux}"
 if (( PAD )); then
   # NpuLaptop: only the scripts check (no gate waits here), so 1 is enough; no Dependabot runners
   LABEL=pad-ci DEP_COUNT=0
@@ -95,7 +123,7 @@ if [[ $MODE == remove ]]; then
     if [[ -f $d/.runner ]]; then
       [[ -n "$T" ]] || T=$(token "Removal token (GitHub → Settings → Actions → Runners → a pc-ci runner → Remove)")
       if ! as_runner "$d" ./config.sh remove --token "$T"; then
-        failed=1; echo "✘ GitHub didn't unregister runner $i: delete $LABEL-$(hostname)-$i on the Runners page"
+        failed=1; echo "✘ GitHub didn't unregister runner $i: delete $LABEL-$HOST_TAG-$i on the Runners page"
       fi
     fi
     rm -rf "$d"   # a fresh install registers it again (--replace takes over a leftover name)
@@ -107,7 +135,7 @@ if [[ $MODE == remove ]]; then
       [[ -n "$T" ]] || T=$(token "Removal token (GitHub → Settings → Actions → Runners → a pc-ci runner → Remove)")
       rm -rf "/home/$u/runner"; cp -a "$c" "/home/$u/runner"; chown -R "$u:$DEP_GROUP" "/home/$u/runner"
       if ! as_user "$u" "/home/$u/runner" ./config.sh remove --token "$T"; then
-        failed=1; echo "✘ GitHub didn't unregister Dependabot runner $i: delete pc-ci-dep-$(hostname)-$i on the Runners page"
+        failed=1; echo "✘ GitHub didn't unregister Dependabot runner $i: delete pc-ci-dep-$HOST_TAG-$i on the Runners page"
       fi
       rm -rf "/home/$u/runner"
     fi
@@ -119,17 +147,18 @@ if [[ $MODE == remove ]]; then
   echo "✔ runners removed (users $RUSER and $DEP_GROUP-N kept; delete with: sudo userdel -r <user>)"; exit 0
 fi
 
-[[ -d /run/systemd/system ]] || { echo "✘ systemd is off in WSL (hermes/wsl/install.ps1 turns it on)"; exit 1; }
+[[ -d /run/systemd/system ]] || { (( IS_WSL )) && echo "✘ systemd is off in WSL (hermes/wsl/install.ps1 turns it on)" || echo "✘ needs systemd"; exit 1; }
 case "$(uname -m)" in x86_64) ARCH=x64 ;; *) echo "✘ only x86_64 is supported here ($(uname -m))"; exit 1 ;; esac
 
 # 1) the tools the workflows expect (GitHub's own runners have them preinstalled)
 if [[ $MODE == install ]]; then
-  apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git jq gh curl unzip ca-certificates openssl python3 tar >/dev/null
-  echo "✔ apt: git jq gh curl unzip openssl python3"
+  # compose-smoke.yml unpacks Docker's compose .deb with dpkg-deb (Ubuntu has it already), else bsdtar
+  pkgs git jq gh curl unzip ca-certificates openssl python3 tar -- \
+       git jq github-cli curl unzip ca-certificates openssl python tar dpkg libarchive
+  echo "✔ $PKG on $(os_name): git jq gh curl unzip openssl python3"
 fi
 if ! command -v iptables >/dev/null; then
-  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iptables >/dev/null
+  pkgs iptables -- iptables
 fi
 
 # release_asset OWNER/REPO REGEX → "url sha256" of the newest release's asset, from GitHub's own digest
@@ -419,15 +448,28 @@ fi
 # 5) the runner itself (latest release, checksum checked), once per runner directory
 fetch_checked actions/runner "actions-runner-linux-$ARCH-[0-9.]+\\.tar\\.gz" "$TMP/runner.tgz"
 mkdir "$TMP/r" && tar xzf "$TMP/runner.tgz" -C "$TMP/r"
-"$TMP/r/bin/installdependencies.sh" >/dev/null
+runner_deps "$TMP/r"   # its .NET libraries (os.sh: installdependencies.sh only knows apt/dnf/yum/zypper)
 write_unit
+if (( REREG )); then
+  # GitHub drops a runner that's been offline 14 days; its copy here still thinks it's registered and
+  # keeps failing. Forget the local registrations, so the loops below register every runner again
+  for d in $(dirs); do
+    systemctl stop "$UNIT@${d##*-}.service" 2>/dev/null || true
+    rm -f "$d/.runner" "$d/.credentials" "$d/.credentials_rsaparams"
+  done
+  for c in $(dep_dirs); do
+    systemctl stop "$DEP_UNIT@${c##*-}.service" 2>/dev/null || true
+    rm -rf "$c"
+  done
+  echo "✔ local registrations forgotten: registering them again as $LABEL-$HOST_TAG-N"
+fi
 T=""
 for i in $(seq 1 "$COUNT"); do
   d=$RHOME/runner-$i
   if [[ ! -x $d/run.sh ]]; then rm -rf "$d"; cp -a "$TMP/r" "$d"; chown -R $RUSER: "$d"; fi
   if [[ ! -f $d/.runner ]]; then
     [[ -n "$T" ]] || T=$(token)
-    as_runner "$d" ./config.sh --unattended --url "$REPO_URL" --token "$T" --name "$LABEL-$(hostname)-$i" --labels $LABEL --replace
+    as_runner "$d" ./config.sh --unattended --url "$REPO_URL" --token "$T" --name "$LABEL-$HOST_TAG-$i" --labels $LABEL --replace
   fi
   systemctl enable --now "$UNIT@$i.service" >/dev/null 2>&1
 done
@@ -440,7 +482,7 @@ for i in $(seq 1 "$DEP_COUNT"); do
     rm -rf "/home/$u/runner" "$c"; cp -a "$TMP/r" "/home/$u/runner"; chown -R "$u:$DEP_GROUP" "/home/$u/runner"
     [[ -n "$T" ]] || T=$(token)
     as_user "$u" "/home/$u/runner" ./config.sh --unattended --url "$REPO_URL" --token "$T" \
-      --name "pc-ci-dep-$(hostname)-$i" --labels $DEP_LABEL --replace --disableupdate
+      --name "pc-ci-dep-$HOST_TAG-$i" --labels $DEP_LABEL --replace --disableupdate
     cp -a "/home/$u/runner" "$c"; chown -R root:root "$c"; chmod 700 "$c"
   fi
   systemctl enable "$DEP_UNIT@$i.service" >/dev/null 2>&1
@@ -448,11 +490,11 @@ for i in $(seq 1 "$DEP_COUNT"); do
 done
 sleep 3
 for i in $(seq 1 "$COUNT"); do
-  systemctl is-active --quiet "$UNIT@$i.service" && echo "✔ runner $LABEL-$(hostname)-$i is running" \
+  systemctl is-active --quiet "$UNIT@$i.service" && echo "✔ runner $LABEL-$HOST_TAG-$i is running" \
     || echo "✘ runner $i isn't running: journalctl -u $UNIT@$i"
 done
 for i in $(seq 1 "$DEP_COUNT"); do
-  systemctl is-active --quiet "$DEP_UNIT@$i.service" && echo "✔ Dependabot runner pc-ci-dep-$(hostname)-$i is running" \
+  systemctl is-active --quiet "$DEP_UNIT@$i.service" && echo "✔ Dependabot runner pc-ci-dep-$HOST_TAG-$i is running" \
     || echo "✘ Dependabot runner $i isn't running: journalctl -u $DEP_UNIT@$i"
 done
 
@@ -465,5 +507,11 @@ if (( PAD )); then
 else
   echo "  They show under GitHub → Settings → Actions → Runners with the labels $LABEL and $DEP_LABEL."
 fi
-echo "  They run only while WSL does. Keep WSL up (once, Administrator PowerShell on Windows, repo folder):"
-echo "    powershell -ExecutionPolicy Bypass -File hermes\\wsl\\keep-wsl-running.ps1"
+if (( IS_WSL )); then
+  echo "  They run only while WSL does. Keep WSL up (once, Administrator PowerShell on Windows, repo folder):"
+  echo "    powershell -ExecutionPolicy Bypass -File hermes\\wsl\\keep-wsl-running.ps1"
+else
+  echo "  They start at boot with $(os_name), no sign-in needed; Windows' WSL has runners of its own, with the"
+  echo "  same labels. Booted into the other OS for over 14 days? GitHub drops them: run this again with"
+  echo "  --reregister (asks for a new token)."
+fi

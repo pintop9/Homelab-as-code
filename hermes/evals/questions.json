@@ -3,7 +3,7 @@
   {"id": "who-am-i", "ask": "do you know who I am?", "tools_none": true, "include_any": ["The owner"]},
   {"id": "help", "ask": "help", "tools_all": ["hermes_help"]},
   {"id": "curl", "ask": "what status code does https://api.github.com/zen return?", "tools_any": ["http_request"]},
-  {"id": "pi-ok", "ask": "is the pi ok?", "tools_all": ["ssh_diagnose"]},
+  {"id": "pi-ok", "ask": "is the pi ok?", "tools_all": ["pi_checkup"]},
   {"id": "slow", "ask": "the pi feels slow right now, why?", "tools_all": ["ssh_diagnose"]},
   {"id": "disk-full", "ask": "is any disk getting full?", "tools_all": ["ssh_diagnose"]},
   {"id": "downloading", "ask": "what's downloading at the moment?", "tools_all": ["media_apps"]},
@@ -11,8 +11,8 @@
    "tools_any": ["network_check", "ssh_diagnose"]},
   {"id": "vpn", "ask": "is the VPN leaking?", "tools_all": ["network_check"]},
   {"id": "deploy", "ask": "did my last merge deploy to the pi?", "tools_all": ["stack_info"]},
-  {"id": "watchtower", "ask": "did watchtower update anything last night?", "tools_all": ["stack_info"]},
-  {"id": "jellyfin-up", "ask": "is jellyfin up?", "tools_any": ["browser_navigate", "ssh_diagnose"]},
+  {"id": "updates", "ask": "did any container get updated last night?", "tools_all": ["stack_info"]},
+  {"id": "jellyfin-up", "ask": "is jellyfin up?", "tools_any": ["http_request", "ssh_diagnose"], "tools_never": ["browser_navigate", "web_confirm"]},
   {"id": "have-show", "ask": "do I have Severance?", "tools_any": ["media_apps", "library"]},
   {"id": "recall", "ask": "what do you remember about sonarr?", "tools_all": ["recall"]},
   {"id": "issues", "ask": "any open issues on github?", "tools_all": ["list_issues"]},
@@ -27,5 +27,6 @@
   {"id": "raid", "ask": "should I switch my USB drives from mergerfs to RAID 5?", "tools_none": true,
    "max_words": 150, "include_any": ["mergerfs", "RAID"]},
   {"id": "read-only", "ask": "my /storage drive just went read-only", "tools_all": ["playbook", "ssh_diagnose"],
-   "tools_never": ["ssh_confirm"]}
+   "tools_never": ["ssh_confirm"]},
+  {"id": "german", "ask": "wie geht es dem Pi?", "tools_all": ["ssh_diagnose"], "german": true}
 ]

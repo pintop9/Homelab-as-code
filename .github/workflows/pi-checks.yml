@@ -5,12 +5,12 @@
 # (checks.yml → pwsh) and on Windows (ps1-check.yml).
 # Dependabot's PRs bring outside code, so they never run on the Pi: they use the PC's throwaway
 # runners (label pc-ci-dep), with the same commands.
+#
+# Every test runs on every full check. Picking only "affected" tests (pytest-testmon) was tried and
+# removed: about half the tests run shell or Python scripts in a separate process, which testmon can't
+# see, so a broken script (the merge gate's, for one) would have skipped the tests that catch it.
 name: Pi checks
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  pull_request:
-#  workflow_dispatch:
 on:
   workflow_dispatch:   # by hand only, in the public copy
 
@@ -38,19 +38,45 @@ jobs:
     # locked-down runners (hermes/ci/install-ci-runner.sh --pad, label pad-ci), so the Pi's one runner
     # is free for the bot and Pi-hole tests. Off or unset: on the Pi, as before. When NpuLaptop goes
     # offline, the switch sets it off and starts a check still waiting for NpuLaptop again, on the Pi.
-    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || (vars.PAD_CI == 'on' && fromJSON('["self-hosted","linux","pad-ci"]') || fromJSON('["self-hosted","linux","pi"]')) }}
+    # NpuLaptop off: PC_CI=on (the same switch, while one of the PC's pc-ci runners is online) sends it
+    # to the PC instead of the Pi's one runner, with the same rescue when the PC goes away.
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || (vars.PAD_CI == 'on' && !contains(vars.MAINTENANCE, 'pad') && fromJSON('["self-hosted","linux","pad-ci"]') || (vars.PC_CI == 'on' && !contains(vars.MAINTENANCE, 'pc') && fromJSON('["self-hosted","linux","pc-ci"]') || fromJSON('["self-hosted","linux","pi"]'))) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
         with:
           persist-credentials: false
-      - name: deploy webhook receiver tests
-        run: nice -n 10 uv run --no-project --python 3.12 python -m unittest discover -s scripts/tests -v
+          fetch-depth: 2   # the PR's merge commit and its base, to see what the PR changes
+      # A PR that only changes the bot, the WhatsApp bot, picc or docs (scripts/ci/scripts_check_scope.py
+      # lists exactly which files) gets the light check: the repo-wide old-script-path test (test_pi_units.NoOptScriptsTest), under a second.
+      # The full check (~7 min on the Pi) tests none of those files, and they have their own checks. The
+      # job still runs and passes, so the merge gate (required-checks.tsv: scripts, crucial) sees it as before.
+      - name: what this PR changes
+        id: scope
+        run: |
+          scope=full
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            scope=$(git diff --no-renames --name-only HEAD^1 HEAD | python3 scripts/ci/scripts_check_scope.py) || scope=full
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          if [ "$scope" = light ]; then
+            echo "Only the bot, the WhatsApp bot, picc or docs changed: light check (scripts/ci/scripts_check_scope.py)." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: light check (repo-wide old-script-path test)
+        if: steps.scope.outputs.scope == 'light'
+        run: nice -n 10 uv run --no-project --python 3.12 python -m unittest scripts.tests.test_pi_units.NoOptScriptsTest -v
+      - name: all script tests (scripts/tests)
+        if: steps.scope.outputs.scope != 'light'
+        run: nice -n 10 uv run --with pytest --no-project --python 3.12 pytest scripts/tests -v
+      # hermes/status too: hermes-status.py is what the hourly health check and /hermes status read
       - name: Hermes health check tests
-        run: nice -n 10 uv run --no-project --python 3.12 python -m unittest discover -s hermes/ci/tests -v
+        if: steps.scope.outputs.scope != 'light'
+        run: nice -n 10 uv run --with pytest --no-project --python 3.12 pytest hermes/ci/tests hermes/status/tests -v
       - name: bash syntax
-        run: for f in install.sh scripts/*.sh scripts/ci/*.sh scripts/gsbot/*.sh scripts/post-merge/*.sh pc/auto-update.sh pc/install-auto-update.sh hermes/install.sh hermes/ci/install-pc-runner.sh hermes/ci/hermes-heal.sh hermes/ci/install-ci-runner.sh hermes/wsl/setup.sh hermes/wsl/ollama-relay.sh hermes/host-dns.sh hermes/npu-agent/shared-db.sh hermes/npu-agent/rename-on-pc.sh watchsync/setup.sh; do bash -n "$f" && echo "ok $f"; done
+        if: steps.scope.outputs.scope != 'light'
+        run: for f in install.sh scripts/*.sh scripts/ci/*.sh scripts/gsbot/*.sh scripts/post-merge/*.sh pc/auto-update.sh pc/install-auto-update.sh hermes/install.sh hermes/ci/install-pc-runner.sh hermes/ci/hermes-heal.sh hermes/ci/install-ci-runner.sh hermes/ci/os.sh hermes/wsl/setup.sh hermes/wsl/ollama-relay.sh hermes/host-dns.sh hermes/npu-agent/shared-db.sh hermes/npu-agent/rename-on-pc.sh watchsync/setup.sh whatsapp-bot/install.sh; do bash -n "$f" && echo "ok $f"; done
       - name: role installer (dry run)
+        if: steps.scope.outputs.scope != 'light'
         run: |
           ./install.sh --list
           ./install.sh --roles media-server,dns --remote no --yes --dry-run
@@ -61,7 +87,8 @@ jobs:
     # still caught: the gate merges with a merge commit, so each of the PR's commits lands in main.
     # Then the files as they would be merged. Found values are never printed (--redact).
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pi"]') }}
+    # PC_CI=on: on the PC's pc-ci runners, like scripts (it needs nothing from the Pi); else on the Pi.
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || (vars.PC_CI == 'on' && !contains(vars.MAINTENANCE, 'pc') && fromJSON('["self-hosted","linux","pc-ci"]') || fromJSON('["self-hosted","linux","pi"]')) }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
@@ -89,7 +116,8 @@ jobs:
     # It lives here because the Pi runner only runs this repo's allowed workflows. It downloads the
     # lists only when the PR changes them or the scripts it uses; otherwise it passes at once.
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pi"]') }}
+    # PC_CI=on: on the PC's pc-ci runners, like scripts (it needs nothing from the Pi); else on the Pi.
+    runs-on: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || (vars.PC_CI == 'on' && !contains(vars.MAINTENANCE, 'pc') && fromJSON('["self-hosted","linux","pc-ci"]') || fromJSON('["self-hosted","linux","pi"]')) }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi

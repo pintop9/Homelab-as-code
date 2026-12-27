@@ -136,5 +136,40 @@ class Guard(unittest.TestCase):
         self.assertEqual(sent, [])
 
 
+class Parked(unittest.TestCase):
+    """A container that is off on purpose (/schedule, name=manual) is not the guard's business."""
+
+    def test_parked_container_is_left_out(self):
+        import scheduler
+        with patch.object(vpn, "DEPENDENTS", ["qbittorrent", "jackett"]), \
+             patch.object(scheduler, "SCHEDULE", {"qbittorrent": []}), \
+             patch.dict(scheduler._state, {"enabled": True, "manual": []}):
+            self.assertEqual(vpn._dependents(), ["jackett"])
+            scheduler._state["manual"] = ["qbittorrent"]      # started from the bot: watched again
+            self.assertEqual(vpn._dependents(), ["qbittorrent", "jackett"])
+
+
+class StateFile(unittest.TestCase):
+    def test_a_power_cut_while_saving_keeps_the_old_state(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(vpn, "STATE_FILE", os.path.join(d, "vpn_state.json")):
+            vpn._save({"alerted": 1})
+            real = open
+
+            class Cut:
+                """The write stops half-way."""
+                def __init__(self, fh): self.fh = fh
+                def __enter__(self): return self
+                def __exit__(self, *_a): self.fh.close()
+                def write(self, text):
+                    self.fh.write(text[:3])
+                    raise OSError("power cut")
+            with patch("builtins.open", side_effect=lambda p, mode="r", **k:
+                       Cut(real(p, mode, **k)) if "w" in mode else real(p, mode, **k)):
+                vpn._save({"alerted": 2, "count": 3})
+            self.assertEqual(vpn._load(), {"alerted": 1})
+            vpn._save({"alerted": 2})
+            self.assertEqual(vpn._load(), {"alerted": 2})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,11 @@ SigninAlertTest: a backup reviewer that is installed but signed out (or fails on
 gets one Telegram alert with its sign-in command (a fake `curl`), at most once a day.
 SilentCodexTest: Codex stays quiet past the checks wait without a limit notice: the review on the Pi stands in.
 ReaskTest: the gate asks Codex itself to review a new commit after an older one was reviewed.
+ReuseTest: main merged into a PR (same own changes, pr-diff-id.sh): Codex's or the Pi's review of the older
+commit counts for the new one, so nothing is asked or reviewed again.
+ParkTest: a crucial check still queued on the Pi ends the job with the `ai-review-gate` status pending,
+instead of holding the Pi's only gate runner; the run that finds everything green clears it and merges.
+OwnerFilesTest: a PR that touches a file with power over the Pi, the PC or the safeguards waits for the owner.
 TriageTest: unanswered Codex comments go to codex-triage.py (a stand-in here) first; ones it
 resolves no longer hold the merge.
 
@@ -20,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -31,6 +37,7 @@ GATE = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "ai-review-
 BACKUP = GATE.with_name("codex-backup-review.sh")
 CLAUDE_BACKUP = GATE.with_name("claude-backup-review.sh")
 SIGNIN_CHECK = GATE.with_name("backup-signin-check.sh")
+DIFF_ID = GATE.with_name("pr-diff-id.sh")
 
 # a stand-in Claude Code CLI: "auth status" per FAKE_CLAUDE_LOGIN (default: not signed in, so the other
 # tests never reach it); "-p" answers FAKE_CLAUDE_OUT (the whole JSON) or FAKE_CLAUDE_RESULT
@@ -66,6 +73,8 @@ prompt = sys.stdin.read()
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write("codex-prompt-has-diff " + str("+new line" in prompt) + "\n")
 if os.environ.get("FAKE_CODEX_FAIL"):
+    if os.environ.get("FAKE_CODEX_ECHO") == "1":   # the real CLI echoes the prompt into its log
+        sys.stdout.write("user\n" + prompt + "\n"); sys.stdout.flush()
     sys.stderr.write(os.environ["FAKE_CODEX_FAIL"]); sys.exit(1)
 open(a[a.index("-o") + 1], "w").write(os.environ["FAKE_CODEX_RESULT"])
 """
@@ -79,11 +88,16 @@ with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(" ".join(a) + "\n")
 assert a[0] == "api"
 if "Accept: application/vnd.github.diff" in a:
+    cmp = next((x for x in a if "/compare/" in x), None)
+    if cmp:   # pr-diff-id.sh: the PR's own changes as of one commit ("compare" fixture, by commit)
+        sys.stdout.write(fx.get("compare", {}).get(cmp.rsplit("...", 1)[-1], "")); sys.exit(0)
     sys.stdout.write(fx.get("diff", "")); sys.exit(0)
 jq = a[a.index("--jq") + 1] if "--jq" in a else None
 path = "graphql" if a[1] == "graphql" else next(x for x in a[1:] if x.startswith("repos/"))
 method = a[a.index("-X") + 1] if "-X" in a else ("POST" if "-f" in a else "GET")
 ep = path.split("?")[0].split("/", 3)[3] if path.count("/") >= 3 else ""
+if method != "GET" and any(ep == f for f in fx.get("fail_posts", [])):
+    sys.stderr.write("HTTP 403\n"); sys.exit(1)   # a write GitHub refuses (fixture "fail_posts")
 if path == "graphql":
     out = {"data": {"repository": {"pullRequest": {"reviewThreads": {
         "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": fx.get("threads", [])}}}}}
@@ -102,7 +116,7 @@ elif ep == "pulls/7/files":
 elif ep.startswith("commits/") and ep.endswith("/check-runs"):
     out = {"check_runs": fx["runs"]}
 elif ep.startswith("commits/") and ep.endswith("/statuses"):
-    out = []
+    out = fx.get("statuses", [])
 elif ep == "":
     out = {"default_branch": "main"}
 else:
@@ -143,6 +157,7 @@ class GateHarness(unittest.TestCase):
         shutil.copy(BACKUP, sd / "codex-backup-review.sh")
         shutil.copy(CLAUDE_BACKUP, sd / "claude-backup-review.sh")
         shutil.copy(SIGNIN_CHECK, sd / "backup-signin-check.sh")
+        shutil.copy(DIFF_ID, sd / "pr-diff-id.sh")
         write_exe(b / "codex", FAKE_CODEX)
         write_exe(b / "claude", FAKE_CLAUDE)
         (sd / "required-checks.tsv").write_text(
@@ -160,7 +175,8 @@ class GateHarness(unittest.TestCase):
              backup="off", env_extra=None, **extra):
         self.fixture.write_text(json.dumps({
             "pr": PR, "runs": runs,
-            "files": [{"filename": f, "patch": "@@ -1 +1 @@\n-a\n+b", "changes": 2} for f in files],
+            "files": [f if isinstance(f, dict) else {"filename": f, "patch": "@@ -1 +1 @@\n-a\n+b", "changes": 2}
+                      for f in files],
             **extra,
         }))
         env = {**os.environ,
@@ -181,6 +197,12 @@ class GateHarness(unittest.TestCase):
         env.pop("CODEX_REASK", None)
         env.pop("CODEX_GITHUB", None)
         env.pop("CLAUDE_BACKUP", None)
+        env.pop("GATE_NEEDS_YOU", None)
+        env.pop("REVIEW_REUSE", None)
+        env.pop("RUN_ID", None)
+        env["GATE_PARK"] = "off"   # ParkTest turns it on
+        env["BASE_REF"] = "main"
+        env["DOCS_FAST_MERGE"] = "off"   # the default file is README.md; DocsFastMergeTest turns it on
         env.update(env_extra or {})
         p = subprocess.run(["bash", str(self.script)], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -192,6 +214,21 @@ class GateHarness(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq and bash")
 class GateTest(GateHarness):
+    def test_review_cancelled_by_a_newer_commit_stays_quiet(self):
+        # pr-update merged main into the PR: this run's review was cancelled, the newer run decides
+        out = self.gate([run("scripts", "completed", "success")], pr={**PR, "head": {"sha": "def456"}},
+                        env_extra={"REVIEW_RESULT": "cancelled", "REVIEW_JSON": ""})
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("the newer run decides", out)
+        self.assertNotIn("issues/7/comments -f body", out)
+        self.assertNotIn("didn't finish", out)
+
+    def test_review_cancelled_on_the_current_commit_still_tells_the_owner(self):
+        out = self.gate([run("scripts", "completed", "success")],
+                        env_extra={"REVIEW_RESULT": "cancelled", "REVIEW_JSON": ""})
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("the AI review didn't finish", out)
+
     def test_optional_check_the_pc_never_started_is_skipped(self):
         out = self.gate([run("scripts", "completed", "success"), run("helm", "queued")])
         self.assertTrue(self.merged(out), out)
@@ -240,9 +277,312 @@ class GateTest(GateHarness):
         self.assertNotIn("Skipped", (self.tmp / "summary").read_text())
 
 
+# Real files only the owner may merge (OWNER_FILES and OWNER_DIRS in the gate), by hand, not read from the gate.
+OWNER_PATHS = """
+docker-compose.yml media/docker-compose.quicksync.yml helm/pi-stack/values.yaml helm/pi-stack/templates/apps.yaml
+helm/pi-stack/files/10-pool-links.sh qbittorrent/custom-cont-init.d/10-pool-links.sh
+scripts/github_webhook.py scripts/deploy_health.py scripts/ci_switch.py scripts/pihole_check.py scripts/dora.py
+scripts/roles.sh scripts/safe-update.sh scripts/pi-weekly-maintenance.sh scripts/sd_cleanup.py
+scripts/pi-recovery-setup.sh scripts/drive-onboard.sh scripts/pihole-allowlist.sh scripts/pihole-adlists.sh
+scripts/pihole-backup.sh scripts/pihole_list_health.py scripts/healthchecks-ping.sh scripts/post-merge/pi.sh
+scripts/post-merge/windows.ps1 config/kometa/apply-config.sh kagentdb/backup.sh scripts/seedbox/seedbox_sync.py
+scripts/ci/refresh-runner.sh scripts/ci/pihole-test.sh scripts/ci/pi-bot-test.sh scripts/ci/smoke.sh
+scripts/ci/sandbox-test.sh scripts/ci/compose.ci.yml scripts/ci/affected.py scripts/ci/scripts_check_scope.py
+install.sh hermes/install.sh hermes/wsl/install.ps1 pc/install-linux.sh pc/install-auto-update.ps1
+kagentdb/install-backup.sh scripts/gsbot/install-codex.sh
+hermes/wsl/setup.sh hermes/wsl/ollama-relay.sh watchsync/setup.sh kagentdb/setup-kagent.sh kagentdb/setup.sql
+pc/auto-update.sh pc/auto-update.ps1 pc/firmware.ps1 pc/ansible/updates.yml hermes/host-dns.sh
+handheld/save-backup.sh scripts/pihole_list_vet.py
+.gitleaks.toml .gitleaksignore
+config/pihole/allowlist.txt config/pihole/never-block.txt
+CLAUDE.md AGENTS.md .claude/skills/pi-doctor/SKILL.md .claude/skills/run-picc/driver.py
+hermes/ssh-mcp/playbooks/ssh.md hermes/ssh-mcp/server.py hermes/manifests/05-agent.yaml hermes/npu-agent/05-agent.yaml hermes/kagent/kagent-config.yaml
+hermes/argocd/hermes-app.yaml hermes/terraform/main.tf hermes/systemd/minikube.service hermes/ci/check-templates.py
+scripts/gsbot/owner_gate.py scripts/gsbot/claude_chat.py scripts/gsbot/codex_chat.py scripts/gsbot/fixer.py
+scripts/gsbot/docker_api.py
+picc/requirements.txt hermes/ssh-mcp/requirements.txt
+hermes/ssh-mcp/Dockerfile
+""".split()
+# Real files a clean PR may still merge by itself.
+FREE_PATHS = """
+scripts/gsbot/gsbot2.py scripts/gsbot/tonight.py scripts/gsbot/menu.py scripts/gsbot/features.py
+scripts/gsbot/README.md README.md docs/HOW_IT_WORKS.md docs/HOMELAB.md scripts/tests/test_ai_review_gate.py
+scripts/tests/test_docs_targets.py scripts/ci/tests/test-pi-deploy-pihole.sh hermes/ssh-mcp/tests/test_http.py
+hermes/ci/tests/test_hermes_health.py hermes/README.md hermes/npu-agent/README.md helm/pi-stack/README.md
+picc/storage.py picc/actions.py monitoring/grafana/dashboards/pi.json monitoring/docker-stats/exporter.py
+monitoring/uplink/exporter.py config/pihole/adlists.txt scripts/health_sweep.py
+""".split()
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq and bash")
+class OwnerFilesTest(GateHarness):
+    """The real gate over real paths: which ones wait for the owner's merge."""
+    ALL_GREEN = [run(n, "completed", "success") for n in ("scripts", "helm", "test")]
+
+    def held(self, files, **kw) -> set:
+        """The files a "needs your merge" comment names as the reason."""
+        self.log.unlink(missing_ok=True)
+        out = self.gate(self.ALL_GREEN, files=files, **kw)
+        lines = [ln for ln in out.splitlines() if ln.startswith("- touches ")]
+        if lines:
+            self.assertIn("needs your merge", out)
+            self.assertFalse(self.merged(out), out)
+        return {f for ln in lines for f in re.findall(r"`([^`]+)`", ln)}
+
+    def test_listed_paths_exist(self):
+        root = GATE.parents[2]
+        gone = [p for p in OWNER_PATHS + FREE_PATHS if not (root / p).is_file()]
+        self.assertEqual(gone, [], "renamed or removed: fix the gate's patterns and this list")
+
+    def test_files_with_power_wait_for_the_owner(self):
+        self.assertEqual(sorted(set(OWNER_PATHS) - self.held(OWNER_PATHS)), [])
+
+    def test_new_or_nested_names_wait_too(self):
+        # not in the repo today; Compose reads the first two by itself
+        paths = ["compose.yaml", "docker-compose.override.yml", "sub/CLAUDE.md", "hermes/AGENTS.md",
+                 "hermes/ssh-mcp/tests/CLAUDE.md", "picc/.claude/skills/x/SKILL.md", "x/requirements-dev.txt",
+                 ".mcp.json", "CLAUDE.local.md", "AGENTS.override.md", "helm/pi-stack/templates/x.md"]
+        self.assertEqual(sorted(set(paths) - self.held(paths)), [])
+
+    def test_everyday_files_still_merge(self):
+        self.assertEqual(self.held(FREE_PATHS), set())
+        self.assertTrue(self.merged(self.log.read_text()))
+
+    def test_one_owner_file_holds_a_clean_pr(self):
+        for path in ("docker-compose.yml", "CLAUDE.md"):
+            for docs_fast in ("on", "off"):
+                with self.subTest(path=path, docs_fast=docs_fast):
+                    self.assertEqual(self.held([path], env_extra={"DOCS_FAST_MERGE": docs_fast}), {path})
+
+    def test_bot_feature_merges(self):
+        self.assertEqual(self.held(["scripts/gsbot/tonight.py"]), set())
+        self.assertTrue(self.merged(self.log.read_text()))
+
+    def test_old_name_of_a_rename_counts(self):
+        files = [{"filename": "docs/old.md", "previous_filename": "CLAUDE.md", "patch": "", "changes": 0}]
+        self.assertEqual(self.held(files, env_extra={"DOCS_FAST_MERGE": "on"}), {"CLAUDE.md"})
+
+    def test_owner_files_alone_dont_ask_codex(self):
+        # Codex reviews are scarce: these were not Codex-risky before the owner list, and still aren't
+        already = re.compile(r"^hermes/(ssh-mcp|ci)/|^scripts/ci/|(^|/)install[^/]*\.(sh|ps1)$|^scripts/github_webhook\.py$")
+        paths = [p for p in OWNER_PATHS if not already.search(p)]
+        self.assertGreater(len(paths), 40)
+        self.assertEqual(sorted(set(paths) - self.held(paths, codex="risky")), [])
+        log = self.log.read_text()
+        self.assertIn("Codex: not needed here", log)
+        self.assertNotIn("Codex: needed here", log)
+        self.held(["scripts/github_webhook.py"], codex="risky")
+        self.assertIn("Codex: needed here", self.log.read_text())
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq and bash")
+class ParkTest(GateHarness):
+    """GATE_PARK: the gate doesn't sit on the Pi's one gate runner while crucial checks wait in the Pi's queue."""
+    PARKED = [{"context": "ai-review-gate", "state": "pending"}]
+
+    def park(self, runs, **kw):
+        env = {"GATE_PARK": "on", **kw.pop("env_extra", {})}
+        return self.gate(runs, env_extra=env, **kw)
+
+    def status_posts(self, out: str) -> list[str]:
+        return [ln for ln in out.splitlines() if "statuses/abc123" in ln and "-X POST" in ln]
+
+    def test_crucial_check_queued_parks_with_a_pending_status(self):
+        out = self.park([run("scripts", "queued"), run("helm", "completed", "success")], wait="30")
+        self.assertFalse(self.merged(out), out)
+        posts = self.status_posts(out)
+        self.assertEqual(len(posts), 1, out)
+        self.assertIn("state=pending", posts[0])
+        self.assertIn("context=ai-review-gate", posts[0])
+        self.assertIn("Waiting for: scripts", posts[0])
+        self.assertNotIn("issues/7/comments -f", out)   # no "not merged" comment: it isn't a verdict
+
+    def cancels(self, out: str) -> list[str]:
+        return [ln for ln in out.splitlines() if "actions/runs/" in ln and ln.rstrip().endswith("cancel")]
+
+    def test_parked_run_cancels_itself_so_the_pr_shows_no_green_tick(self):
+        # 2026-12-25: a parked job ended green, and PR 624 was merged by hand 20 s later with Pi checks queued.
+        # force-cancel, not cancel: the gate job's `if:` holds always(), which a plain cancel lets run to the
+        # end (PR 633's parked job still ended green after its cancel)
+        out = self.park([run("scripts", "queued")], env_extra={"RUN_ID": "99", "GATE_CANCEL_WAIT": "0"})
+        self.assertFalse(self.merged(out), out)
+        self.assertEqual(self.cancels(out), ["api -X POST repos/o/r/actions/runs/99/force-cancel"], out)
+        self.assertIn("state=pending", "".join(self.status_posts(out)))
+        self.assertIn("shows as cancelled", (self.tmp / "summary").read_text())
+
+    def test_refused_force_cancel_falls_back_to_a_plain_cancel(self):
+        out = self.park([run("scripts", "queued")], env_extra={"RUN_ID": "99", "GATE_CANCEL_WAIT": "0"},
+                        fail_posts=["actions/runs/99/force-cancel"])
+        self.assertFalse(self.merged(out), out)
+        self.assertEqual(self.cancels(out), ["api -X POST repos/o/r/actions/runs/99/force-cancel",
+                                             "api -X POST repos/o/r/actions/runs/99/cancel"], out)
+        self.assertNotIn("couldn't cancel this run", out)
+
+    def test_woken_run_that_merges_cancels_nothing(self):
+        out = self.park([run("scripts", "completed", "success")], statuses=self.PARKED,
+                        env_extra={"RUN_ID": "99"})
+        self.assertTrue(self.merged(out), out)
+        self.assertEqual(self.cancels(out), [], out)
+
+    def test_run_that_waits_on_the_runner_cancels_nothing(self):
+        out = self.gate([run("scripts", "queued")], wait="0", env_extra={"RUN_ID": "99"})
+        self.assertEqual(self.cancels(out), [], out)
+
+    def test_crucial_check_running_parks_too(self):
+        out = self.park([run("scripts", "in_progress")])
+        self.assertIn("state=pending", "".join(self.status_posts(out)))
+        self.assertFalse(self.merged(out), out)
+
+    def test_optional_check_alone_is_waited_for_on_the_runner(self):
+        # the PC's checks don't wake the gate, so the gate never parks for them alone
+        out = self.park([run("scripts", "completed", "success"), run("helm", "in_progress")], wait="0")
+        self.assertEqual(self.status_posts(out), [], out)
+        self.assertIn("still running", out)
+
+    def test_crucial_check_not_started_yet_is_not_parked_for(self):
+        # a check that hasn't registered can't wake the gate when it finishes
+        out = self.park([run("helm", "completed", "success")], wait="0")
+        self.assertEqual(self.status_posts(out), [], out)
+        self.assertIn("never ran", out)
+
+    def test_woken_gate_merges_and_clears_the_status(self):
+        out = self.park([run("scripts", "completed", "success")], statuses=self.PARKED)
+        self.assertTrue(self.merged(out), out)
+        posts = self.status_posts(out)
+        self.assertEqual(len(posts), 1, out)
+        self.assertIn("state=success", posts[0])
+
+    def test_woken_gate_that_goes_to_the_owner_clears_the_status_too(self):
+        out = self.park([run("scripts", "completed", "failure")], statuses=self.PARKED)
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("state=success", "".join(self.status_posts(out)))
+
+    def test_own_pending_status_isnt_waited_for(self):
+        out = self.park([run("scripts", "completed", "success")], statuses=self.PARKED, wait="0")
+        self.assertTrue(self.merged(out), out)
+
+    def test_park_off_waits_on_the_runner(self):
+        out = self.gate([run("scripts", "queued")], wait="0")
+        self.assertEqual(self.status_posts(out), [], out)
+        self.assertIn("still running", out)
+
+    def test_docs_pr_parks_while_the_secret_scan_is_queued(self):
+        out = self.park([run("secrets", "queued")], files=("docs/PLAN.md",),
+                        env_extra={"DOCS_FAST_MERGE": "on"}, optional_start="60")
+        self.assertIn("Waiting for: secrets", "".join(self.status_posts(out)))
+        self.assertFalse(self.merged(out), out)
+
+
+class DocsFastMergeTest(GateHarness):
+    """DOCS_FAST_MERGE: the owner's docs-only PRs merge once the secret scan passed, nothing else waited for."""
+    SCAN_OK = [run("secrets", "completed", "success"), run("scripts", "queued"), run("helm", "queued")]
+
+    def docs(self, runs=None, files=("docs/mini-pc/PLAN.md",), **kw):
+        kw.setdefault("env_extra", {"DOCS_FAST_MERGE": "on"})
+        return self.gate(self.SCAN_OK if runs is None else runs, files=files, optional_start="60", **kw)
+
+    def squashed(self, out: str) -> bool:
+        return "pulls/7/merge" in out and "merge_method=squash" in out
+
+    def test_docs_pr_merges_after_the_secret_scan_only(self):
+        out = self.docs(files=("docs/mini-pc/PLAN.md", "docs/images/bot-menu.png", "pc/MODELS.md"))
+        self.assertTrue(self.squashed(out), out)
+        self.assertIn("event=APPROVE", out)
+        self.assertIn("docs-sync.yml/dispatches", out)
+
+    def test_ai_review_findings_and_secret_words_dont_hold_docs(self):
+        files = [{"filename": "docs/PLAN.md", "patch": "@@ -1 +1 @@\n+put the API token in .env", "changes": 1}]
+        out = self.docs(files=files, env_extra={"DOCS_FAST_MERGE": "on", "REVIEW_JSON": json.dumps(
+            {"key_issues_to_review": [{"issue_header": "x"}], "security_concerns": "No"})})
+        self.assertTrue(self.squashed(out), out)
+
+    def test_secret_scan_still_running_is_waited_for(self):
+        out = self.docs([run("secrets", "in_progress")], wait="0")
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("didn't finish", out)
+
+    def test_secret_scan_missing_is_waited_for(self):
+        out = self.docs([run("scripts", "completed", "success")], wait="0")
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("`secrets`", out)
+
+    def test_failed_secret_scan_holds(self):
+        out = self.docs([run("secrets", "completed", "failure")])
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("checks didn't pass", out)
+
+    def test_readme_also_waits_for_scripts(self):
+        out = self.docs(files=("README.md",), wait="0")
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("`scripts`", out)
+        out = self.docs([run("secrets", "completed", "success"), run("scripts", "completed", "success")],
+                        files=("README.md",))
+        self.assertTrue(self.squashed(out), out)
+
+    def test_not_docs_take_the_normal_gate(self):
+        for files in (("docs/PLAN.md", "scripts/x.py"), ("CLAUDE.md",), ("AGENTS.md",), ("sub/CLAUDE.md",),
+                      (".claude/skills/pi-doctor/SKILL.md",), ("hermes/ssh-mcp/playbooks/ssh.md",),
+                      (".github/PULL_REQUEST_TEMPLATE.md",), ("docs/homelab.html",), ("site/index.html",),
+                      ("docs/images/x.svg",), ("config/pihole/adlists.txt",), ("requirements.txt",),
+                      ("whatsapp-bot/prompts/translate.md",), ("scripts/post-merge/README.md",),
+                      ("scripts/steps/README.md",)):
+            with self.subTest(files=files):
+                out = self.docs(files=files, wait="0")
+                self.assertFalse(self.squashed(out), out)
+                self.assertNotIn("Docs-only PR", (self.tmp / "summary").read_text() if (self.tmp / "summary").exists() else "")
+                (self.tmp / "summary").unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+
+    def test_code_renamed_to_markdown_isnt_docs(self):
+        files = [{"filename": "docs/old.md", "previous_filename": "scripts/old.py", "status": "renamed",
+                  "patch": "", "changes": 0}]
+        out = self.docs(files=files, wait="0")
+        self.assertFalse(self.squashed(out), out)
+
+    def test_deleted_doc_is_docs(self):
+        files = [{"filename": "docs/old.md", "status": "removed", "patch": "@@ -1 +0,0 @@\n-a", "changes": 1}]
+        self.assertTrue(self.squashed(self.docs(files=files)))
+
+    def test_someone_elses_or_labelled_pr_isnt_fast_merged(self):
+        out = self.docs(author="someone", wait="0")
+        self.assertFalse(self.merged(out), out)
+        out = self.docs(wait="0", pr={**PR, "labels": [{"name": "no-automerge"}]})
+        self.assertFalse(self.merged(out), out)
+
+    def test_switch_off_takes_the_normal_gate(self):
+        out = self.docs(env_extra={"DOCS_FAST_MERGE": "off"}, wait="0")
+        self.assertFalse(self.squashed(out), out)
+        self.assertIn("still running", out)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq and bash")
+class NeedsYouTest(GateHarness):
+    """GATE_NEEDS_YOU=off: no "PR needs you" Telegram; the PR comment that mentions the owner stays."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        write_exe(self.bin / "curl", "#!/bin/sh\necho \"curl $*\" >> \"$FAKE_LOG\"\n")
+
+    def held(self, **env):
+        return self.gate([run("helm", "completed", "failure"), run("scripts", "completed", "success")],
+                         env_extra={"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1", **env})
+
+    def test_on_by_default(self):
+        out = self.held()
+        self.assertIn("issues/7/comments", out)
+        self.assertIn("needs you", out)
+        self.assertIn("curl ", out)
+
+    def test_off_keeps_the_comment_drops_telegram(self):
+        out = self.held(GATE_NEEDS_YOU="off")
+        self.assertIn("issues/7/comments", out)
+        self.assertNotIn("curl ", out)
+        self.assertIn("GATE_NEEDS_YOU is off", out)
+
+
 CODEX = "chatgpt-codex-connector[bot]"
 GREEN = [run("scripts", "completed", "success"), run("helm", "completed", "success")]
-RISKY = ("scripts/ci/affected.py",)   # Codex-risky but not protected, so it can still auto-merge
+RISKY = ("scripts/ci/tests/test-pi-deploy-pihole.sh",)   # Codex-risky but not protected, so it can still auto-merge
 
 
 def codex_state(sha, status="completed", at="2026-12-14T10:05:00Z"):
@@ -719,6 +1059,16 @@ class ClaudeBackupTest(GateHarness):
         self.assertIn("Codex's plan allowance is used up too", out)
         self.assertIn("Claude on the Pi couldn't either: Claude's plan allowance is used up too", out)
 
+    def test_claude_weekly_limit_in_the_newer_cli_wording_is_a_limit(self):
+        out = self.backup(env_extra={"FAKE_CLAUDE_OUT": json.dumps(
+            {"type": "result", "subtype": "success", "is_error": True, "api_error": "usage_limit_reached",
+             "result": "You've hit your weekly limit · resets Dec 22, 8pm (Etc/UTC) · out of usage credits"})})
+        self.assertFalse(self.merged(out), out)
+        self.assertFalse(self.posted(out), out)
+        self.assertIn("Claude on the Pi couldn't either: Claude's plan allowance is used up too", out)
+        self.assertIn("it resets Dec 22, 8pm (Etc/UTC)", out)
+        self.assertNotIn("failed or took over", out)
+
     def test_claude_not_signed_in_says_how_to_sign_in(self):
         out = self.backup(env_extra={"FAKE_CLAUDE_LOGIN": "0"})
         self.assertFalse(self.merged(out), out)
@@ -764,13 +1114,13 @@ class SigninAlertTest(GateHarness):
         super().setUp()
         write_exe(self.bin / "curl", FAKE_CURL)
 
-    def backup(self, **env_extra):
+    def backup(self, diff=DIFF, **env_extra):
         env = {"FAKE_CODEX_RESULT": CLEAN_RESULT, "FAKE_CLAUDE_LOGIN": "1", "FAKE_CLAUDE_RESULT": CLEAN_RESULT,
                "TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "c", "PR_URL": "https://example.invalid/pr/7",
                **env_extra}
         if self.log.exists():
             self.log.unlink()
-        return self.gate(GREEN, files=RISKY, codex="risky", backup="on", diff=DIFF,
+        return self.gate(GREEN, files=RISKY, codex="risky", backup="on", diff=diff,
                          comments=[codex_state("abc123", "failed"), LIMIT], env_extra=env)
 
     @staticmethod
@@ -861,6 +1211,22 @@ class SigninAlertTest(GateHarness):
         self.assertEqual(self.alerts(out), [], out)
         self.assertNotIn("sign-in on the Pi has expired", out)
 
+    def test_limit_words_in_the_echoed_diff_do_not_hide_an_expired_sign_in(self):
+        diff = DIFF + "@@ -5 +5 @@\n+# back off on a rate limit or quota error\n"
+        out = self.backup(diff=diff, FAKE_CODEX_ECHO="1",
+                          FAKE_CODEX_FAIL="ERROR: 401 Unauthorized: Your refresh token has expired. Please log in again.")
+        self.assertNotIn("Codex's plan allowance is used up too", out)
+        a = self.alerts(out)
+        self.assertEqual(len(a), 1, out)
+        self.assertIn("Codex on the Pi", a[0])
+
+    def test_usage_limit_is_still_a_limit_when_the_prompt_is_echoed(self):
+        out = self.backup(FAKE_CODEX_ECHO="1", FAKE_CODEX_FAIL="ERROR: You've hit your usage limit.",
+                          FAKE_CLAUDE_OUT=json.dumps({"type": "result", "is_error": True,
+                                                      "result": "Claude AI usage limit reached|1765900000"}))
+        self.assertIn("Codex's plan allowance is used up too", out)
+        self.assertEqual(self.alerts(out), [], out)
+
     def test_usage_limit_is_not_a_sign_in_alert(self):
         out = self.backup(FAKE_CODEX_FAIL="error: You've hit your usage limit.")
         self.assertEqual(self.alerts(out), [], out)
@@ -925,12 +1291,39 @@ class SilentCodexTest(GateHarness):
         self.assertNotIn("codex exec", out)
         self.assertIn("isn't in after", out)
 
+    def fake_clock(self) -> int:
+        """The gate's own clock for one test: `date +%s` reads a file and `sleep N` adds N to it, so
+        "wait 30 s, look again" takes no real time and doesn't depend on how fast the runner is. The old
+        version of the test below gave Codex 4 real seconds; on a busy Pi the gate took longer than that
+        to get there and the test failed (2026-12-22). Any other `date` call goes to the real one."""
+        import time
+        now = int(time.time())
+        clock = self.tmp / "clock"
+        clock.write_text(str(now))
+        real_date = shutil.which("date") or "/bin/date"
+        write_exe(self.bin / "date", f'#!/bin/sh\nif [ "$#" = 1 ] && [ "$1" = "+%s" ]; then cat "{clock}"; '
+                                     f'else exec {real_date} "$@"; fi\n')
+        write_exe(self.bin / "sleep", f'#!/bin/sh\nn=${{1%.*}}; echo $(( $(cat "{clock}") + ${{n:-0}} )) > "{clock}"\n')
+        return now
+
     def test_waits_until_codex_had_its_quiet_minutes(self):
         import datetime as dt
-        asked = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=15) + dt.timedelta(seconds=4))
+        now = self.fake_clock()
+        # asked 14 min 15 s ago: 45 s of the 15 quiet minutes are left. The gate's first sleep (20 s) leaves
+        # 25 s, so it must sleep once more (30 s) and look again before the Pi may step in.
+        asked = dt.datetime.fromtimestamp(now, dt.timezone.utc) - dt.timedelta(minutes=15) + dt.timedelta(seconds=45)
         out = self.silent(comments=[ask(asked.strftime("%Y-%m-%dT%H:%M:%SZ"))])
         self.assertTrue(self.merged(out), out)
         self.assertGreater(out.count("/check-runs"), 1, out)   # it went round again before the Pi stepped in
+        self.assertGreaterEqual(int((self.tmp / "clock").read_text()) - now, 45)   # and only after the quiet time
+
+    def test_does_not_wait_once_the_quiet_minutes_are_over(self):
+        import datetime as dt
+        now = self.fake_clock()
+        asked = dt.datetime.fromtimestamp(now, dt.timezone.utc) - dt.timedelta(minutes=15, seconds=5)
+        out = self.silent(comments=[ask(asked.strftime("%Y-%m-%dT%H:%M:%SZ"))])
+        self.assertTrue(self.merged(out), out)
+        self.assertEqual(out.count("/check-runs"), 1, out)     # straight to the review on the Pi
 
     def test_green_at_the_deadline_merges(self):
         out = self.gate(GREEN, wait="0")
@@ -939,3 +1332,140 @@ class SilentCodexTest(GateHarness):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def diff_id(diff: str) -> str:
+    return subprocess.run(["git", "patch-id", "--stable"], input=diff, capture_output=True, text=True,
+                          check=True).stdout.split()[0]
+
+
+# the PR's own changes before and after main was merged in: other line numbers and blob ids, same lines
+OWN = ("diff --git a/scripts/ci/affected.py b/scripts/ci/affected.py\nindex 111..222 100644\n"
+       "--- a/scripts/ci/affected.py\n+++ b/scripts/ci/affected.py\n@@ -1,3 +1,3 @@\n a\n-old line\n+new line\n b\n")
+OWN_AFTER_MAIN = OWN.replace("index 111..222", "index 333..444").replace("@@ -1,3 +1,3 @@", "@@ -9,3 +9,3 @@")
+OTHER = OWN.replace("+new line", "+another line")
+
+
+def backup_comment_with_id(sha, verdict, did, mark="codex-backup-review:v1"):
+    c = backup_comment(sha, verdict)
+    c["body"] = c["body"].replace(f"<!-- codex-backup-review:v1 sha={sha} verdict={verdict} -->",
+                                  f"<!-- {mark} sha={sha} verdict={verdict} diff={did} -->")
+    return c
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash") and shutil.which("git"), "needs jq, bash and git")
+class ReuseTest(GateHarness):
+    """A review of an older commit with the same own changes counts for HEAD (REVIEW_REUSE, default on)."""
+
+    def asks(self, out: str) -> int:
+        return sum(1 for l in out.splitlines() if l.startswith("api repos/o/r/issues/7/comments -f body=@codex review"))
+
+    def pi(self, older=OWN, comments=None, env_extra=None, result=CLEAN_RESULT):
+        did = diff_id(OWN)
+        comments = comments or [codex_state("abc123", "failed"), LIMIT,
+                                backup_comment_with_id("old999", "clean", did)]
+        return self.gate(GREEN, files=RISKY, codex="risky", backup="on", diff=DIFF,
+                         compare={"old999": older, "abc123": OWN_AFTER_MAIN}, comments=comments,
+                         env_extra={"FAKE_CODEX_RESULT": result, **(env_extra or {})})
+
+    def test_ids_match_across_line_numbers_and_blob_ids(self):
+        self.assertEqual(diff_id(OWN), diff_id(OWN_AFTER_MAIN))
+        self.assertNotEqual(diff_id(OWN), diff_id(OTHER))
+
+    def test_pi_review_of_the_same_changes_is_reused(self):
+        out = self.pi()
+        self.assertTrue(self.merged(out), out)
+        self.assertNotIn("codex exec", out)
+
+    def test_pi_findings_on_the_same_changes_still_hold(self):
+        did = diff_id(OWN)
+        out = self.pi(comments=[codex_state("abc123", "failed"), LIMIT,
+                                backup_comment_with_id("old999", "issues", did)])
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("Old bug", out)
+        self.assertNotIn("codex exec", out)
+
+    def test_claude_review_of_the_same_changes_is_reused(self):
+        did = diff_id(OWN)
+        out = self.pi(comments=[codex_state("abc123", "failed"), LIMIT,
+                                backup_comment_with_id("old999", "clean", did, mark="claude-backup-review:v1")],
+                      env_extra={"FAKE_CODEX_FAIL": "error: You've hit your usage limit.", "FAKE_CLAUDE_LOGIN": "1",
+                                 "CLAUDE_BACKUP": "on"})
+        self.assertTrue(self.merged(out), out)
+        self.assertNotIn("claude -p", out)
+
+    def test_changed_own_lines_get_a_new_pi_review(self):
+        out = self.pi(older=OTHER, comments=[codex_state("abc123", "failed"), LIMIT,
+                                             backup_comment_with_id("old999", "clean", diff_id(OTHER))])
+        self.assertIn("codex exec", out)
+        self.assertIn(f"sha=abc123 verdict=clean diff={diff_id(OWN)}", out)   # the new review carries its id
+
+    def test_reuse_off_reviews_again(self):
+        out = self.pi(env_extra={"REVIEW_REUSE": "off"})
+        self.assertIn("codex exec", out)
+
+    def test_no_id_without_a_diff_reviews_again(self):
+        out = self.gate(GREEN, files=RISKY, codex="risky", backup="on", diff=DIFF,
+                        comments=[codex_state("abc123", "failed"), LIMIT,
+                                  backup_comment_with_id("old999", "clean", diff_id(OWN))],
+                        env_extra={"FAKE_CODEX_RESULT": CLEAN_RESULT})
+        self.assertIn("codex exec", out)
+
+    def test_codex_review_of_the_same_changes_counts(self):
+        out = self.gate(GREEN, files=RISKY, codex="risky", wait="0", comments=[codex_state("old999")],
+                        compare={"old999": OWN, "abc123": OWN_AFTER_MAIN})
+        self.assertTrue(self.merged(out), out)
+        self.assertEqual(self.asks(out), 0, out)
+        self.assertIn("has the same changes", (self.tmp / "summary").read_text())
+
+    def test_codex_review_of_other_changes_is_asked_again(self):
+        out = self.gate(GREEN, files=RISKY, codex="risky", wait="0", comments=[codex_state("old999")],
+                        compare={"old999": OTHER, "abc123": OWN_AFTER_MAIN})
+        self.assertFalse(self.merged(out), out)
+        self.assertEqual(self.asks(out), 1, out)
+
+    def test_unfinished_codex_review_of_the_same_changes_doesnt_count(self):
+        out = self.gate(GREEN, files=RISKY, codex="risky", wait="0",
+                        comments=[codex_state("old999", "in_progress")],
+                        compare={"old999": OWN, "abc123": OWN_AFTER_MAIN})
+        self.assertFalse(self.merged(out), out)
+
+    def test_open_codex_comment_from_the_older_commit_still_holds(self):
+        thread = {"isResolved": False, "path": "scripts/ci/affected.py",
+                  "comments": {"nodes": [{"author": {"login": CODEX}, "url": "x", "body": "P1 bug"}]}}
+        out = self.gate(GREEN, files=RISKY, codex="risky", wait="0", comments=[codex_state("old999")],
+                        compare={"old999": OWN, "abc123": OWN_AFTER_MAIN}, threads=[thread])
+        self.assertFalse(self.merged(out), out)
+        self.assertIn("aren't resolved", out)
+
+
+class ReviewRetryTest(unittest.TestCase):
+    """ai-review.yml: a PR-Agent review that fails, hangs past its time limit or gives no result is tried
+    once more, the same way, and the gate reads whichever try produced a result."""
+
+    def setUp(self):
+        text = (GATE.parents[1] / "workflows" / "ai-review.yml").read_text()
+        review = text.split("\n  review:\n", 1)[1].split("\n  gate:\n", 1)[0]
+        self.review = review
+        self.steps = review.split("\n      - name: ")[1:]
+
+    def test_two_tries_with_a_time_limit_each(self):
+        self.assertEqual(len(self.steps), 2, self.review)
+        first, second = self.steps
+        for step in (first, second):
+            self.assertRegex(step, r"\n        timeout-minutes: \d+\n")
+            self.assertIn("continue-on-error: true", step)
+        self.assertIn("id: pragent\n", first)
+        self.assertIn("id: pragent_retry\n", second)
+        self.assertIn("if: steps.pragent.outcome == 'failure' || steps.pragent.outputs.review == ''", second)
+        # the time limits fit in the job's own
+        job_limit = int(re.search(r"^    timeout-minutes: (\d+)$", self.review, re.M).group(1))
+        tries = [int(re.search(r"timeout-minutes: (\d+)", s).group(1)) for s in self.steps]
+        self.assertLess(sum(tries), job_limit)
+
+    def test_second_try_runs_the_same_review(self):
+        first, second = (s.split("        run: ", 1)[1].rstrip() for s in self.steps)
+        self.assertEqual(first, second)
+
+    def test_gate_reads_either_try(self):
+        self.assertIn("review: ${{ steps.pragent.outputs.review || steps.pragent_retry.outputs.review }}", self.review)

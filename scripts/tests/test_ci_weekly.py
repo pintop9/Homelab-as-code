@@ -249,6 +249,12 @@ class GateHookTest(unittest.TestCase):
         self.assertNotEqual(self.run_hook("ci-weekly.yml@refs/heads/feature", "workflow_dispatch"), 0)
         self.assertNotEqual(self.run_hook("ci-weekly.yml@refs/heads/main", "pull_request_target"), 0)
 
+    def test_live_data_on_schedule_and_dispatch_from_main_only(self):
+        self.assertEqual(self.run_hook("public-live-data.yml@refs/heads/main", "schedule"), 0)
+        self.assertEqual(self.run_hook("public-live-data.yml@refs/heads/main", "workflow_dispatch"), 0)
+        self.assertNotEqual(self.run_hook("public-live-data.yml@refs/heads/feature", "workflow_dispatch"), 0)
+        self.assertNotEqual(self.run_hook("public-live-data.yml@refs/heads/main", "pull_request"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

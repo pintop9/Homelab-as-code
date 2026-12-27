@@ -326,6 +326,24 @@ def check_updates():
              'stack_info(check="deploy")')
 
 
+def check_security():
+    """What the old shell checkup also covered: security updates, fail2ban, and SSH login attempts."""
+    sec = sum(1 for l in sh("apt list --upgradable 2>/dev/null", 25).splitlines() if "security" in l.lower())
+    if sec:
+        warn("updates", f"{sec} security updates waiting (The owner installs them)", 'stack_info(check="apt")')
+    if sh("systemctl list-unit-files fail2ban.service --no-legend 2>/dev/null"):
+        st = sh("systemctl is-active fail2ban")
+        if st != "active":
+            bad("fail2ban", f"fail2ban is {st or 'unknown'}: SSH brute-force attempts aren't being banned",
+                'ssh_diagnose(host="pi", check="service_status", service="fail2ban")')
+    tries = sh("journalctl -u ssh --since -24h --no-pager -o cat 2>/dev/null "
+               "| grep -cE 'Failed password|Invalid user'", 20)
+    if tries.isdigit() and int(tries) > 50:
+        warn("ssh logins", f"{tries} failed SSH logins in 24 h", 'security_audit(check="failed_logins")')
+    if not sec and not (tries.isdigit() and int(tries) > 50):
+        ok("security (no security updates waiting, no SSH login storm)")
+
+
 started = time.time()
 for step in (check_temperature, check_power, check_load, check_memory, check_disks, check_mounts, check_units):
     try:
@@ -337,7 +355,8 @@ try:
 except Exception as e:  # noqa: BLE001
     cs = {}
     warn("containers", f"check failed: {type(e).__name__}: {e}")
-for step, arg in ((check_compose, cs), (check_kernel, None), (check_network, cs), (check_clock, None), (check_updates, None)):
+for step, arg in ((check_compose, cs), (check_kernel, None), (check_network, cs), (check_clock, None),
+                  (check_updates, None), (check_security, None)):
     try:
         step(arg) if arg is not None else step()
     except Exception as e:  # noqa: BLE001

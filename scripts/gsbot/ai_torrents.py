@@ -45,6 +45,7 @@ from telegram.ext import CallbackQueryHandler, ContextTypes
 
 import local_ai
 import media_profile as mp
+import statefile
 import torrent2
 
 try:
@@ -354,7 +355,7 @@ async def _ai_pick(context, chat, tag: str, entry: dict, auto: bool = False) -> 
 
         entry["ai_prev"] = list(entry.get("selected") or [])
         entry["selected"] = [i for i, _ in picks]
-        sending_now = auto and not entry.get("sending") and torrent2.qbit_is_configured()
+        sending_now = auto and not entry.get("sending") and torrent2.downloads_ready()
         if sending_now:
             # Mark it as sending BEFORE anything redraws the list: otherwise the results
             # message shows "📥 Download 1 selected" while the download already started.
@@ -440,9 +441,7 @@ def _load() -> dict:
 
 def _save(st: dict) -> None:
     try:
-        with open(f"{STATE_FILE}.tmp", "w") as f:
-            json.dump(st, f)
-        os.replace(f"{STATE_FILE}.tmp", STATE_FILE)   # whole file or the old one, never half
+        statefile.write_json(STATE_FILE, st)   # only when it changed
     except OSError:
         pass
 
@@ -544,6 +543,9 @@ def _mon_message(items: list[dict], verdicts: dict, ai_label: str) -> tuple[str,
 
 
 async def monitor_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if torrent2.pi_qbit_parked() and not torrent2.seedbox_only():
+        return            # off on purpose: nothing downloads there, so nothing can stall
+    # (seedbox only: the list below is the seedbox's, whatever the Pi's old container does)
     try:
         torrents = await asyncio.to_thread(torrent2.qbit_downloads, "")
     except Exception as e:  # noqa: BLE001
@@ -626,7 +628,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not it:
         await q.answer("That warning is old; wait for the next check.", show_alert=True)
         return
-    qb = torrent2._get_qbit()
+    qb = torrent2.qbit_routed()   # the Pi's qBittorrent, or the seedbox's for a torrent that is there
     try:
         if action == "ra":
             await asyncio.to_thread(qb.reannounce, [it["hash"]])

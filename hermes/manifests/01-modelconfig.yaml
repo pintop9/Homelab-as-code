@@ -1,10 +1,19 @@
-# Hermes's model. qwen3:8b: much better tool calling and reasoning than hermes3:8b, and its stock
-# Ollama chat template keeps the system prompt when tools are sent (no custom Modelfile needed).
-# Fits fully on an 8 GB GPU (RTX 4060 laptop) at 16k context with OLLAMA_FLASH_ATTENTION=1 and
-# OLLAMA_KV_CACHE_TYPE=q8_0 (the installers set both). Sampling = Qwen's advice for thinking mode;
-# greedy / very low temperature makes Qwen3 loop.
+# Hermes's model. qwen3.5:9b (since 2026-12-19; was qwen3:8b): measured 18/18 first-try tool
+# choices against qwen3:8b's 12/18 (hermes/README, "Two agents"), and it is the Coder's model too,
+# so both agents share one loaded model and switching agents doesn't reload it. Trade-offs:
+# qwen3.5 has no /think//no_think soft switch, so Hermes reaches Ollama through think-switch
+# (02-ssh-mcp.yaml, hermes/think-switch): the bot still marks quick asks "/no_think" and the proxy
+# turns that into Ollama's "think": false; every other ask thinks. It writes a little slower than
+# qwen3 (25-30 tok/s on the RTX 4060 laptop). At 24k context it takes 6.7 GB, 84% on the 8 GB GPU,
+# with OLLAMA_FLASH_ATTENTION=1 and OLLAMA_KV_CACHE_TYPE=q8_0 (the installers set both); the rest
+# runs on the PC's CPU/RAM. The context is not what spills: at 16k it is 6.5 GB, 85% (README,
+# "Context window"). qwen3.5's attention is mostly linear, so its chat memory is small; the
+# 6.6 GB model file (weights + vision part) is what doesn't fit next to the GPU's own reserve.
+# Sampling = Qwen's advice for thinking mode; greedy / very low temperature makes Qwen loop.
 # The name stays hermes3-ollama so 04-agenttemplate.yaml and the live cluster keep working.
-# Roll back: model: hermes3-it, temperature "0.2", drop top_p/top_k (ollama/hermes3-it.Modelfile).
+# Roll back: model: qwen3:8b, num_ctx "16384" (the installers still pull it; think-switch serves
+# qwen3 the same way); or model:
+# hermes3-it, temperature "0.2", drop top_p/top_k (ollama/hermes3-it.Modelfile).
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -12,16 +21,18 @@ metadata:
   namespace: kagent
 spec:
   provider: Ollama
-  model: qwen3:8b
+  model: qwen3.5:9b
   ollama:
-    host: http://ollama.ollama.svc.cluster.local:11434
+    # think-switch, not Ollama itself: quick asks go out with "think": false (see the top of this file).
+    # Without it: http://ollama.ollama.svc.cluster.local:11434 (then every ask thinks).
+    host: http://think-switch.hermes-tools.svc.cluster.local:11434
     options:
-      # 16k (was 32k until 2026-12-13): the whole model then stays on the 8 GB GPU (6.3 GB, 100%), so he
-      # writes faster than with part of it on the CPU. Since the playbooks moved out of the prompt
-      # (2026-12-12) his fixed load is about half of what it was. Tool output is capped at 6,000
-      # characters (MAX_OUTPUT_CHARS). When a conversation reaches 85% of this, the bot hands it over to
-      # a fresh one. Back to "32768" if replies come back "conversation full" too often.
-      num_ctx: "16384"
+      # 24k, the Coder's setting: at 16k a long conversation filled the whole window and replies
+      # came back empty (seen on the Coder, 2026-12-01; measured table in the Coder block below).
+      # Tool output is capped at 6,000 characters (MAX_OUTPUT_CHARS), the playbooks have been out
+      # of the prompt since 2026-12-12, and when a conversation reaches 85% of this the bot hands
+      # it over to a fresh one. Back to "16384" if he feels slower than the room is worth.
+      num_ctx: "24576"
       temperature: "0.6"
       top_p: "0.95"
       top_k: "20"

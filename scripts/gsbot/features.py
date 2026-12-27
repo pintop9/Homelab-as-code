@@ -1,7 +1,7 @@
 """
 🎛 features.py — switch whole parts of the bot, and the repo's CI, on and off  (/features)
 =================================================================
-🧰 More tools → 🎛 Features. One screen, two parts:
+🧰 More tools → 🎛 Features. One screen, three parts:
 
   🤖 Bot   parts of the bot you may not use (the seedbox, PrivTracker, Hermes, Claude, Codex…).
            Off = its buttons leave the menu and Telegram's "/" list, and its background work stops
@@ -13,12 +13,15 @@
            scripts/ci_switch.py. On = the variable is removed (each workflow's default is on), off =
            "off". HOSTED_CI and CODEX_GITHUB are switched by ci_switch.py on its own, so they are
            shown, not switched; "Auto-switching" (CI_SWITCH) turns that off.
+  🛠 Away  the repo variable MAINTENANCE: which machines CI leaves alone for now (the PC, NpuLaptop,
+           Hermes on the PC), e.g. NpuLaptop on a phone hotspot. Tap one to pause it, tap again when
+           it is back. Words in the variable that this screen doesn't know are kept.
 
 Settings (.env, optional)
   FEATURES_FILE    where the bot's switches are kept (default: features.json next to this file)
   CI_SWITCH_REPO   owner/name of the repo (default: the git remote "origin" of this checkout)
 
-Callback prefix "ft:"  ·  ft:h (home) · ft:b:<id> (bot feature) · ft:c:<var> (CI switch) · ft:rs (restart)
+Callback prefix "ft:"  ·  ft:h (home) · ft:b:<id> (bot feature) · ft:c:<var> (CI switch) · ft:m:<word> (away) · ft:rs (restart)
 """
 from __future__ import annotations
 
@@ -49,10 +52,10 @@ OWNER_ID = int(_env("TELEGRAM_ALLOWED_USER_ID", "0") or "0")
 FEATURES = [
     ("seedbox", "☁️ Seedbox",
      "downloads to the seedbox, its copies, its checks",
-     {"QBIT_SEEDBOX": "off", "DOWNLOADS_SEEDBOX": "off"}, ["upl", "hnt"]),
+     {"QBIT_SEEDBOX": "off", "DOWNLOADS_SEEDBOX": "off"}, ["upl", "hnt", "spds"]),
     ("trackers", "🔐 PrivTracker",
      "private trackers in searches, freeleech",
-     {"DL_PRIVATE_TRACKERS": "off"}, ["trk", "fl", "hnt"]),
+     {"DL_PRIVATE_TRACKERS": "off"}, ["trk", "fl", "hnt", "rto"]),
     ("hermes", "🛠 Hermes",
      "the IT agent on your PC and its background watcher",
      {"HERMES_WATCH": "off"}, ["hm", "hmc", "hmj", "hms", "hmi"]),
@@ -86,6 +89,15 @@ FEATURES = [
     ("deploy_news", "📰 Update news",
      "what changed after each update",
      {"DEPLOY_NEWS": "off"}, []),
+    ("clean_import", "🏷 Clean names on import",
+     "drops site tags like www.UIndex.org from new Sonarr/Radarr imports",
+     {"CLEAN_ON_IMPORT": "off"}, []),
+    ("keys_alert", "🔑 Key expiry alerts",
+     "a message before a key or token expires, or when one stops working",
+     {"KEYS_ALERT": "off"}, []),
+    ("checkup", "🩺 Daily check-up",
+     "one message a day with new errors from the logs and services",
+     {"CHECKUP": "off"}, []),
 ]
 FEATURE_IDS = [f[0] for f in FEATURES]
 _BY_ID = {f[0]: f for f in FEATURES}
@@ -180,7 +192,12 @@ CI_SWITCHES = [
     ("CODEX_BACKUP", "🍓 Codex on the Pi", "reviews when Codex on GitHub can't"),
     ("CLAUDE_BACKUP", "🟠 Claude on the Pi", "reviews when Codex can't, anywhere"),
     ("CODEX_TRIAGE", "💬 Answer Codex comments", "replies to Codex findings, resolves false ones"),
+    ("DOCS_SYNC", "📄 Docs PRs", "docs-sync opens a docs PR when a merge leaves the docs out of date"),
     ("DOCS_SYNC_AUTOMERGE", "📝 Docs auto-merge", "docs-sync merges its own docs PRs"),
+    ("DOCS_FAST_MERGE", "📚 Docs-only merge", "the merge gate approves and merges your docs-only PRs once the secret scan passed"),
+    ("GATE_NEEDS_YOU", "🔎 \"PR needs you\" messages", "Telegram when the merge gate leaves a PR for you (the PR comment stays)"),
+    ("PUBLIC_DOCS_SYNC", "🌐 Public docs PRs", "docs changes go to the public copy as a PR (cleaned first)"),
+    ("PUBLIC_LIVE_DATA", "📊 Public live figures", "counts-only live figures go to the public demo site every 30 minutes"),
     ("CI_SWITCH", "🔀 Auto-switching", "ci_switch.py moves CI off GitHub's runners and Codex at their limits"),
 ]
 CI_VARS = [c[0] for c in CI_SWITCHES]
@@ -271,6 +288,52 @@ def ci_set(var: str, turn_on: bool, current: str | None) -> None:
 
 
 # =============================================================
+# 🛠 away (repo variable MAINTENANCE)
+# =============================================================
+MAINT_VAR = "MAINTENANCE"
+# (word the workflows look for, label, what is paused while it is there)
+MAINT_WORDS = [
+    ("pad", "💻 NpuLaptop", "the scripts check runs on the PC or the Pi instead"),
+    ("pc", "🖥 PC", "jobs for the PC's runners are skipped (Dependabot's PRs wait for it)"),
+    ("hermes", "🧠 Hermes", "the Hermes health check is skipped"),
+]
+MAINT_IDS = [m[0] for m in MAINT_WORDS]
+
+
+def maint_words(value: str | None) -> list[str]:
+    """MAINTENANCE="pc, hermes" → ["pc", "hermes"] (same reading as scripts/ci_switch.py)."""
+    return [w for w in (x.strip().lower() for x in re.split(r"[,\s]+", value or "")) if w]
+
+
+def maint_toggle(value: str | None, word: str) -> str:
+    """The variable's new value with word added or taken out. Other words stay, in their order."""
+    words = maint_words(value)
+    if word in words:
+        words = [w for w in words if w != word]
+    else:
+        words.append(word)
+    return ",".join(dict.fromkeys(words))
+
+
+def maint_set(word: str, current: str | None) -> bool:
+    """Blocking. Flip one word of MAINTENANCE; the variable is removed when no word is left.
+    current is the variable's value now, None when it isn't set. True = the word is in it now."""
+    if word not in MAINT_IDS:
+        raise GhError("unknown machine")
+    slug = repo_slug()
+    new = maint_toggle(current, word)
+    if not new:
+        if current is not None:
+            _gh(["api", "-X", "DELETE", f"repos/{slug}/actions/variables/{MAINT_VAR}"])
+    elif current is not None:
+        _gh(["api", "-X", "PATCH", f"repos/{slug}/actions/variables/{MAINT_VAR}",
+             "-f", f"name={MAINT_VAR}", "-f", f"value={new}"])
+    else:
+        _gh(["api", "-X", "POST", f"repos/{slug}/actions/variables", "-f", f"name={MAINT_VAR}", "-f", f"value={new}"])
+    return word in maint_words(new)
+
+
+# =============================================================
 # ⌨️ the screen
 # =============================================================
 def _mark(on_: bool) -> str:
@@ -296,6 +359,14 @@ def screen(saved_off: set[str], ci: dict[str, str] | None, ci_error: str = "") -
             lines.append(f"{_mark(ci_is_on(var, val))} {label}{extra}: {html.escape(desc)}")
         auto = " · ".join(f"{label} {'off' if (ci.get(v) or '').lower() == 'off' else 'on'}" for v, label in CI_AUTO)
         lines.append(f"<i>Switched on their own: {auto}</i>")
+        away = maint_words(ci.get(MAINT_VAR))
+        lines += ["", "🛠 <b>Away</b> <i>(machines CI leaves alone for now)</i>"]
+        for word, label, desc in MAINT_WORDS:
+            lines.append(f"{'⏸' if word in away else '▶️'} {label}: "
+                         + (f"paused, {html.escape(desc)}" if word in away else "in use"))
+        other = [w for w in away if w not in MAINT_IDS]
+        if other:
+            lines.append(f"<i>Also in MAINTENANCE: {html.escape(', '.join(other))}</i>")
 
     rows, bot_btns = [], []
     for fid, label, _, _, _ in FEATURES:
@@ -307,6 +378,9 @@ def screen(saved_off: set[str], ci: dict[str, str] | None, ci_error: str = "") -
         ci_btns = [InlineKeyboardButton(f"{_mark(ci_is_on(v, ci.get(v, '')))} {label}", callback_data=f"ft:c:{v}")
                    for v, label, _ in CI_SWITCHES]
         rows += [ci_btns[i:i + 2] for i in range(0, len(ci_btns), 2)]
+        away = maint_words(ci.get(MAINT_VAR))
+        rows.append([InlineKeyboardButton(f"{'▶️ Use' if w in away else '⏸ Pause'} {label.split(' ', 1)[1]}",
+                                          callback_data=f"ft:m:{w}") for w, label, _ in MAINT_WORDS])
     rows.append([InlineKeyboardButton("🔄 Refresh", callback_data="ft:h"),
                  InlineKeyboardButton("🏠 Menu", callback_data="mn:h")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
@@ -373,6 +447,21 @@ async def on_callback(update, context) -> None:
             return
         label = next(c[1] for c in CI_SWITCHES if c[0] == arg)
         await q.answer(f"{label}: {'on' if turn_on else 'off'}")
+        ci, err = await _ci_state()
+        await _show(q, ci, err)
+    elif kind == "m" and arg in MAINT_IDS:
+        ci, err = await _ci_state()
+        if ci is None:
+            await q.answer("Can't read the CI settings", show_alert=True)
+            await _show(q, ci, err)
+            return
+        try:
+            paused = await asyncio.to_thread(maint_set, arg, ci.get(MAINT_VAR))
+        except GhError as e:
+            await q.answer(re.sub(r"<[^>]+>", "", str(e))[:190], show_alert=True)
+            return
+        label = next(m[1] for m in MAINT_WORDS if m[0] == arg)
+        await q.answer(f"{label}: {'paused, CI leaves it alone' if paused else 'in use again'}")
         ci, err = await _ci_state()
         await _show(q, ci, err)
     elif kind == "rs":

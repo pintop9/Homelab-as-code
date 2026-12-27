@@ -260,6 +260,82 @@ class FallbackDueTest(unittest.TestCase):
         # a newer commit on main is tried at once
         self.assertTrue(hook.fallback_due("c" * 40, "a" * 40, failure, 1000 + 60))
 
+    def test_failure_with_its_own_wait(self) -> None:
+        self.assertTrue(hook.fallback_due("b" * 40, "a" * 40, ("b" * 40, 1000.0, 0), 1000 + 1))
+        self.assertFalse(hook.fallback_due("b" * 40, "a" * 40, ("b" * 40, 1000.0, 600), 1000 + 60))
+
+
+class OverrunTest(unittest.TestCase):
+    """A deploy that hangs is stopped after the limit, with everything it started, and the lock is freed."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.runs, self.pid, self.tg = (self.tmp / n for n in ("runs", "pid", "tg"))
+        self.addCleanup(self.kill_leftovers)
+        # the first run hangs in a child behind `timeout` (its own process group) that ignores TERM
+        deploy = self.tmp / "pi-deploy.sh"
+        deploy.write_text(f'echo run >> "{self.runs}"\n'
+                          f'[[ $(wc -l < "{self.runs}") -gt 1 ]] && exit 0\n'
+                          f'timeout 300 bash -c \'trap "" TERM; echo $$ > "{self.pid}"; while :; do sleep 1; done\'\n')
+        (self.tmp / "scripts" / "gsbot").mkdir(parents=True)
+        (self.tmp / "scripts" / "gsbot" / ".env").write_text(
+            'TELEGRAM_BOT_TOKEN="fake"\nTELEGRAM_ALLOWED_USER_ID=1\n')
+        curl = self.tmp / "bin" / "curl"
+        curl.parent.mkdir()
+        curl.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" >> "{self.tg}"\n')
+        curl.chmod(0o755)
+        for name, value in (("REPO", self.tmp), ("DEPLOY", deploy), ("APPLIED_FILE", self.tmp / "pi-deploy-applied"),
+                            ("MAX_SECONDS", 3), ("STOP_GRACE", 1)):
+            patcher = mock.patch.object(hook, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ, {"PATH": f"{curl.parent}:{os.environ['PATH']}"})
+        env.start()
+        self.addCleanup(env.stop)
+        for state in (hook._last_failure, hook._pending):
+            state.clear()
+            self.addCleanup(state.clear)
+        self.addCleanup(lambda: hook._deploy_lock.locked() and hook._deploy_lock.release())
+
+    def alive(self) -> bool:
+        try:
+            stat = Path(f"/proc/{int(self.pid.read_text())}/stat").read_text()
+        except OSError:
+            return False
+        return stat.rpartition(")")[2].split()[0] != "Z"
+
+    def kill_leftovers(self) -> None:
+        if self.pid.exists() and self.alive():
+            os.killpg(os.getpgid(int(self.pid.read_text())), 9)
+
+    def in_time(self, func, *args) -> None:
+        t = threading.Thread(target=func, args=args, daemon=True)
+        t.start()
+        t.join(30)
+        self.assertFalse(t.is_alive(), "the hung deploy still holds the lock")
+
+    def test_a_hung_deploy_is_stopped_and_the_queued_push_deploys(self) -> None:
+        self.assertTrue(hook._deploy_lock.acquire(blocking=False))
+        hook._pending[:] = ["d2"]                  # a push that came in while it hung
+        self.in_time(BusyTest.real_run_deploy, mock.Mock(), "d1")
+        self.assertTrue(self.pid.exists())
+        self.assertFalse(self.alive(), "a child of the stopped deploy still runs")
+        self.assertEqual(self.runs.read_text().split(), ["run", "run"])
+        self.assertFalse(hook._deploy_lock.locked())
+
+    def test_it_counts_as_a_failure_and_the_owner_hears_once(self) -> None:
+        codes: list[int] = []
+        self.in_time(lambda: codes.append(hook.run_deploy_script("one")))
+        self.assertNotIn(codes[0], (0, hook.UNREACHABLE_EXIT))
+        self.assertEqual(hook._last_failure[0][2], 3600)
+        self.assertEqual(self.tg.read_text().count("text="), 1)
+        self.assertIn("was stopped", self.tg.read_text())
+        self.runs.unlink()                         # it hangs again an hour later: not told twice
+        self.in_time(lambda: codes.append(hook.run_deploy_script("two")))
+        self.assertEqual(codes[0], codes[1])
+        self.assertEqual(self.tg.read_text().count("text="), 1)
+
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
 class FallbackCheckTest(unittest.TestCase):
@@ -279,7 +355,12 @@ class FallbackCheckTest(unittest.TestCase):
         deploy.write_text(f'echo run >> "{self.marker}"\n'
                           '{ git fetch -q origin main && git merge -q --ff-only FETCH_HEAD; } >/dev/null 2>&1\n'
                           'exit "${FAKE_DEPLOY_EXIT:-0}"\n')
-        for name, value in (("REPO", self.pi), ("DEPLOY", deploy)):
+        self.applied = tmp / "pi-deploy-applied"      # none yet: nothing is ever "unfinished"
+        for seen in (hook._unfinished_seen, hook._resumed):
+            seen.clear()
+            self.addCleanup(seen.clear)
+        for name, value in (("REPO", self.pi), ("DEPLOY", deploy), ("APPLIED_FILE", self.applied),
+                            ("deploy_running", lambda: False)):
             patcher = mock.patch.object(hook, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -327,6 +408,62 @@ class FallbackCheckTest(unittest.TestCase):
         self.commit("three")                          # a new commit is tried at once
         self.assertTrue(hook.fallback_check())
         self.assertEqual(self.runs(), 2)
+
+    def test_unreachable_github_is_retried_at_the_next_round(self) -> None:
+        # 2026-12-23: the fetch hung on a bad line, and the Pi then waited an hour for the same commit
+        self.commit("two")
+        with mock.patch.dict(os.environ, {"FAKE_DEPLOY_EXIT": str(hook.UNREACHABLE_EXIT)}):
+            (self.pi / "two").write_text("stands in for the download that never arrived")
+            self.assertTrue(hook.fallback_check())
+            self.assertTrue(hook.fallback_check())    # same commit, next round: tried again
+        self.assertEqual(self.runs(), 2)
+
+    def cut_off(self) -> str:
+        """A deploy that pulled "two" and was cut off before it applied it. Returns the Pi's commit."""
+        self.applied.write_text(sh("git", "rev-parse", "HEAD", cwd=self.pi).strip() + "\n")
+        self.commit("two")
+        sh("git", "pull", "-q", "--ff-only", "origin", "main", cwd=self.pi)
+        return sh("git", "rev-parse", "HEAD", cwd=self.pi).strip()
+
+    def test_deploy_cut_off_by_a_power_cut_is_finished(self) -> None:
+        # 2026-12-25: the code was at main, the new container was never created, and nothing retried
+        self.cut_off()
+        self.assertFalse(hook.fallback_check())       # may be a deploy still at work: look once more
+        self.assertTrue(hook.fallback_check())
+        self.assertEqual(self.runs(), 1)
+
+    def test_finished_deploy_is_not_run_again(self) -> None:
+        self.applied.write_text(self.cut_off() + "\n")
+        for _ in range(3):
+            self.assertFalse(hook.fallback_check())
+        self.assertEqual(self.runs(), 0)
+
+    def test_deploy_that_cannot_write_its_note_does_not_loop(self) -> None:
+        self.cut_off()
+        ran = [hook.fallback_check() for _ in range(6)]   # the stand-in never writes the note
+        self.assertEqual(ran.count(True), 1)
+
+    def test_deploy_running_by_hand_is_not_doubled(self) -> None:
+        self.cut_off()
+        with mock.patch.object(hook, "deploy_running", lambda: True):
+            for _ in range(3):
+                self.assertFalse(hook.fallback_check())
+        self.assertEqual(self.runs(), 0)
+        self.assertTrue(hook.fallback_check())        # it ended without finishing: now it's ours
+
+    def test_failed_resume_waits_like_any_failed_deploy(self) -> None:
+        self.cut_off()
+        with mock.patch.dict(os.environ, {"FAKE_DEPLOY_EXIT": "1"}):
+            ran = [hook.fallback_check() for _ in range(5)]
+        self.assertEqual(ran.count(True), 1)
+
+    def test_odd_or_missing_note_is_left_alone(self) -> None:
+        self.cut_off()
+        for text in ("", "not a commit", "f" * 40):
+            self.applied.write_text(text)
+            self.assertFalse(hook.fallback_check() or hook.fallback_check(), text)
+        self.applied.unlink()
+        self.assertFalse(hook.fallback_check() or hook.fallback_check())
 
     def test_busy_lock_skips_the_round(self) -> None:
         self.commit("two")

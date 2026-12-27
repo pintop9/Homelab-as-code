@@ -124,6 +124,37 @@ class ReasonTests(unittest.TestCase):
         self.assertTrue(v["running"] and v["paused"])
         self.assertAlmostEqual(v["age"], 60, delta=1)
 
+    def test_clock_jump_after_a_power_cut_doesnt_make_a_new_container_old(self):
+        # started at 00:00 by the Pi's old clock; the time sync then moved it 2 h ahead,
+        # but the Pi has only been up 4 minutes: the container is at most 4 minutes old
+        c = {"State": {"Running": True, "StartedAt": "2026-12-17T00:00:00Z"}}
+        v = fw.container_view(c, 1797465600 + 7200, up=240)
+        self.assertEqual(v["age"], 240)
+        self.assertEqual(fw.frozen_reason(v), "starting")
+        # without a known uptime (the media PC) Docker's time is all there is
+        self.assertAlmostEqual(fw.container_view(c, 1797465600 + 7200)["age"], 7200, delta=1)
+
+    def test_nothing_is_restarted_while_the_pi_is_just_starting(self):
+        with mock.patch.object(fw, "BOOT_QUIET", 900):
+            self.assertEqual(fw.frozen_reason(self.view(uptime=600)), "Pi just started")
+            self.assertEqual(fw.frozen_reason(self.view(uptime=901)), "")
+            self.assertEqual(fw.frozen_reason(self.view()), "")          # uptime unknown: no wait
+
+    def test_the_media_pcs_apps_dont_use_the_pis_uptime(self):
+        import media_host
+        with mock.patch.object(fw, "uptime", return_value=60.0):
+            with mock.patch.object(media_host, "on_media", return_value=True):
+                self.assertIsNone(fw.host_uptime("jellyfin"))
+            with mock.patch.object(media_host, "on_media", return_value=False):
+                self.assertEqual(fw.host_uptime("jellyfin"), 60.0)
+
+    def test_uptime_ignores_the_time_of_day(self):
+        up = fw.uptime()
+        if up is not None:                       # Linux: CLOCK_BOOTTIME
+            self.assertGreater(up, 0)
+            with mock.patch("time.time", return_value=0):
+                self.assertGreater(fw.uptime(), 0)
+
 
 # The Pi's CI runner may only reach 127.0.0.1 on TCP ports 47800-47899
 # (scripts/ci/install-pi-runner.sh), so the test servers listen there.
@@ -224,6 +255,11 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RestartTests(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(fw, "host_uptime", return_value=86400.0)   # a Pi that's been up a day
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_app_that_recovered_meanwhile_is_not_restarted(self):
         import autodiag
         running = {"State": {"Running": True, "StartedAt": "2020-01-01T00:00:00Z"}}

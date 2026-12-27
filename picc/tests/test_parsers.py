@@ -1,5 +1,8 @@
 """Parsers against sample output in the shape Debian 12's tools print. No Textual needed."""
+import os
+import time
 import unittest
+from unittest import mock
 
 from picc import parsers as P
 from picc.model import BAD, IDLE, OK, WARN, Container
@@ -33,7 +36,7 @@ FragmentPath=/lib/systemd/system/docker.service
 
 TIMERS = """\
 NEXT                        LEFT          LAST                        PASSED       UNIT                   ACTIVATES
-Wed 2026-12-02 23:10:00 IST 3min 2s left  Wed 2026-12-02 23:05:00 IST 1min 58s ago pi-auto-update.timer   pi-auto-update.service
+Wed 2026-12-02 23:10:00 IST 3min 2s left  Wed 2026-12-02 22:05:00 IST 1min 58s ago pi-auto-update.timer   pi-auto-update.service
 Thu 2026-12-03 00:00:00 IST 53min left    Wed 2026-12-02 00:00:00 IST 23h ago      logrotate.timer        logrotate.service
 -                           -             -                           -            seedbox-sync.timer     seedbox-sync.service
 
@@ -104,7 +107,7 @@ SOCKETS = """\
 ##NET tcp
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000:008B 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2001 1 0 100 0 0 10 0
-   1: 0366640A:A1B2 0A1B2C3D:01BB 01 00000000:00000000 00:00000000 00000000 65532        0 2002 1 0 20 4 30 10 -1
+   1: 0301A8C0:A1B2 0A1B2C3D:01BB 01 00000000:00000000 00:00000000 00000000 65532        0 2002 1 0 20 4 30 10 -1
 ##NET tcp6
   sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000000000000000000000000000:008B 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2003 1 0 100 0 0 10 0
@@ -388,6 +391,15 @@ class Listeners(unittest.TestCase):
         self.assertEqual(names[38034], "Cloudflare Tunnel")
         self.assertEqual(names[42219], "mDNS (.local names)")
         self.assertEqual(names[51000], "?")
+
+    def test_dockers_utc_times_are_shown_on_this_machines_clock(self):
+        with mock.patch.dict(os.environ, {"TZ": "Europe/Berlin"}):
+            time.tzset()
+            self.assertEqual(P.local_times("Started: 2026-12-02T21:05:00.123456789Z\nExit code: 0"),
+                             "Started: 2026-12-02 22:05:00\nExit code: 0")
+            self.assertEqual(P.local_times("Started: 2027-07-01T21:30:00Z"), "Started: 2027-07-01 23:30:00")
+            self.assertEqual(P.local_times("Started: 0001-01-01T00:00:00Z"), "Started: 0001-01-01T00:00:00Z")   # never started
+        time.tzset()
 
     def test_owner_from_cgroup(self):
         cid = "a1b2c3d4e5f6" + "0" * 52

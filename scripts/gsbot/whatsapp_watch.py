@@ -51,6 +51,8 @@ import signal
 import subprocess
 import time
 
+import statefile
+
 try:
     import alert_log as _alert_log
 except Exception:  # noqa: BLE001 — the history is optional, alerts are not
@@ -245,9 +247,7 @@ def _load() -> dict:
 
 def _save(state: dict) -> None:
     try:
-        with open(f"{STATE_FILE}.tmp", "w") as f:
-            json.dump(state, f)
-        os.replace(f"{STATE_FILE}.tmp", STATE_FILE)
+        statefile.write_json(STATE_FILE, state)   # only when it changed
     except OSError:
         pass
 

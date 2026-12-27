@@ -5,117 +5,99 @@
 
 libraries:
   Movies:
+    operations: &ops
+      # Real scores for the poster badges and Plex's own rating fields. `user` is left alone: those are your own stars.
+      mass_critic_rating_update: mdb_tomatoes    # Rotten Tomatoes, through MDBList
+      mass_audience_rating_update: imdb
+      # Collections Kometa made that are no longer listed here go away. One you made yourself is never touched.
+      delete_collections:
+        configured: false
+        managed: true
     collection_files:
-      # Charts: what's new and what's popular, limited to what you own
-      - default: basic                 # Newly Released, Recently Added
-        template_variables: &nosep
-          use_separator: false
-      - default: tmdb                  # TMDb Popular / Trending / Top Rated
-        template_variables: *nosep
-      - default: imdb                  # IMDb Top 250 / Popular / Lowest Rated
+      # What's popular, limited to what you own. Trending and Top 250 show on the Plex home screen.
+      - default: tmdb
         template_variables:
           use_separator: false
+          use_popular: false             # the same films as IMDb Popular
+          use_top: false                 # the same films as IMDb Top 250
+          minimum_items: 3
+          visible_home_trending: true
+          visible_library_trending: true
+      - default: imdb
+        template_variables: &imdb
+          use_separator: false
           use_lowest: false
+          visible_home_top: true
+          visible_library_top: true
       # Series and worlds
-      - default: franchise             # one collection per film series (Toy Story, John Wick…)
-        template_variables: *nosep
-      - default: universe              # MCU, DCEU, Wizarding World, Star Wars…
-        template_variables: *nosep
-      - default: based                 # Based on a Book / Comic / True Story / Video Game
-        template_variables: *nosep
-      # Awards
-      - default: oscars                # Best Picture winners + nominees
+      - default: franchise               # one collection per film series, from 2 films up
         template_variables:
           use_separator: false
-          data:
-            starting: latest-29          # last 30 ceremonies
-            ending: latest
+      - default: universe
+        template_variables:
+          use_separator: false
+          minimum_items: 4
+          exclude: [middle, wizard]      # the same films as The Hobbit and Harry Potter above
       # Browse
-      - default: genre
-        template_variables: *nosep
-      - default: decade
-        template_variables: *nosep
-      - default: studio                # kept from the old config
-        template_variables:
-          use_separator: false
-          collection_mode: show_items
-      - default: streaming             # what's on Netflix, Disney+, Apple TV+…
-        template_variables:
-          use_separator: false
-          region: US
-      - default: director              # only directors with 2+ of your movies
-        template_variables:
-          use_separator: false
-          data:
-            limit: 15
-      - default: seasonal              # Halloween, Christmas… shown only in season
-        template_variables: *nosep
-
-    remove_overlays: false
-    reapply_overlays: false
-    overlay_files:
-      - default: resolution
-        template_variables: &res
-          use_576p: false              # silences the "No matches found … (?i)576" error every run
-      - default: audio_codec
-      - default: ratings
-        template_variables: &ratings
-          rating1: user
-          rating1_image: rt_tomato
-          rating2: critic
-          rating2_image: imdb
-          rating3: audience
-          rating3_image: tmdb
-          horizontal_position: right
-      - default: streaming
-      - default: video_format
-
-  TV Shows:
-    collection_files:
-      # Charts
-      - default: basic                 # Recently Added, New Episodes
-        template_variables: *nosep
-      - default: tmdb                  # Popular / Trending / Top Rated / Airing Today / On the Air
-        template_variables: *nosep
-      - default: imdb                  # IMDb Top 250 / Popular TV
-        template_variables:
-          use_separator: false
-          use_lowest: false
-      # Where it's from
-      - default: network               # HBO, AMC, BBC… (2+ shows)
-        template_variables: *nosep
-      - default: streaming             # kept from the old config
-        template_variables:
+      - default: streaming               # what's on Netflix, Disney+, HBO Max…
+        template_variables: &streaming
           use_separator: false
           region: US
           originals_only: false
-          collection_mode: show_items
-      # Browse
-      - default: franchise             # Star Trek, Law & Order, The Walking Dead…
-        template_variables: *nosep
+          minimum_items: 4
       - default: genre
-        template_variables: *nosep
+        template_variables: &browse
+          use_separator: false
+          minimum_items: 4
       - default: decade
-        template_variables: *nosep
-      - default: based                 # Based on a Book / Comic / True Story
-        template_variables: *nosep
-      - default: emmy                  # Emmy winners + nominees
+        template_variables: *browse
+      - default: seasonal                # Halloween, Christmas… only in season, on the home screen then
         template_variables:
           use_separator: false
-          data:
-            starting: latest-19          # last 20 ceremonies
-            ending: latest
 
     remove_overlays: false
     reapply_overlays: false
-    overlay_files:
+    overlay_files: &overlays             # two kinds of badge: more than that hides the poster
       - default: resolution
-        template_variables: *res
-      - default: audio_codec
+        template_variables:
+          use_576p: false                # silences the "No matches found … (?i)576" error every run
+          use_480p: false                # the same for 480
       - default: ratings
-        template_variables: *ratings
+        template_variables:
+          rating1: critic
+          rating1_image: rt_tomato
+          rating2: audience
+          rating2_image: imdb
+          horizontal_position: right
+
+  TV Shows:
+    operations: *ops
+    collection_files:
+      - default: tmdb
+        template_variables:
+          use_separator: false
+          use_popular: false
+          use_top: false
+          use_airing: false
+          use_air: false
+          minimum_items: 3
+          visible_home_trending: true
+          visible_library_trending: true
+      - default: imdb
+        template_variables: *imdb
+      - default: franchise               # Star Trek, Law & Order, The Walking Dead…
+        template_variables:
+          use_separator: false
       - default: streaming
-      - default: video_format
+        template_variables: *streaming
+      - default: genre
+        template_variables: *browse
+      - default: decade
+        template_variables: *browse
+
+    remove_overlays: false
+    reapply_overlays: false
+    overlay_files: *overlays
 
 settings:
   run_order:

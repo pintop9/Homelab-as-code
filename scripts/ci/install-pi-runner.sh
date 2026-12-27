@@ -7,6 +7,7 @@
 #  the PR's Pi-hole runs as a throwaway container on spare ports (scripts/ci/pihole-test.sh).
 #  The crucial checks that must run while the PC is off run here as well: `scripts`
 #  (.github/workflows/pi-checks.yml) and picc's tests (.github/workflows/picc-check.yml).
+#  While the PC is away (PC_CI=off), the PC's helm, terraform and compile checks of a PR run here too.
 #  The merge gate has its own runner and user: scripts/ci/install-pi-gate-runner.sh.
 #
 #  Usage (on the Pi, from the repo folder):
@@ -21,14 +22,21 @@
 #  - it never touches the live bot or its venv; tests run in ~ghrunner's own venv
 #  - the repo is private, and a root-owned hook (/etc/gsbot-ci/job-started.sh, set in the
 #    service, not in any workflow) refuses fork PRs and every workflow but bot-pi-test.yml,
-#    pihole-pi-test.yml, pi-checks.yml and picc-check.yml
+#    pihole-pi-test.yml, pi-checks.yml, picc-check.yml, and checks.yml / bot-check.yml (the PC's
+#    helm, terraform and compile checks, sent here only while the PC is away: PC_CI=off)
 #  - Pi-hole test: ghrunner may only START pihole-ci-test@<name>.service (a polkit rule); that
 #    unit runs root's own copy /etc/gsbot-ci/pihole-test.sh on the request the job wrote to
 #    /var/lib/pihole-ci/<name>.env (image + FTLCONF_* only, strictly checked, never a port,
 #    volume, flag or shell); the result goes to /var/log/pihole-ci/<name>.log (ghrunner reads it).
 #    Each run picks its own <name>, so a cancelled run's test is never read as the next one's
 #    (logs older than 7 days are deleted)
-#  - one job at a time, at low CPU/IO priority, 1 GB memory cap, 15 min max
+#  - one job at a time, 1 GB memory cap, 15 min max
+#  - first in line for the CPU: the runner and the Pi-hole test run in their own top-level slice
+#    (pitests.slice, CPUWeight=400; the seedbox copies' pidownloads.slice has 200, everything else
+#    the default 100). On 2026-12-23 the bot tests timed out at a load of 17 while Jellyfin pulled
+#    images out of new episodes; the owner's order is tests first, downloads second, the rest after.
+#    The name has no dash on purpose: "pi-tests.slice" would sit inside "pi.slice" and only
+#    outweigh its own siblings there.
 #  - root only writes to /etc/gsbot-ci and never runs a script from ghrunner's folders
 #  - network: a firewall rule for ghrunner's user id (gsbot-ci-netguard.service) lets it reach
 #    the internet and DNS (port 53) only: never this Pi's own services (Pi-hole admin, qBittorrent,
@@ -82,6 +90,7 @@ PH_UNIT=pihole-ci-test@.service
 PH_RULE=/etc/polkit-1/rules.d/50-pihole-ci-test.rules
 NG_UNIT=gsbot-ci-netguard.service           # ghrunner's firewall rule (step 1b)
 SSHD_DROPIN=/etc/ssh/sshd_config.d/50-gsbot-ci-runner.conf
+TESTS_SLICE=pitests.slice         # top-level: its weight counts against system.slice and user.slice
 RF_UNIT=gsbot-ci-refresh.service             # the automatic --refresh after a merge (2b)
 RF_SUDOERS=/etc/sudoers.d/gsbot-ci-refresh
 if [[ $MODE == remove ]]; then
@@ -94,6 +103,7 @@ if [[ $MODE == remove ]]; then
   mapfile -t PH_INSTANCES < <(systemctl list-units --all --type=service 'pihole-ci-test@*.service' --no-legend --plain | awk '{print $1}')
   if ((${#PH_INSTANCES[@]})); then systemctl stop "${PH_INSTANCES[@]}" 2>/dev/null || true; fi
   rm -f "/etc/systemd/system/$UNIT" "/etc/systemd/system/$PH_UNIT" "$PH_RULE" "$CFG/pihole-test.sh"
+  rm -f "/etc/systemd/system/$TESTS_SLICE"
   rm -f "/etc/systemd/system/$RF_UNIT" "$RF_SUDOERS"
   rm -rf /var/lib/pihole-ci /var/log/pihole-ci
   systemctl daemon-reload
@@ -142,7 +152,10 @@ case "${GITHUB_WORKFLOW_REF:-}" in
   "$GITHUB_REPOSITORY/.github/workflows/pihole-pi-test.yml@"*) ;;
   "$GITHUB_REPOSITORY/.github/workflows/pi-checks.yml@"*) ;;
   "$GITHUB_REPOSITORY/.github/workflows/picc-check.yml@"*) ;;
-  *) echo "Pi runner: refused, only bot-pi-test.yml, pihole-pi-test.yml, pi-checks.yml and picc-check.yml may run here (got '${GITHUB_WORKFLOW_REF:-?}')"; exit 1 ;;
+  # the PC's checks, only while the PC is away (PC_CI=off sends them here)
+  "$GITHUB_REPOSITORY/.github/workflows/checks.yml@"*) ;;
+  "$GITHUB_REPOSITORY/.github/workflows/bot-check.yml@"*) ;;
+  *) echo "Pi runner: refused, only bot-pi-test.yml, pihole-pi-test.yml, pi-checks.yml, picc-check.yml, checks.yml and bot-check.yml may run here (got '${GITHUB_WORKFLOW_REF:-?}')"; exit 1 ;;
 esac
 case "${GITHUB_EVENT_NAME:-}" in
   pull_request)
@@ -179,8 +192,7 @@ StandardOutput=truncate:/var/log/pihole-ci/%i.log
 StandardError=inherit
 Environment=DOCKER_CONFIG=$CFG/no-docker-config
 TimeoutStartSec=15min
-Nice=10
-IOSchedulingClass=idle
+Slice=$TESTS_SLICE
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
@@ -320,7 +332,13 @@ probe_as github.com 443 && echo "✔ $RUSER still reaches github.com" \
 bash "$ROOT/scripts/ci/install-uv.sh"
 
 # 2a) the runner's service: sandboxed (see the header). Written on install and on --refresh.
+write_tests_slice() {   # tests first: four times the CPU share of an ordinary service when the Pi is busy
+  printf '%s\n' "# scripts/ci/install-pi-runner.sh: the Pi's tests come first (see its header)" \
+    "[Unit]" "Description=The Pi's CI tests (first in line for the CPU)" \
+    "[Slice]" "CPUWeight=400" "IOWeight=400" > "/etc/systemd/system/$TESTS_SLICE"
+}
 write_runner_unit() {
+  write_tests_slice
   cat > /etc/systemd/system/$UNIT <<UNITEOF
 [Unit]
 Description=GitHub Actions runner for the bot's tests (scripts/ci/install-pi-runner.sh)
@@ -336,8 +354,7 @@ ExecStart=$RDIR/run.sh
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=$CFG/job-started.sh
 Restart=always
 RestartSec=15
-Nice=10
-IOSchedulingClass=idle
+Slice=$TESTS_SLICE
 NoNewPrivileges=yes
 MemoryMax=1G
 TasksMax=512
@@ -437,8 +454,14 @@ print(v, d[7:] if d.startswith("sha256:") else (m.group(1) if m else "-"))' <<<"
   echo "$SUM  $TMP/runner.tgz" | sha256sum -c - >/dev/null || { echo "✘ checksum mismatch, not installed"; exit 1; }
   echo "✔ runner $VER downloaded, sha256 matches GitHub's published hash"
   mkdir "$TMP/r" && tar xzf "$TMP/runner.tgz" -C "$TMP/r"
-  # run from the verified, root-owned copy (it apt-installs the runner's .NET libraries)
-  "$TMP/r/bin/installdependencies.sh" >/dev/null
+  # the runner's .NET libraries, from apt directly. (GitHub's installdependencies.sh only knows
+  # fixed libicu versions and fails on newer Raspberry Pi OS / Debian 13, which ships libicu76+.)
+  apt-get update -qq
+  apt-get install -y -qq libicu-dev libkrb5-3 zlib1g >/dev/null
+  apt-get install -y -qq libssl3t64 >/dev/null 2>&1 || apt-get install -y -qq libssl3 >/dev/null
+  apt-get install -y -qq liblttng-ust1t64 >/dev/null 2>&1 || apt-get install -y -qq liblttng-ust1 >/dev/null 2>&1 || true
+  ldconfig -p | grep -q 'libicuuc\.so' || { echo "✘ libicu didn't install (apt-get install libicu-dev)"; exit 1; }
+  echo "✔ runner libraries installed ($(ldconfig -p | grep -o 'libicuuc\.so\.[0-9]*' | head -1))"
   rm -rf "$RDIR"; cp -a "$TMP/r" "$RDIR"; chown -R $RUSER: "$RDIR"
 fi
 apt-get install -y -qq python3-venv >/dev/null

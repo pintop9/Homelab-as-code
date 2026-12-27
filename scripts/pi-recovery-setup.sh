@@ -70,8 +70,8 @@ fi
 # ──────────────────────────────────────────────────────────────────────────────
 
 # ── 3a. System user that owns data directories (usually 'pi' or your username)
-DATA_USER="pi"
-DATA_GROUP="pi"
+DATA_USER="admin"
+DATA_GROUP="admin"
 
 # ── 3a2. External AI server (Ollama running on separate machine)
 AI_SERVER_IP="192.168.1.149"
@@ -193,6 +193,9 @@ COMPOSE_FILE="${COMPOSE_DIR}/docker-compose.yml"
 # ── 3g. Weekly maintenance schedule (cron runs scripts/pi-weekly-maintenance.sh from the repo)
 CRON_SCHEDULE="0 3 * * 0"   # Every Sunday at 03:00
 
+# ── 3h. The Pi's clock: the bot, the timers and cron all go by it (a zone name, so summer time follows by itself)
+TIMEZONE="Etc/UTC"
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 4.  BANNER
 # ──────────────────────────────────────────────────────────────────────────────
@@ -217,6 +220,8 @@ echo "────────────────────────�
 # 5.  STEP 1 — SYSTEM UPDATE & UPGRADE
 # ──────────────────────────────────────────────────────────────────────────────
 log "STEP 1 ▸ System update & upgrade"
+
+run "timedatectl set-timezone $TIMEZONE" && ok "Time zone: $TIMEZONE"
 
 if ! $SKIP_UPDATES; then
     run "apt-get update -y"
@@ -435,6 +440,13 @@ if ! $DRY_RUN; then
             && [[ "$(findmnt -n -o FSTYPE --mountpoint /storage 2>/dev/null || true)" == *mergerfs* ]]; then
         STORAGE_POOL_READY=true
         ok "mergerfs storage pool mounted at /storage"
+        # Plex mounts /mnt/Giant at /media/Giant inside its read-only /storage bind,
+        # where Docker can't create the folder: make it on the pool now.
+        mkdir -p /storage/Giant && chown "${DATA_USER}:${DATA_USER}" /storage/Giant 2>/dev/null || true
+        # Jellyfin's Live TV recordings folder: only on a mounted /mnt/Giant (another device than /)
+        if [[ -n "$(stat -c %d /mnt/Giant/. 2>/dev/null)" && "$(stat -c %d /mnt/Giant/. 2>/dev/null)" != "$(stat -c %d /)" ]]; then
+            mkdir -p /mnt/Giant/Recordings && chown "${DATA_USER}:${DATA_USER}" /mnt/Giant/Recordings 2>/dev/null || true
+        fi
     else
         err "mergerfs pool could not be mounted; Compose deployment will be skipped to protect the SD card"
     fi
@@ -519,7 +531,7 @@ services:
       - CAPTCHA_SOLVER=${CAPTCHA_SOLVER:-none}
       - TZ=Etc/UTC
     ports:
-      - 8191:8191
+      - 127.0.0.1:8191:8191
     restart: unless-stopped
 
   # ── Jackett — Torrent indexer proxy ─────────────────────────────────────────
@@ -682,7 +694,6 @@ if command -v ufw &>/dev/null; then
     run "ufw allow ssh"
     run "ufw allow 80/tcp"
     run "ufw allow 443/tcp"
-    run "ufw allow 8191/tcp"   # FlareSolverr
     run "ufw allow 9117/tcp"   # Jackett
     run "ufw allow 32400/tcp"  # Plex
     run "ufw allow 6767/tcp"   # Bazarr
@@ -701,6 +712,16 @@ if command -v fail2ban-server &>/dev/null; then
     run "systemctl start fail2ban"
     ok "fail2ban enabled"
 fi
+
+# ── More inotify watches: Jellyfin and Plex watch every media folder for new files. The default
+# (~30 000 on a 4 GB Pi) ran out on 2026-12-22 ("The configured user limit (30599) on the number of
+# inotify watches has been reached"), and then new episodes didn't show up until a full scan.
+cat > /etc/sysctl.d/90-media-inotify.conf <<'SYSCTL'
+fs.inotify.max_user_watches=524288
+fs.inotify.max_user_instances=512
+SYSCTL
+run "sysctl --system"
+ok "inotify limits raised for Plex/Jellyfin folder watching"
 
 # ── Disable password authentication in SSH (optional — commented out by default)
 # Uncomment the lines below only if SSH key authentication is already set up!
@@ -766,7 +787,7 @@ log "  Installing additional packages"
 run "${VENV_DIR}/bin/python -m pip install -U requests schedule"
 ok "Python packages installed"
 
-# ── 5. Write an activation helper alias into pi's .bashrc ─────────────────
+# ── 5. Write an activation helper alias into admin's .bashrc ─────────────────
 BASHRC="/home/${DATA_USER}/.bashrc"
 ALIAS_LINE="alias activate-venv='source ${VENV_DIR}/bin/activate'"
 if ! grep -qF "activate-venv" "${BASHRC}" 2>/dev/null; then
@@ -888,11 +909,11 @@ if ! $DRY_RUN; then
    writable = yes
    read only = no
    guest ok = no
-   valid users = pi
+   valid users = admin
    create mask = 0664
    directory mask = 0775
-   force user = pi
-   force group = pi
+   force user = admin
+   force group = admin
 
 # ── DualSSD ───────────────────────────────────────────────────────────────────
 [DualSSD]
@@ -902,11 +923,11 @@ if ! $DRY_RUN; then
    writable = yes
    read only = no
    guest ok = no
-   valid users = pi
+   valid users = admin
    create mask = 0664
    directory mask = 0775
-   force user = pi
-   force group = pi
+   force user = admin
+   force group = admin
 
 # ── Samsung SSD ───────────────────────────────────────────────────────────────
 [Samsung_SSD]
@@ -916,11 +937,11 @@ if ! $DRY_RUN; then
    writable = yes
    read only = no
    guest ok = no
-   valid users = pi
+   valid users = admin
    create mask = 0664
    directory mask = 0775
-   force user = pi
-   force group = pi
+   force user = admin
+   force group = admin
 
 # ── Crucial SSD ───────────────────────────────────────────────────────────────
 [Crucial_SSD]
@@ -930,11 +951,11 @@ if ! $DRY_RUN; then
    writable = yes
    read only = no
    guest ok = no
-   valid users = pi
+   valid users = admin
    create mask = 0664
    directory mask = 0775
-   force user = pi
-   force group = pi
+   force user = admin
+   force group = admin
 
 # ── Movies ────────────────────────────────────────────────────────────────────
 [Movies]
@@ -944,11 +965,11 @@ if ! $DRY_RUN; then
    writable = yes
    read only = no
    guest ok = no
-   valid users = pi
+   valid users = admin
    create mask = 0664
    directory mask = 0775
-   force user = pi
-   force group = pi
+   force user = admin
+   force group = admin
 
 # ── TV Shows ──────────────────────────────────────────────────────────────────
 [Shows]
@@ -958,11 +979,11 @@ if ! $DRY_RUN; then
    writable = yes
    read only = no
    guest ok = no
-   valid users = pi
+   valid users = admin
    create mask = 0664
    directory mask = 0775
-   force user = pi
-   force group = pi
+   force user = admin
+   force group = admin
 
 SMB_EOF
 fi
@@ -978,17 +999,17 @@ fi
 
 # Create smbusers mapping file if missing
 if [[ ! -f /etc/samba/smbusers ]]; then
-    run "echo 'pi = pi' > /etc/samba/smbusers"
+    run "echo 'admin = admin' > /etc/samba/smbusers"
     ok "smbusers mapping created"
 fi
 
-# Add pi to Samba password database
+# Add admin to Samba password database
 # Note: smbpasswd is interactive — we skip it here and remind the user
 if ! $DRY_RUN; then
-    if pdbedit -L 2>/dev/null | grep -q "^pi:"; then
-        ok "Samba user 'pi' already exists in password database"
+    if pdbedit -L 2>/dev/null | grep -q "^admin:"; then
+        ok "Samba user 'admin' already exists in password database"
     else
-        warn "Samba password not set for 'pi'"
+        warn "Samba password not set for 'admin'"
         warn "→ Run this after setup: sudo smbpasswd -a pi"
     fi
 fi

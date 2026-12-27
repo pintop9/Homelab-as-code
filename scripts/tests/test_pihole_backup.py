@@ -25,7 +25,7 @@ IMAGE = "pihole/pihole:2026.11.0"   # same pin as docker-compose.yml
 FAKE_DOCKER = """#!/usr/bin/env bash
 case "$1" in
   inspect) [[ "$FAKE_RUNNING" == yes ]] || { echo "Error: No such object" >&2; exit 1; }; echo true ;;
-  exec) python3 -I -c '
+  exec) [[ -z "${FAKE_HANG:-}" ]] || sleep 30; python3 -I -c '
 import io, sys, zipfile
 b = io.BytesIO()
 with zipfile.ZipFile(b, "w") as z:
@@ -105,6 +105,13 @@ class BackupWithoutDockerTest(unittest.TestCase):
         result = self.run_backup(PIHOLE_BACKUP_MOUNT=str(self.tmp))
         self.assert_refused(result, "isn't mounted")
         self.assertFalse(self.dest.exists())
+
+    def test_a_hung_export_fails_with_a_message(self) -> None:
+        # 2026-12-20: Docker was busy and the export hung until systemd killed it, silently
+        result = self.run_backup(FAKE_HANG="1", PIHOLE_BACKUP_EXPORT_TIMEOUT="1")
+        self.assert_refused(result, "took over 1s")
+        self.assertIn("took over 1s", self.curl_log.read_text())   # told on Telegram
+        self.assertEqual(list(self.dest.glob("*.part")), [])
 
     def test_refuses_without_the_container(self) -> None:
         result = self.run_backup(FAKE_RUNNING="no")

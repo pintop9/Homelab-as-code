@@ -11,7 +11,9 @@ value). /keys checks each one on this machine and shows:
     against a guess anywhere else.
   • since when it has had this value (first seen with this fingerprint), and
     "rotate due" once that is older than the inventory's rotate_days
-  • expiry dates you set: /keys expire <id> 2027-03-01  (·  /keys expire <id> off)
+  • expiry dates you set: /keys expire <id> 2027-03-01  (·  /keys expire <id> off), and the
+    ones keys_alert.py reads by itself (GitHub tokens tell GitHub's API their expiry date); a key
+    that stopped working at its service (keys_alert.py's daily sign-in check) shows 🔴
   • SSH keys: type, SHA256 fingerprint and comment (what ssh-keygen -l prints:
     public information), key file permissions, and who can log in to this
     machine (~/.ssh/authorized_keys, fingerprints only)
@@ -27,6 +29,7 @@ not its length.
 /keys                 overview, grouped by machine
 /keys <id>            one key: where it is, what uses it, how to get a new one
 /keys expire <id> <YYYY-MM-DD|off>
+/keys check           expiry dates and keys that stopped working, checked now (keys_alert.py)
 CLI: python3 keys_view.py [--host pi|pc] [--github]   (plain text, for Hermes / a terminal)
 
 Settings: KEYS_HOST (default pi: which inventory host this machine is),
@@ -64,6 +67,7 @@ REPO = os.path.dirname(os.path.dirname(BOT_DIR))
 INVENTORY = os.path.join(BOT_DIR, "keys_inventory.json")
 LOCAL = os.path.join(BOT_DIR, "keys_local.json")        # your expiry dates (git-ignored)
 STATE = os.path.join(BOT_DIR, "keys_state.json")        # salt + fingerprints seen (git-ignored)
+AUTO = os.path.join(BOT_DIR, "keys_alert_state.json")   # keys_alert.py: expiry dates read, failed sign-ins (git-ignored)
 OWNER_ID = int((os.environ.get("TELEGRAM_ALLOWED_USER_ID") or "0").strip() or "0")
 HOST = (os.environ.get("KEYS_HOST") or "pi").strip().lower()
 GITHUB_REPO = (os.environ.get("GSBOT_GITHUB_REPO") or "your-github-user/homelab-as-code").strip()
@@ -196,8 +200,23 @@ def _days(ts: float | None, now: float) -> int | None:
     return None if not ts else int((now - ts) // 86400)
 
 
-def check(entry: dict, st: dict, local: dict, now: float | None = None, host: str = HOST) -> dict:
-    """{level: ok|warn|bad|off|away, facts: [str], since, fp}. Never contains a value."""
+def env_value(entry: dict) -> str:
+    """The value of an env key on this machine ("" when not here). For checks in memory only:
+    never print, log or store it."""
+    env = (entry.get("where") or {}).get("env") or {}
+    f, var = env.get("file", ""), env.get("var", "")
+    if not var:
+        return ""
+    value = ""
+    if f == "scripts/gsbot/.env" and os.environ.get(var):
+        value = os.environ[var].strip()
+    return value or parse_env_file(_path(f)).get(var, "").strip()
+
+
+def check(entry: dict, st: dict, local: dict, now: float | None = None, host: str = HOST,
+          auto: dict | None = None) -> dict:
+    """{level: ok|warn|bad|off|away, facts: [str], since, fp, expires, expires_src, fails}.
+    Never contains a value. auto = keys_alert.py's findings per id ({expires, fails, fp})."""
     now = now or time.time()
     where = entry.get("where") or {}
     res: dict = {"level": "ok", "facts": []}
@@ -209,13 +228,9 @@ def check(entry: dict, st: dict, local: dict, now: float | None = None, host: st
             res["level"] = level
 
     if "env" in where:
-        f, var = where["env"].get("file", ""), where["env"].get("var", "")
+        f = where["env"].get("file", "")
         path = _path(f)
-        value = ""
-        if f == "scripts/gsbot/.env" and os.environ.get(var):
-            value = os.environ[var].strip()
-        if not value:
-            value = parse_env_file(path).get(var, "").strip()
+        value = env_value(entry)
         if not value:
             if entry.get("host") != host and not os.path.exists(path):
                 res["level"] = "away"
@@ -296,20 +311,37 @@ def check(entry: dict, st: dict, local: dict, now: float | None = None, host: st
             if rot and age > rot:
                 worse("warn")
                 facts.append(f"rotate due (every {rot}d)")
-    exp = (local.get(entry["id"]) or {}).get("expires")
+    mine = local.get(entry["id"]) or {}
+    found = (auto or {}).get(entry["id"]) or {}
+    if found and found.get("fp") and res.get("fp") and found["fp"] != res["fp"]:
+        found = {}                      # read for the key before this one: the next check reads it again
+    if found and found.get("fp") and not res.get("fp"):
+        found = {}                      # read for a key that isn't set here any more
+    exp, src = mine.get("expires"), "you"
+    if exp and mine.get("fp") and res.get("fp") and mine["fp"] != res["fp"]:
+        facts.append("key changed since you set its expiry date")
+        exp = None                      # the date was for the old key
+    if not exp and found.get("expires"):
+        exp, src = found["expires"], found.get("source") or "its service"
     if exp:
         try:
             left = (date.fromisoformat(exp) - datetime.fromtimestamp(now).date()).days
+            res["expires"], res["expires_src"] = exp, src
+            tag = "" if src == "you" else f" (from {src})"
             if left < 0:
                 worse("bad")
-                facts.append(f"EXPIRED {exp}")
+                facts.append(f"EXPIRED {exp}{tag}")
             elif left <= EXPIRY_WARN_DAYS:
                 worse("warn")
-                facts.append(f"expires {exp} ({left}d)")
+                facts.append(f"expires {exp} ({left}d){tag}")
             else:
-                facts.append(f"expires {exp}")
+                facts.append(f"expires {exp}{tag}")
         except ValueError:
             pass
+    if found.get("fails"):
+        res["fails"] = found["fails"]
+        worse("bad")
+        facts.append(f"stopped working: {found['fails']}")
     return res
 
 
@@ -408,9 +440,9 @@ def _fmt_day(ts: float | None) -> str:
 
 def _run_checks(host: str = HOST) -> tuple[list[tuple[dict, dict]], dict]:
     with _LOCK:
-        st, local = _state(), _read_json(LOCAL, {})
+        st, local, auto = _state(), _read_json(LOCAL, {}), _read_json(AUTO, {}).get("auto", {})
         now = time.time()
-        rows = [(e, check(e, st, local, now, host)) for e in inventory()]
+        rows = [(e, check(e, st, local, now, host, auto)) for e in inventory()]
         if st.pop("_dirty", False):
             try:
                 _write_json(STATE, st)
@@ -454,7 +486,7 @@ def overview(host: str = HOST, gh: dict | None = None) -> str:
         lines.append(f"\n🚪 <b>Can SSH into this {html.escape(HOST_TITLES.get(host, host))}</b>")
         lines += [f"• {html.escape(k['type'])} <code>{html.escape(k['fp'])}</code> {html.escape(k['comment'][:40])}"
                   for k in who[:12]]
-    lines.append("\n<i>/keys &lt;id&gt; for details · /keys expire &lt;id&gt; YYYY-MM-DD · /apilogs</i>")
+    lines.append("\n<i>/keys &lt;id&gt; for details · /keys expire &lt;id&gt; YYYY-MM-DD · /keys check · /apilogs</i>")
     return "\n".join(lines)
 
 
@@ -486,8 +518,13 @@ def detail(key_id: str, host: str = HOST) -> str:
              f"⏱ rotate: " + (f"every {e['rotate_days']} days" if e.get("rotate_days") else "only if leaked")]
     if st.get("changed"):
         lines.append(f"🔁 last changed {_fmt_day(st['changed'])} (previous value since {_fmt_day(st.get('prev_since'))})")
-    exp = (local.get(e["id"]) or {}).get("expires")
-    lines.append(f"📅 expires: {exp}" if exp else f"📅 no expiry set (/keys expire {e['id']} YYYY-MM-DD)")
+    if r.get("expires"):
+        src = "" if r.get("expires_src") == "you" else f" (from {r.get('expires_src')})"
+        lines.append(f"📅 expires: {r['expires']}{html.escape(src)}")
+    else:
+        lines.append(f"📅 no expiry set (/keys expire {e['id']} YYYY-MM-DD)")
+    if e.get("probe"):
+        lines.append(f"🔔 checked once a day at {html.escape(e['probe'])} (keys_alert.py)")
     return "\n".join(lines)
 
 
@@ -496,10 +533,12 @@ def set_expiry(key_id: str, when: str) -> str:
     key_id = key_id.strip().lower()
     if key_id not in ids:
         return f"No key <code>{html.escape(key_id)}</code>."
+    fp = next((r.get("fp") for e, r in _run_checks()[0] if e["id"] == key_id), None)
     with _LOCK:
         local = _read_json(LOCAL, {})
         if when.strip().lower() in ("off", "none", "-", "clear"):
             local.get(key_id, {}).pop("expires", None)
+            local.get(key_id, {}).pop("fp", None)
             msg = f"📅 Expiry cleared for <code>{key_id}</code>."
         else:
             try:
@@ -507,7 +546,12 @@ def set_expiry(key_id: str, when: str) -> str:
             except ValueError:
                 return "Date as YYYY-MM-DD, e.g. <code>/keys expire github_issues 2027-03-01</code>"
             local.setdefault(key_id, {})["expires"] = d.isoformat()
-            msg = f"📅 <code>{key_id}</code> expires {d.isoformat()}: I'll show 🟡 {EXPIRY_WARN_DAYS} days before."
+            if fp:
+                local[key_id]["fp"] = fp      # a new key later = this date no longer applies
+            else:
+                local[key_id].pop("fp", None)
+            msg = (f"📅 <code>{key_id}</code> expires {d.isoformat()}: I'll show 🟡 {EXPIRY_WARN_DAYS} days before"
+                   " and send a message before it runs out (🎛 Key expiry alerts).")
         _write_json(LOCAL, local)
     return msg
 
@@ -523,7 +567,8 @@ def keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🐙 GitHub secrets", callback_data="ky:gh"),
          InlineKeyboardButton("🔄 Refresh", callback_data="ky:ov")],
-        [InlineKeyboardButton("📒 API logs", callback_data="ak:sum")],
+        [InlineKeyboardButton("🔔 Expiry check", callback_data="ky:al"),
+         InlineKeyboardButton("📒 API logs", callback_data="ak:sum")],
     ])
 
 
@@ -538,6 +583,12 @@ async def keys_cmd(update, context) -> None:
         await update.message.reply_text("🔒 /keys is owner-only.")
         return
     args = list(context.args or [])
+    if args and args[0].lower() == "check":
+        import keys_alert
+        text = await asyncio.to_thread(keys_alert.status_text)
+        await update.message.reply_text(text[:4000], parse_mode="HTML", reply_markup=keyboard(),
+                                        disable_web_page_preview=True)
+        return
     if args and args[0].lower() == "expire":
         text = set_expiry(args[1], args[2]) if len(args) >= 3 else \
             "Usage: <code>/keys expire &lt;id&gt; YYYY-MM-DD</code> (or <code>off</code>)"
@@ -559,8 +610,12 @@ async def on_button(update, context) -> None:
         await q.answer("Owner only", show_alert=True)
         return
     await q.answer()
-    gh = await asyncio.to_thread(github_secrets) if q.data == "ky:gh" else None
-    text = await asyncio.to_thread(overview, HOST, gh)
+    if q.data == "ky:al":
+        import keys_alert
+        text = await asyncio.to_thread(keys_alert.status_text)
+    else:
+        gh = await asyncio.to_thread(github_secrets) if q.data == "ky:gh" else None
+        text = await asyncio.to_thread(overview, HOST, gh)
     try:
         await q.edit_message_text(text[:4000], parse_mode="HTML", reply_markup=keyboard(),
                                   disable_web_page_preview=True)

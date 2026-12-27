@@ -6,6 +6,7 @@ Used by scripts/pi-deploy.sh around every deploy. Read-only: DNS lookups and a r
     pihole_check.py snapshot [--lan IP] > before.json        how Pi-hole is doing now
     pihole_check.py check [--before before.json] [--lan IP] [--wait 60] [--interval 5]
     pihole_check.py blocks [--lan IP] [--wait 0]              only: is an ad domain blocked?
+    pihole_check.py speed --history speed.json [--recheck 20] how fast does it answer? (never fails a deploy)
 
 What it looks at, each through 127.0.0.1 and the Pi's LAN address (--lan), port 53:
   answers  pi.hole resolves
@@ -24,6 +25,14 @@ DNS doesn't answer the Pi either (internet down) is never a PROBLEM.
 `blocks`: exit 0 blocked, 1 Pi-hole answers but doesn't block, 2 couldn't tell.
 Exit 2 always means the check itself couldn't run: never a reason to undo a deploy.
 
+`speed` times lookups through 127.0.0.1: a cached one (PIHOLE_CHECK_NAME asked again, median of 10)
+and a new one (a made-up name under it, so it goes to the upstream: median of 5), plus a new one
+asked straight from the Pi to the first upstream, which tells a slow internet from a slow Pi-hole.
+It compares them with the usual (median of the last 10 runs in --history, after at least 3) and
+adds this run. Slow means over twice the usual AND over it by a margin (10 ms cached, 75 ms new), so
+a busy Pi's jitter doesn't count, and it must still be slow when timed again --recheck seconds later.
+Exit 1 slow (pi-deploy.sh sends an alert, never a rollback), 0 not slow or no verdict yet.
+
 Env: PIHOLE_CONTAINER (pihole), PIHOLE_CHECK_PORT (53), PIHOLE_CHECK_NAME (cloudflare.com),
      PIHOLE_CHECK_BLOCKED (comma-separated ad domains to try first)
 """
@@ -36,6 +45,7 @@ import os
 import random
 import re
 import socket
+import statistics
 import struct
 import subprocess
 import sys
@@ -396,9 +406,160 @@ def watch(before: dict | None, take, *, wait: float, interval: float,
         sleep(interval)
 
 
+# ── lookup speed (pi-deploy.sh step 6d) ────────────────────────────────────────────────────────
+SPEED_KEEP = 10                               # runs kept in the history
+SPEED_MIN_RUNS = 3                            # a verdict needs this many earlier runs
+SPEED_FACTOR = 2.0                            # slow: over twice the usual...
+SPEED_MARGIN = {"cached": 10.0, "new": 75.0}  # ...and over it by this many ms
+SPEED_LABEL = {"cached": "cached lookup", "new": "new lookup", "upstream": "upstream from the Pi"}
+
+
+def timed(server: str, name: str, port: int, timeout: float = 3.0) -> float | None:
+    """ms for one answered lookup (any address, NXDOMAIN too), None when nothing came back."""
+    t = time.perf_counter()
+    r = lookup(server, name, port, timeout)
+    ms = (time.perf_counter() - t) * 1000
+    return ms if r["ok"] and r["rcode"] in ("NOERROR", "NXDOMAIN") else None
+
+
+def fresh_name(base: str) -> str:
+    """A name no cache holds yet, under a real domain, so the answer comes from the upstream."""
+    return f"phspeed-{random.getrandbits(48):012x}.{base}"
+
+
+def median_ms(xs: list[float | None], n: int) -> float | None:
+    """Median of the answered lookups, None when fewer than half of the n answered."""
+    got = [x for x in xs if x is not None]
+    return round(statistics.median(got), 1) if got and len(got) * 2 > n else None
+
+
+def measure(server: str, port: int, name: str, *, cached_n: int = 10, new_n: int = 5) -> dict:
+    timed(server, name, port)                 # puts the name in the cache
+    cached = [timed(server, name, port) for _ in range(cached_n)]
+    timed(server, fresh_name(name), port)     # warms the path (DNSSEC keys) before new names are timed
+    new = [timed(server, fresh_name(name), port) for _ in range(new_n)]
+    return {"cached": median_ms(cached, cached_n), "new": median_ms(new, new_n)}
+
+
+def measure_upstream(ups: list[tuple[str, int]], name: str, n: int = 3) -> float | None:
+    if not ups:
+        return None
+    ip, port = ups[0]
+    return median_ms([timed(ip, fresh_name(name), port) for _ in range(n)], n)
+
+
+def usual_speed(history: list[dict]) -> dict:
+    """The usual ms per kind: median of the earlier runs, once there are SPEED_MIN_RUNS of them."""
+    usual = {}
+    for key in SPEED_LABEL:
+        past = [h[key] for h in history if isinstance(h.get(key), (int, float))]
+        if len(past) >= SPEED_MIN_RUNS:
+            usual[key] = round(statistics.median(past), 1)
+    return usual
+
+
+def slow_kinds(usual: dict, now: dict) -> list[str]:
+    """Which of cached / new is slow now. Pure, so it is easy to test."""
+    out = []
+    for key, margin in SPEED_MARGIN.items():
+        u, v = usual.get(key), now.get(key)
+        if u is not None and v is not None and v > max(u * SPEED_FACTOR, u + margin):
+            out.append(key)
+    return out
+
+
+def fmt_ms(v: float | None) -> str:
+    if v is None:
+        return "no answer"
+    return f"{v:.1f} ms" if v < 10 else f"{v:.0f} ms"
+
+
+def speed_lines(now: dict, usual: dict, slow: list[str], runs: int) -> list[str]:
+    """What `speed` prints: SPEED per kind, SUMMARY, then SLOW / NOTE when it is slow."""
+    lines = []
+    for key, label in SPEED_LABEL.items():
+        if key == "upstream" and now.get(key) is None:
+            continue
+        lines.append(f"SPEED: {label} {fmt_ms(now.get(key))}"
+                     + (f" (usual {fmt_ms(usual[key])})" if key in usual else ""))
+    summary = f"cached {fmt_ms(now.get('cached'))}, new {fmt_ms(now.get('new'))}"
+    if usual.get("cached") is not None and usual.get("new") is not None:
+        summary += f" (usual {fmt_ms(usual['cached'])} / {fmt_ms(usual['new'])})"
+    elif runs < SPEED_MIN_RUNS:
+        summary += f" (learning the usual speed: {runs} of {SPEED_MIN_RUNS} runs)"
+    lines.append(f"SUMMARY: {summary}")
+    for key in slow:
+        lines.append(f"SLOW: {SPEED_LABEL[key]}s take {fmt_ms(now[key])}, usually {fmt_ms(usual[key])}")
+    if "new" in slow:
+        u, v = usual.get("upstream"), now.get("upstream")
+        if u is not None and v is not None and v > max(u * SPEED_FACTOR, u + SPEED_MARGIN["new"]):
+            lines.append(f"NOTE: the upstream DNS is slow from the Pi itself too ({fmt_ms(v)}, usually"
+                         f" {fmt_ms(u)}), so it's likely the internet or the upstream, not Pi-hole")
+        elif u is not None and v is not None:
+            lines.append(f"NOTE: the upstream answers the Pi itself as fast as usual ({fmt_ms(v)}),"
+                         " so the delay is in Pi-hole")
+    return lines
+
+
+def load_history(path: Path) -> list[dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [h for h in data if isinstance(h, dict)][-SPEED_KEEP:] if isinstance(data, list) else []
+
+
+def save_history(path: Path, history: list[dict]) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(history[-SPEED_KEEP:]), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def speed(ph: Pihole, history_file: Path, recheck: float, sleep=time.sleep) -> int:
+    if not ph.running():
+        print("Pi-hole isn't running here, nothing to time")
+        return 0
+    port = int(env("PIHOLE_CHECK_PORT", "53") or 53)
+    name = env("PIHOLE_CHECK_NAME", "cloudflare.com").lower()
+    if not NAME_RE.match(name):
+        name = "cloudflare.com"
+    try:
+        ups = upstream_servers(ph.config("dns.upstreams"))
+    except RuntimeError:
+        ups = []
+
+    def take() -> dict:
+        now = measure("127.0.0.1", port, name)
+        now["upstream"] = measure_upstream(ups, name)
+        return now
+    history = load_history(history_file)
+    usual = usual_speed(history)
+    now = take()
+    if now["cached"] is None and now["new"] is None:
+        print("Pi-hole lookup timing couldn't run: no lookup through 127.0.0.1 was answered")
+        return 2
+    slow = slow_kinds(usual, now)
+    if slow and recheck > 0:   # one slow moment (a deploy still settling, a CI job) isn't a slowdown
+        sleep(recheck)
+        again = take()
+        now = {k: min((v for v in (now.get(k), again.get(k)) if v is not None), default=None) for k in now}
+        slow = slow_kinds(usual, now)
+    history.append({"ts": int(time.time()), **now})
+    try:
+        save_history(history_file, history)
+    except OSError as e:
+        print(f"(couldn't save the timing history: {e})")
+    for line in speed_lines(now, usual, slow, len(history) - 1):
+        print(line)
+    return 1 if slow else 0
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("speed")
+    sp.add_argument("--history", required=True, help="JSON file with the last runs' timings (kept up to date)")
+    sp.add_argument("--recheck", type=float, default=20, help="seconds before timing a slow result again")
     for name in ("snapshot", "check", "blocks"):
         p = sub.add_parser(name)
         p.add_argument("--lan", default="", help="the Pi's LAN address, checked as well as 127.0.0.1")
@@ -410,6 +571,12 @@ def main(argv: list[str]) -> int:
             p.add_argument("--before", default="")
     a = ap.parse_args(argv)
     ph = Pihole(env("PIHOLE_CONTAINER", "pihole") or "pihole")
+    if a.cmd == "speed":
+        try:
+            return speed(ph, Path(a.history), a.recheck)
+        except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+            print(f"Pi-hole lookup timing couldn't run: {e}")
+            return 2
     lists = Path(a.lists)
     try:
         if a.cmd == "snapshot":

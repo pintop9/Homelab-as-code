@@ -19,6 +19,25 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 BASE_IMAGE=pihole/pihole:2026.11.0
 
 die() { echo "✘ $*"; exit 1; }
+# the stand-in service of the dns role, put right under `services:`: the file goes on with other
+# top-level keys (networks:), so appending it at the end would land it outside services
+add_ci_other() {   # add_ci_other <docker-compose.yml>
+  grep -q '^services:$' "$1" || die "$1 has no top-level services: line"
+  sed -i '/^services:$/r /dev/stdin' "$1" <<'EOF'
+  # test fixture: another service of the dns role, so "the rest is still applied" shows
+  ci-other:
+    image: pihole/pihole:2026.11.0
+    profiles: ["dns"]
+    entrypoint: ["sleep", "infinity"]
+    healthcheck:
+      disable: true            # the image's own check needs FTL, which "sleep" doesn't run
+    labels:
+      - ci.rev=0
+
+EOF
+}
+# only the fixture edit, on a copy (scripts/tests/test_pihole_test_checks.py; needs no Docker)
+if [[ "${1:-}" == --add-fixture ]]; then add_ci_other "$2"; exit 0; fi
 docker info >/dev/null 2>&1 || die "Docker isn't reachable"
 docker image inspect "$BASE_IMAGE" >/dev/null 2>&1 || die "needs $BASE_IMAGE locally (docker pull $BASE_IMAGE)"
 ! docker inspect pihole >/dev/null 2>&1 || die "a container named pihole exists; this test would replace it. Not on the live Pi."
@@ -56,18 +75,7 @@ docker rm -f "$FIXTURE_SRC" >/dev/null; FIXTURE_SRC=""
 git init -q --bare --initial-branch=main "$T/origin.git"
 git clone -q "$T/origin.git" "$T/dev" 2>/dev/null
 (cd "$SRC" && git ls-files -co --exclude-standard -z | xargs -0 cp -a --parents -t "$T/dev")
-cat >> "$T/dev/docker-compose.yml" <<'EOF'
-
-  # test fixture: another service of the dns role, so "the rest is still applied" shows
-  ci-other:
-    image: pihole/pihole:2026.11.0
-    profiles: ["dns"]
-    entrypoint: ["sleep", "infinity"]
-    healthcheck:
-      disable: true            # the image's own check needs FTL, which "sleep" doesn't run
-    labels:
-      - ci.rev=0
-EOF
+add_ci_other "$T/dev/docker-compose.yml"
 G() { git -C "$T/dev" -c user.name=ci -c user.email=ci@localhost "$@"; }
 commit() { G commit -qam "$1"; G push -q origin HEAD:main 2>/dev/null; }
 G checkout -q -B main; G add -A; commit "fixture: the repo as it is now"
@@ -77,14 +85,12 @@ PI="$T/$PROJECT"
 git clone -q "$T/origin.git" "$PI" 2>/dev/null
 printf 'PI_ROLES=dns\nCOMPOSE_PROFILES=dns\n' > "$PI/.env"
 mkdir -p "$T/etc-pihole" "$PI/scripts/gsbot"
-# the machine's own override: Pi-hole's data in a temp folder, Watchtower off
+# the machine's own override: Pi-hole's data in a temp folder
 cat > "$PI/docker-compose.override.yml" <<EOF
 services:
   pihole:
     volumes: !override
       - $T/etc-pihole:/etc/pihole
-  watchtower:
-    profiles: ["off"]
 EOF
 printf 'TELEGRAM_BOT_TOKEN=x\nTELEGRAM_ALLOWED_USER_ID=1\n' > "$PI/scripts/gsbot/.env"
 

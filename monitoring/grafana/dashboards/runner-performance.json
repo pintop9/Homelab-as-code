@@ -1,0 +1,427 @@
+{
+  "uid": "pi-runner-perf",
+  "title": "Runner Performance",
+  "description": "CI runner job performance and system impact. From the repo: monitoring/grafana/dashboards/runner-performance.json",
+  "tags": ["pi", "ci", "performance"],
+  "timezone": "Etc/UTC",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Job Performance",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 1}
+    },
+    {
+      "id": 6,
+      "type": "gauge",
+      "title": "Job Wait Time (p90)",
+      "gridPos": {"x": 0, "y": 1, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(pi_ci_window_wait_seconds{stat=\"p90\"})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "max": 1800,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 300},
+              {"color": "orange", "value": 600},
+              {"color": "red", "value": 900}
+            ]
+          }
+        }
+      },
+      "description": "90% of jobs start within this time"
+    },
+    {
+      "id": 7,
+      "type": "gauge",
+      "title": "Job Runtime (p90)",
+      "gridPos": {"x": 6, "y": 1, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(pi_ci_window_job_seconds{stat=\"p90\"})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "max": 900,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 300},
+              {"color": "orange", "value": 600},
+              {"color": "red", "value": 750}
+            ]
+          }
+        }
+      },
+      "description": "90% of jobs complete within this time (15min timeout)"
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Success Rate (24h)",
+      "gridPos": {"x": 12, "y": 1, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * sum(pi_ci_window_jobs{conclusion=\"success\"}) / clamp_min(sum(pi_ci_window_jobs{conclusion=~\"success|failure\"}), 1)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "red", "value": null},
+              {"color": "orange", "value": 80},
+              {"color": "yellow", "value": 90},
+              {"color": "green", "value": 95}
+            ]
+          },
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "description": "Job success rate excluding cancelled/skipped"
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Jobs Last 24h",
+      "gridPos": {"x": 18, "y": 1, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(pi_ci_window_jobs)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "blue", "value": null}
+            ]
+          },
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "description": "Total jobs completed in the last 24 hours"
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Job Timing Breakdown",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 5, "w": 24, "h": 1}
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Job Runtime by Workflow",
+      "gridPos": {"x": 0, "y": 6, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pi_ci_window_job_seconds{stat=\"avg\"}",
+          "legendFormat": "{{workflow}} (avg)"
+        },
+        {
+          "refId": "B",
+          "expr": "pi_ci_window_job_seconds{stat=\"p90\"}",
+          "legendFormat": "{{workflow}} (p90)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        }
+      },
+      "options": {
+        "legend": {"displayMode": "table", "calcs": ["last"]}
+      },
+      "description": "Average and p90 runtime by workflow (last 24h)"
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Job Wait Time by Runner",
+      "gridPos": {"x": 12, "y": 6, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pi_ci_window_wait_seconds{stat=\"avg\"}",
+          "legendFormat": "{{runner}} (avg)"
+        },
+        {
+          "refId": "B",
+          "expr": "pi_ci_window_wait_seconds{stat=\"p90\"}",
+          "legendFormat": "{{runner}} (p90)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        }
+      },
+      "options": {
+        "legend": {"displayMode": "table", "calcs": ["last"]}
+      },
+      "description": "How long jobs wait for each runner to become available"
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Daily Average Wait Time by Runner",
+      "gridPos": {"x": 0, "y": 14, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "avg_over_time(pi_ci_window_wait_seconds{stat=\"avg\"}[1d])",
+          "legendFormat": "{{runner}} (daily avg)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        }
+      },
+      "options": {
+        "legend": {"displayMode": "table", "calcs": ["mean", "max", "last"]}
+      },
+      "description": "Daily average wait time per runner - shows trends over time. Compare Pi vs PC runner performance."
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Daily Average Runtime by Runner",
+      "gridPos": {"x": 12, "y": 14, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "avg_over_time(pi_ci_window_job_seconds{stat=\"avg\"}[1d])",
+          "legendFormat": "{{runner}} / {{workflow}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        }
+      },
+      "options": {
+        "legend": {"displayMode": "table", "calcs": ["mean", "max", "last"]}
+      },
+      "description": "Daily average job runtime per runner and workflow - track performance over time."
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "System Load During Jobs",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 22, "w": 24, "h": 1}
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Pi CPU Load (5min avg)",
+      "gridPos": {"x": 0, "y": 23, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "node_load5",
+          "legendFormat": "Load"
+        },
+        {
+          "refId": "B",
+          "expr": "count(count by (cpu) (node_cpu_seconds_total{mode=\"idle\"}))",
+          "legendFormat": "CPU cores"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "CPU cores"},
+            "properties": [
+              {"id": "custom.lineStyle", "value": {"dash": [10, 5], "fill": "dash"}},
+              {"id": "custom.fillOpacity", "value": 0}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list"}
+      },
+      "description": "System load vs CPU count. Runner has Nice=10 priority."
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Available Memory During Jobs",
+      "gridPos": {"x": 12, "y": 23, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "node_memory_MemAvailable_bytes / 1024 / 1024",
+          "legendFormat": "Available"
+        },
+        {
+          "refId": "B",
+          "expr": "node_memory_MemTotal_bytes / 1024 / 1024",
+          "legendFormat": "Total"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "mbytes",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "Total"},
+            "properties": [
+              {"id": "custom.lineStyle", "value": {"dash": [10, 5], "fill": "dash"}},
+              {"id": "custom.fillOpacity", "value": 0}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list"}
+      },
+      "description": "System memory availability. Runner capped at 1GB (MemoryMax)."
+    },
+    {
+      "id": 16,
+      "type": "bargauge",
+      "title": "Jobs by Conclusion",
+      "gridPos": {"x": 0, "y": 31, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (conclusion) (pi_ci_window_jobs)",
+          "legendFormat": "{{conclusion}}",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "blue", "value": null}
+            ]
+          },
+          "mappings": [
+            {"type": "value", "options": {"success": {"color": "green"}}},
+            {"type": "value", "options": {"failure": {"color": "red"}}},
+            {"type": "value", "options": {"cancelled": {"color": "orange"}}},
+            {"type": "value", "options": {"timed_out": {"color": "purple"}}}
+          ]
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient"
+      },
+      "description": "Job outcomes in the last 24 hours"
+    },
+    {
+      "id": 17,
+      "type": "table",
+      "title": "Slowest Workflows (p90)",
+      "gridPos": {"x": 12, "y": 31, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(10, pi_ci_window_job_seconds{stat=\"p90\"})",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {"align": "auto"}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "Value"},
+            "properties": [
+              {"id": "unit", "value": "s"},
+              {"id": "displayName", "value": "p90 Runtime"},
+              {"id": "custom.align", "value": "right"}
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {"Time": true, "job": true, "instance": true},
+            "indexByName": {"runner": 0, "workflow": 1, "Value": 2},
+            "renameByName": {"runner": "Runner", "workflow": "Workflow"}
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {"sort": [{"field": "p90 Runtime", "desc": true}]}
+        }
+      ],
+      "description": "Workflows taking longest at p90 (optimization targets)"
+    }
+  ],
+  "links": [
+    {"title": "CI Runners", "type": "link", "url": "/d/pi-ci-runners", "icon": "dashboard"},
+    {"title": "Raspberry Pi", "type": "link", "url": "/d/pi-overview", "icon": "dashboard"}
+  ]
+}

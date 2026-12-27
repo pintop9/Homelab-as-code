@@ -1,4 +1,4 @@
-"""Tests for pc/auto-update.sh: the PC's repos (Pop!_OS and WSL) follow GitHub's main by fast-forward
+"""Tests for pc/auto-update.sh: the PC's repos (Omarchy and WSL) follow GitHub's main by fast-forward
 only, never lose a local edit or commit, leave other branches alone, and list the steps that need sudo.
 
 Run: python3 -m unittest discover -s scripts/tests -v
@@ -210,6 +210,40 @@ class AutoUpdateTest(unittest.TestCase):
                              "#!/usr/bin/env bash\necho \"new installer $*\" >> \"$FAKE_LOG\"\n")
         self.assertEqual(self.run_update().returncode, 0)
         self.assertIn("new installer --refresh", self.log.read_text())
+
+    def test_installer_refresh_that_fails_is_listed_for_you(self) -> None:
+        self.merge_on_github("pc/install-auto-update.sh", "#!/usr/bin/env bash\nexit 1\n")
+        r = self.run_update()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("TODO The auto-update timer's setup changed", r.stdout)
+        self.assertIn("bash pc/install-auto-update.sh", self.run_update("--status").stdout)
+
+    @unittest.skipIf(os.geteuid() == 0, "the installer refuses to run as root")
+    def test_refresh_never_installs_a_timer_that_isnt_there(self) -> None:
+        installer = REPO / "pc" / "install-auto-update.sh"
+        env = {**self.env, "XDG_CONFIG_HOME": str(self.home / ".config")}
+        r = subprocess.run(["bash", str(installer), "--refresh"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.home / ".config/systemd/user/pc-auto-update.timer").exists())
+        self.assertNotIn("enable", self.log.read_text())
+
+    @unittest.skipIf(os.geteuid() == 0, "the installer refuses to run as root")
+    def test_drop_finds_what_add_saved_and_says_when_nothing_matched(self) -> None:
+        installer = REPO / "pc" / "install-auto-update.sh"
+        _, other = self.make_repo("other", {"a.txt": "1\n"})
+        (other / "sub").mkdir()
+
+        def inst(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", str(installer), *args], env=self.env, capture_output=True, text=True,
+                                  timeout=60)
+        self.assertEqual(inst("--add", str(other / "sub")).returncode, 0)
+        self.assertIn(str(other), (self.conf / "repos").read_text())
+        r = inst("--drop", f"{other}/")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(str(other), (self.conf / "repos").read_text())
+        r = inst("--drop", str(other))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("isn't in the list", r.stderr)
 
     def test_update_that_changes_this_script_finishes(self) -> None:
         new_text = SCRIPT.read_text().replace("# Everything runs from main()", "# changed\n# Everything runs from main()")

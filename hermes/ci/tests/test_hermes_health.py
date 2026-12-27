@@ -322,7 +322,7 @@ class OllamaPathTest(unittest.TestCase):
     def test_relay_answering_means_ollama_answers(self):
         self.assertEqual(hh.model_hops(lambda u: ":11435" in u, lambda: "", lambda: True), ("", []))
 
-    def test_pop_os(self):
+    def test_linux_host(self):
         self.assertEqual(self.path(["192.168.49.1:11434"], wsl=False)[0], [])
         self.assertIn("systemctl restart ollama", self.path([], wsl=False)[0][0])
 
@@ -395,11 +395,19 @@ class HealTests(RunBase):
         self.assertEqual(self.run_([healthy()], probe_hours=0), 1)
         self.assertEqual(self.fixed, ["ollama", "relay"])
 
-    def test_pop_os_ollama_is_not_fixed(self):
+    def test_native_ollama_restarted_quietly(self):
+        # native Linux (Pop!_OS, Omarchy): Ollama runs on the host, the fixer restarts ollama.service
+        self.hops = [("host", ["Ollama doesn't answer on 192.168.49.1:11434"]), OK]
+        self.assertEqual(self.run_([healthy()], probe_hours=0), 0)
+        self.assertEqual(self.fixed, ["host"])
+        self.assertEqual(self.sent, [])
+
+    def test_native_ollama_still_down_alerts(self):
         self.hops = [("host", ["Ollama doesn't answer on 192.168.49.1:11434"])]
         self.assertEqual(self.run_([healthy()], probe_hours=0), 1)
-        self.assertEqual(self.fixed, [])
+        self.assertEqual(self.fixed, ["host"])
         self.assertIn("192.168.49.1:11434", self.sent[0])
+        self.assertIn("restart Ollama", self.sent[0])
 
     def test_cluster_down_is_not_a_link_fix(self):
         st = healthy()

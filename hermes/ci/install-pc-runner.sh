@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  install-pc-runner.sh: a GitHub Actions runner on the Hermes PC (WSL, where minikube runs), so
+#  install-pc-runner.sh: a GitHub Actions runner on the Hermes PC (WSL or native Linux, where minikube runs), so
 #  .github/workflows/hermes-health.yml can check Hermes after each deploy and every hour and tell
 #  you on Telegram when it's down. The Pi's runner can't: its firewall blocks the LAN on purpose.
 #
-#  Usage (inside WSL, from the repo folder):
+#  Usage (inside WSL, or on the PC's Linux: Omarchy/Ubuntu or Arch/Omarchy; repo folder):
 #      sudo bash hermes/ci/install-pc-runner.sh            install / re-register
 #      sudo bash hermes/ci/install-pc-runner.sh --refresh  re-write the hook and the service
 #      sudo bash hermes/ci/install-pc-runner.sh --remove   stop and unregister
@@ -15,19 +15,24 @@
 #    every pull request. The workflow has no pull_request trigger either, so PR code never runs here
 #  - runs as its own user "hermesci": no sudo, no docker, no kubeconfig, can't read your home folder.
 #    It reads Hermes only the way the Pi's bot does: hermes-status (names and states) and A2A,
-#    both on WSL's own ports, so it can't change the cluster
+#    both on WSL's own ports (native Linux: this PC's LAN address, :8084 and :8083), so it can't
+#    change the cluster
 #  - one job at a time, nice 10, idle IO, 512 MB memory cap, read-only system
 #  - it can fix Hermes's model link but nothing else: a root helper (hermes/ci/hermes-heal.sh, copied
 #    to /usr/local/libexec/hermes-heal) listens on /run/hermes-heal.sock, which only group hermesci
-#    can open, and takes one of three words: relay (restart hermes-ollama-relay), redirect (restart
-#    hermes-ollama-redirect), ollama (start the 'Hermes Ollama' task on Windows). Each at most once
-#    per 10 min. --refresh installs or updates it
+#    can open, and takes one word: relay (restart hermes-ollama-relay), redirect (restart
+#    hermes-ollama-redirect), ollama (start the 'Hermes Ollama' task on Windows), or on native Linux
+#    host (restart ollama.service). Each at most once per 10 min. --refresh installs or updates it
+#    (the bot's /steps runs --refresh from a checked, root-only copy, never your checkout, with these files:)
+# pc-steps-needs: hermes/ci/hermes-heal.sh hermes/ci/os.sh
 #
 #  You need a one-time registration token: GitHub → the repo → Settings → Actions → Runners →
 #  New self-hosted runner → copy the token after "--token". It's asked for without echo, not stored.
 # ==============================================================================
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run with sudo: sudo bash $0"; exit 1; }
+# what kind of Linux this is (WSL or not, apt or pacman): read from the OS, see os.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/os.sh"
 REPO_URL="https://github.com/your-github-user/homelab-as-code"
 RUSER=hermesci
 RHOME=/home/$RUSER
@@ -59,7 +64,15 @@ if [[ $MODE == remove ]]; then
   echo "✔ runner removed (user $RUSER and $RHOME kept; delete with: sudo userdel -r $RUSER)"; exit 0
 fi
 
-[[ -d /run/systemd/system ]] || { echo "✘ systemd is off in WSL (hermes/wsl/install.ps1 turns it on)"; exit 1; }
+[[ -d /run/systemd/system ]] || { (( IS_WSL )) && echo "✘ systemd is off in WSL (hermes/wsl/install.ps1 turns it on)" || echo "✘ needs systemd"; exit 1; }
+# where Hermes answers: WSL forwards it to its own ports; natively hermes-status and hermes-a2a listen
+# on this PC's LAN address (hermes/install.sh), which the Pi's bot uses too
+if (( IS_WSL )); then
+  STATUS_URL=http://127.0.0.1:18084 A2A_URL=http://127.0.0.1:18083
+else
+  LAN=$(lan_ip); [[ -n $LAN ]] || { echo "✘ no route to the Pi (${PI_HOST:-192.168.1.3}): can't tell this PC's LAN address"; exit 1; }
+  STATUS_URL=http://$LAN:8084 A2A_URL=http://$LAN:8083
+fi
 command -v python3 >/dev/null || { echo "✘ python3 missing"; exit 1; }
 
 # 1) the account: no login shell, no password, in no admin group
@@ -106,6 +119,8 @@ User=$RUSER
 WorkingDirectory=$RDIR
 ExecStart=$RDIR/run.sh
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=$CFG/job-started.sh
+Environment=HERMES_STATUS_URL=$STATUS_URL
+Environment=HERMES_A2A_URL=$A2A_URL
 Restart=always
 RestartSec=15
 Nice=10
@@ -191,11 +206,12 @@ SVCEOF
   systemctl enable --now hermes-heal.socket >/dev/null 2>&1 || true
   systemctl restart hermes-heal.socket >/dev/null 2>&1 || true
   if systemctl is-active --quiet hermes-heal.socket; then
-    echo "✔ model-link fixer on /run/hermes-heal.sock (relay, redirect, ollama; user ${hu:-none})"
+    if (( IS_WSL )); then echo "✔ model-link fixer on /run/hermes-heal.sock (relay, redirect, ollama; user ${hu:-none})"
+    else echo "✔ model-link fixer on /run/hermes-heal.sock (host: restarts ollama.service)"; fi
   else
     echo "⚠ hermes-heal.socket isn't running: journalctl -u hermes-heal.socket"
   fi
-  [[ -n $hu ]] || echo "⚠ no user with hermes-ollama-relay found (hermes/wsl/setup.sh): the relay can't be restarted"
+  (( ! IS_WSL )) || [[ -n $hu ]] || echo "⚠ no user with hermes-ollama-relay found (hermes/wsl/setup.sh): the relay can't be restarted"
 }
 
 if [[ $MODE == refresh ]]; then
@@ -224,7 +240,7 @@ print(v, d[7:] if d.startswith("sha256:") else (m.group(1) if m else "-"))' <<<"
   echo "$SUM  $TMP/runner.tgz" | sha256sum -c - >/dev/null || { echo "✘ checksum mismatch, not installed"; exit 1; }
   echo "✔ runner $VER downloaded, sha256 matches GitHub's published hash"
   mkdir "$TMP/r" && tar xzf "$TMP/runner.tgz" -C "$TMP/r"
-  "$TMP/r/bin/installdependencies.sh" >/dev/null
+  runner_deps "$TMP/r"   # its .NET libraries (os.sh)
   rm -rf "$RDIR"; cp -a "$TMP/r" "$RDIR"; chown -R $RUSER: "$RDIR"
 fi
 
@@ -239,11 +255,15 @@ systemctl enable --now $UNIT >/dev/null 2>&1; sleep 3
 systemctl is-active --quiet $UNIT && echo "✔ runner '$NAME' is running ($UNIT)" || { echo "✘ runner isn't running: journalctl -u $UNIT"; exit 1; }
 
 # 6) can it see Hermes the way the workflow will?
-if sudo -u $RUSER curl -fsS -m 10 -o /dev/null http://127.0.0.1:18084/status; then
-  echo "✔ $RUSER reaches hermes-status (127.0.0.1:18084)"
+if sudo -u $RUSER curl -fsS -m 10 -o /dev/null "$STATUS_URL/status"; then
+  echo "✔ $RUSER reaches hermes-status ($STATUS_URL)"
 else
-  echo "⚠ $RUSER can't reach hermes-status on 127.0.0.1:18084 (is hermes-status.service running? systemctl --user status hermes-status)"
+  echo "⚠ $RUSER can't reach hermes-status on $STATUS_URL (is hermes-status.service running? systemctl --user status hermes-status)"
 fi
 echo "  It shows under GitHub → Settings → Actions → Runners. Try it: Actions → hermes-health → Run workflow (main)."
-echo "  It runs only while WSL does. Keep WSL up (once, Administrator PowerShell on Windows, repo folder):"
-echo "    powershell -ExecutionPolicy Bypass -File hermes\\wsl\\keep-wsl-running.ps1"
+if (( IS_WSL )); then
+  echo "  It runs only while WSL does. Keep WSL up (once, Administrator PowerShell on Windows, repo folder):"
+  echo "    powershell -ExecutionPolicy Bypass -File hermes\\wsl\\keep-wsl-running.ps1"
+else
+  echo "  It runs while $(os_name) is up (name $NAME); WSL on Windows can have one too, same label."
+fi

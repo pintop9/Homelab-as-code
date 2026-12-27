@@ -18,8 +18,9 @@ ROLE_TABLE=(
   "vpn|VPN|vpn||Gluetun: Surfshark or ~30 other providers. Downloads and searches go through it, kill switch built in."
   "dns|DNS ad blocker|dns||Pi-hole for the whole house (not behind the VPN)."
   "ai-memory|Hermes memory DB|hermes||Postgres + pgvector (kagent-db) for Hermes's chats and memory, on an always-on machine. Port 5432, password required."
+  "monitoring|Monitoring (Grafana)|monitoring||Grafana on :3000 with VictoriaMetrics: CPU, memory, temperature, disks and each container, 90 days. About 250 MB."
 )
-ALL_ROLES="agent,ai-agent,media-server,downloader,vpn,dns,ai-memory"
+ALL_ROLES="agent,ai-agent,media-server,downloader,vpn,dns,ai-memory,monitoring"
 LEGACY_ROLES="agent,media-server,downloader,vpn,dns"   # what a machine set up before roles existed runs
 
 role_field() {   # role_field <id> <n>: 2=title 3=profiles 4=needs 5=description

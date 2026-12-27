@@ -18,8 +18,3 @@ setting: (OPENVPN_USER|OPENVPN_PASSWORD|HEALTH_RESTART_VPN)$
 
 # Error codes quoted from other programs' output (a browser, Intel's GPU driver), not settings.
 setting: (ERR_INVALID_AUTH_CREDENTIALS|ZE_RESULT_ERROR_DEVICE_LOST)$
-
-# The WhatsApp bot's code isn't in this public copy (whatsapp-bot/README.md says so); the docs still
-# describe how it's installed and the setting it reads.
-path: whatsapp-bot/
-setting: CHROMIUM_PATH$

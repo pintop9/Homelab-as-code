@@ -4,15 +4,11 @@
 #
 #    bash hermes/kagent/use-shared-db.sh          this PC's kagent → the Pi's kagent-db
 #    bash hermes/kagent/use-shared-db.sh --undo   back to this PC's bundled database
-#    ... --migrate       then REPLACE the Pi's memory with this OS's (bundled DB): backup on
-#                        the Pi first, asks for "yes" (--yes skips the question).
-#                        Pop!_OS only: it refuses inside WSL, so Windows' older chats never
-#                        overwrite the shared memory (see "Windows' older chats" below)
 #    ... --fix-pending   first mark a release stuck in pending-install/-upgrade as deployed
 #                        (the kagent CLI's install can time out during the first golden build
 #                        while kagent itself comes up fine; helm then refuses every upgrade)
 #
-#  Run it on each OS of the PC (Pop!_OS, and inside WSL on Windows; wsl/setup.sh runs it for
+#  Run it on each OS of the PC (Omarchy, and inside WSL on Windows; wsl/setup.sh runs it for
 #  you). Both then share one memory: chats, tasks, sessions and long-term memory. Safe to re-run.
 #
 #  1. over SSH (Hermes's key), runs kagentdb/setup-kagent.sh on the Pi: kagent's roles, logins,
@@ -21,10 +17,9 @@
 #     connection strings. Passwords go through stdin only: never on screen, argv or in git.
 #  3. helm upgrade kagent --reuse-values -f kagent-values-shared-db.yaml, restarts the controller,
 #     and checks that kagent's tables now exist on the Pi.
-#  This OS's earlier chats stay in its bundled database; --undo shows them again, --migrate
-#  copies them over the Pi's. A merge of two systems' memories isn't possible: kagent numbers
-#  task events per database, so both start at 1 and one side's events would be dropped.
-#  So only Pop!_OS's history is migrated, once.
+#  This OS's earlier chats stay in its bundled database; --undo shows them again. They are never
+#  copied to the Pi: kagent numbers task events per database, so a copy or merge would drop or
+#  replace one side's events.
 #
 #  Windows' older chats (from before the switch) stay in WSL's bundled database. To see them:
 #    bash hermes/kagent/use-shared-db.sh --undo   Hermes on Windows shows its own old chats
@@ -46,14 +41,10 @@ NS=kagent
 say() { echo -e "\033[1;36m▸\033[0m $*"; }
 ok()  { echo -e "\033[0;32m✔\033[0m $*"; }
 die() { echo -e "\033[0;31m✘\033[0m $*" >&2; exit 1; }
-UNDO=false FIX_PENDING=false MIGRATE=false YES=false
+UNDO=false FIX_PENDING=false
 for a in "$@"; do case "$a" in
-  --undo) UNDO=true ;; --fix-pending) FIX_PENDING=true ;; --migrate) MIGRATE=true ;; --yes) YES=true ;;
+  --undo) UNDO=true ;; --fix-pending) FIX_PENDING=true ;;
   *) die "unknown option $a" ;; esac; done
-# Only Pop!_OS's history is migrated: Windows' older chats must not replace the shared memory
-if $MIGRATE && { [[ -n "${WSL_DISTRO_NAME:-}" ]] || grep -qi microsoft /proc/version 2>/dev/null; }; then
-  die "--migrate is for Pop!_OS only (this is WSL): it would replace the shared memory with Windows' older chats. They stay here; to see them: bash hermes/kagent/use-shared-db.sh --undo (then without --undo to come back)"
-fi
 
 for t in kubectl helm ssh python3; do command -v "$t" >/dev/null || die "$t is missing"; done
 helm -n "$NS" status kagent >/dev/null 2>&1 || die "no helm release 'kagent' in namespace $NS (is kagent installed here?)"
@@ -148,47 +139,6 @@ tables=$("${SSH[@]}" "docker exec kagent-db psql --no-psqlrc -tAq -U kagent -d k
   || die "the controller is up, but there are no kagent tables on the Pi: kubectl -n $NS logs deploy/kagent-controller --tail=50"
 ok "Hermes's memory is on the Pi now: $tables kagent tables in kagent-db (pgvector on)"
 
-# ------------------------------------------------------------------ 4) --migrate
-if $MIGRATE; then
-  SRC=(kubectl -n "$NS" exec -i deploy/kagent-postgresql -c postgresql --)
-  DST="docker exec -i kagent-db psql --no-psqlrc -v ON_ERROR_STOP=1 -q -U kagent -d kagent"
-  "${SRC[@]}" true >/dev/null 2>&1 || die "no bundled database (deploy/kagent-postgresql) here to copy from"
-  q_src() { "${SRC[@]}" psql --no-psqlrc -tAq -U postgres -d kagent -c "$1"; }
-  q_dst() { "${SSH[@]}" "$DST -tA" <<<"$1"; }
-  v_src=$(q_src "SELECT coalesce(max(version_id),0) FROM kagent.schema_migrations WHERE is_applied")
-  v_dst=$(q_dst "SELECT coalesce(max(version_id),0) FROM kagent.schema_migrations WHERE is_applied")
-  [[ "$v_src" == "$v_dst" ]] || die "kagent's tables differ (migration $v_src here, $v_dst on the Pi): same kagent version on both OSes first"
-  COUNTS="SELECT (SELECT count(*) FROM kagent.session) || ' sessions, ' || (SELECT count(*) FROM kagent.session_task_event) || ' task events'"
-  echo "   This OS's own database: $(q_src "$COUNTS"). The Pi's (shared) memory now: $(q_dst "$COUNTS")."
-  echo "   --migrate REPLACES the Pi's with this OS's (a backup of the Pi's is made first)."
-  if ! $YES; then
-    read -rp "   Type yes to replace: " a; [[ "$a" == yes ]] || die "not migrated; nothing changed"
-  fi
-  say "backup of the Pi's memory"
-  bk=$("${SSH[@]}" "f=~/kagent-db-backup-\$(date +%F-%H%M%S).sql.gz; docker exec kagent-db pg_dump -U kagent -d kagent --schema=kagent | gzip > \$f && chmod 600 \$f && echo \$f")
-  [[ -n "$bk" ]] || die "backup failed; nothing changed"
-  ok "on the Pi: $bk (restore: gunzip -c $bk | docker exec -i kagent-db psql -U kagent -d kagent, after dropping schema kagent)"
-  say "stopping kagent's controller while copying"
-  kubectl -n "$NS" scale deployment/kagent-controller --replicas=0 >/dev/null
-  trap 'kubectl -n "$NS" scale deployment/kagent-controller --replicas=1 >/dev/null' EXIT
-  for _ in $(seq 60); do
-    [[ "$(kubectl -n "$NS" get deployment kagent-controller -o jsonpath='{.status.replicas}')" =~ ^0?$ ]] && break; sleep 2
-  done
-  say "copying this OS's memory to the Pi (one transaction: all or nothing)"
-  {
-    echo 'BEGIN;'
-    echo 'SET client_min_messages = warning;'
-    # empty kagent's tables on the Pi, keeping the migration bookkeeping
-    echo "DO \$t\$ DECLARE r record; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'kagent' AND tablename NOT LIKE '%schema_migrations' LOOP EXECUTE format('TRUNCATE kagent.%I CASCADE', r.tablename); END LOOP; END \$t\$;"
-    "${SRC[@]}" pg_dump -U postgres -d kagent --data-only --schema=kagent \
-      --exclude-table='kagent.*schema_migrations' --disable-triggers --no-owner --no-privileges
-    echo 'COMMIT;'
-  } | "${SSH[@]}" "$DST" >/dev/null
-  kubectl -n "$NS" scale deployment/kagent-controller --replicas=1 >/dev/null; trap - EXIT
-  kubectl -n "$NS" rollout status deployment/kagent-controller --timeout=600s >/dev/null \
-    || die "copied, but the controller didn't come up: kubectl -n $NS logs deploy/kagent-controller --tail=50"
-  ok "migrated: the Pi's memory now has $(q_dst "$COUNTS") (from this OS)"
-fi
 ready=$(kubectl -n "$NS" get agent hermes -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
 echo "   Agent hermes Ready: ${ready:-unknown} (check: kubectl -n $NS get agent hermes)"
 echo "   Undo: bash hermes/kagent/use-shared-db.sh --undo"

@@ -18,7 +18,7 @@
       vars:
         pc_remote_msg: "{{ out.stdout | trim }}"
 
-- name: Sleep (Pop!_OS)
+- name: Sleep (Omarchy)
   hosts: linux
   gather_facts: false
   tasks:

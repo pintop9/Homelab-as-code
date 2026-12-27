@@ -6,7 +6,7 @@
 # Both installers are safe to re-run. Keep this file ASCII-only (Windows PowerShell 5.1).
 param(
   [string]$PiHost = "192.168.1.3",
-  [string]$PiUser = "pi",
+  [string]$PiUser = "admin",
   [switch]$NoWslRestart
 )
 $ErrorActionPreference = "Stop"

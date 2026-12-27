@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Post-merge steps for the Hermes cluster (kagent), from PRs #114 and #124.
-# Run where kubectl reaches the cluster: inside WSL on Windows, or on Pop!_OS.
+# Run where kubectl reaches the cluster: inside WSL on Windows, or on Omarchy.
 #   bash scripts/post-merge/cluster.sh
 set -uo pipefail
 NS=kagent
 
-command -v kubectl >/dev/null || { echo "kubectl is missing here. Run this inside WSL or on Pop!_OS."; exit 1; }
+command -v kubectl >/dev/null || { echo "kubectl is missing here. Run this inside WSL or on Omarchy."; exit 1; }
 kubectl -n "$NS" get agents >/dev/null 2>&1 || { echo "Can't reach the cluster (is minikube up? minikube status)"; exit 1; }
 
 echo "== Leftover hermes-alt objects (#124; Argo CD doesn't prune them)"

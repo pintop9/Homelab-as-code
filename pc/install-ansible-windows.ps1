@@ -15,7 +15,7 @@
 # ==============================================================================
 param(
   [string]$PiHost = '192.168.1.3',
-  [string]$PiUser = 'pi',
+  [string]$PiUser = 'admin',
   [switch]$EnableWakeOnLan,
   [switch]$Remove
 )

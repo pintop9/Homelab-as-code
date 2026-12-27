@@ -78,6 +78,9 @@ EOF
 cat > /etc/systemd/system/pi-steps@.service <<EOF
 [Unit]
 Description=Root step asked for by the bot (scripts/steps/pi_step_run.py)
+# A step cut off midway (the bot killed during a deploy, so its reply hits a broken pipe) would
+# otherwise stay listed as failed until a reboot. Its log is in /var/log/pi-steps either way.
+CollectMode=inactive-or-failed
 
 [Service]
 ExecStart=/usr/bin/python3 -I $LIB/pi_step_run.py
@@ -90,6 +93,8 @@ RuntimeMaxSec=150min
 KillMode=mixed
 EOF
 systemctl daemon-reload
+# clear failed marks that steps cut off before this version left behind (a running step isn't touched)
+systemctl reset-failed 'pi-steps@*.service' 2>/dev/null || true
 systemctl enable pi-steps.socket >/dev/null 2>&1
 systemctl start pi-steps.socket
 if systemctl is-active --quiet pi-steps.socket; then

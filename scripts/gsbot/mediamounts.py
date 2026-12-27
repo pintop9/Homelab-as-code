@@ -1,5 +1,5 @@
 """
-🧩 Plex / qBittorrent ↔ mergerfs mount check  (/plexcheck)
+🧩 Plex / Jellyfin / qBittorrent ↔ mergerfs mount check  (/mediacheck, /plexcheck still works)
 =================================================================
 Why Plex "doesn't see" files that are on /storage/shows even after a refresh:
 a Docker bind mount is a snapshot of what was mounted at that path when the
@@ -24,14 +24,15 @@ e.g. `/storage:/media:rslave` for Plex, and make Docker wait for the pools at
 boot (pi/scripts/fix-plex-mergerfs.sh).
 
 Env
-  PLEX_CONTAINER=plex  QBIT_CONTAINER=qbittorrent
-  MEDIA_CHECK_CONTAINERS   default "<plex>,<qbit>"
+  PLEX_CONTAINER=plex  JELLYFIN_CONTAINER=jellyfin  QBIT_CONTAINER=qbittorrent
+  MEDIA_CHECK_CONTAINERS   default "<plex>,<jellyfin>,<qbit>" (one that isn't installed shows as "not found")
   MEDIA_PATHS              host paths to check (default: every mergerfs mount + VIDEO_PATHS)
   MEDIA_CHECK_UID          user the read test runs as (default PUID or 1000)
   MEDIA_CHECK_INTERVAL     seconds between background checks (600, 0 = off)
   PLEX_URL=http://127.0.0.1:32400  PLEX_TOKEN   (for 🔄 Scan libraries)
+  JELLYFIN_URL=http://127.0.0.1:8096  JELLYFIN_API_KEY   (the same button scans Jellyfin too)
 
-Callback prefix "mm:"  mm:chk · mm:r:<container> (confirm) · mm:R:<container> · mm:scan
+Callback prefix "mm:"  mm:chk · mm:one:<container> · mm:r:<container> (confirm) · mm:R:<container> · mm:scan
 """
 
 from __future__ import annotations
@@ -70,13 +71,18 @@ def _env(name: str, default: str = "") -> str:
 
 OWNER_ID = int(_env("TELEGRAM_ALLOWED_USER_ID", "0") or "0")
 PLEX_CONTAINER = _env("PLEX_CONTAINER", "plex")
+JELLYFIN_CONTAINER = _env("JELLYFIN_CONTAINER", "jellyfin")
 QBIT_CONTAINER = _env("QBIT_CONTAINER", "qbittorrent")
-CONTAINERS = [c.strip() for c in _env("MEDIA_CHECK_CONTAINERS", f"{PLEX_CONTAINER},{QBIT_CONTAINER}").split(",")
+CONTAINERS = [c.strip() for c in _env("MEDIA_CHECK_CONTAINERS",
+                                      f"{PLEX_CONTAINER},{JELLYFIN_CONTAINER},{QBIT_CONTAINER}").split(",")
               if c.strip()]
+PLAYERS = (PLEX_CONTAINER, JELLYFIN_CONTAINER)
 MEDIA_UID = _env("MEDIA_CHECK_UID", _env("PUID", "1000")) or "1000"
 INTERVAL = int(_env("MEDIA_CHECK_INTERVAL", "600") or "0")
 PLEX_URL = _env("PLEX_URL", "http://127.0.0.1:32400").rstrip("/")
 PLEX_TOKEN = _env("PLEX_TOKEN", "")
+JELLYFIN_URL = (_env("JELLYFIN_URL", "") or "http://127.0.0.1:8096").rstrip("/")
+JELLYFIN_KEY = _env("JELLYFIN_API_KEY", "")
 DOCKER = _env("DOCKER_BIN", "docker")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -233,8 +239,9 @@ def _risky(m: dict, host_path: str) -> str:
     return ""
 
 
-def check_all() -> dict:
-    """Blocking. Full report: {"host": [...], "containers": [...], "problems": [...]}"""
+def check_all(only: str | None = None) -> dict:
+    """Blocking. Full report: {"host": [...], "containers": [...], "problems": [...]}.
+    only: one container's name, to look at that one alone (/mediacheck plex, the 📺 buttons)."""
     hosts = host_paths()
     pools_exist = any(h["pool"] for h in hosts)
     problems: list[dict] = []
@@ -251,7 +258,9 @@ def check_all() -> dict:
                              "text": f"{h['path']} is mounted without allow_other — only root can read it, "
                                      "Plex (uid 1000) sees nothing. Add allow_other to its mergerfs options."})
     ctrs = []
-    for c in CONTAINERS:
+    for c in _containers():
+        if only and c != only:
+            continue
         running, mounts, err = inspect(c)
         entry = {"name": c, "running": running, "error": err, "paths": []}
         ctrs.append(entry)
@@ -267,6 +276,12 @@ def check_all() -> dict:
                  "risk": _risky(m, h["path"])}
             entry["paths"].append(p)
             cdev, cerr = _ctr_dev(c, dest)
+            if cdev is None and "is not running" in cerr.lower():
+                # stopped (or replaced by a deploy) between the inspect above and this read: that is
+                # "not running", not "can't see the pool". On 2026-12-23 it sent a false storage alarm.
+                entry["running"], entry["paths"] = False, []
+                problems[:] = [x for x in problems if x["container"] != c]
+                break
             if cdev is None:
                 p["status"] = "dead" if "not connected" in cerr.lower() else "error"
                 p["detail"] = ("the pool it had died (mergerfs restarted)" if p["status"] == "dead"
@@ -280,13 +295,31 @@ def check_all() -> dict:
             else:
                 n, lerr = _ctr_list(c, dest)
                 p["count"] = n
+                if n is None and "is not running" in lerr.lower():
+                    entry["running"], entry["paths"] = False, []
+                    problems[:] = [x for x in problems if x["container"] != c]
+                    break
                 if n is None:
                     p["status"] = "unreadable"
                     p["detail"] = f"user {MEDIA_UID} can't read it: {lerr}"
             if p["status"] != "ok":
                 problems.append({"container": c, "path": h["path"], "kind": p["status"],
                                  "text": f"{c}: {dest} {p['detail']}"})
-    return {"host": hosts, "containers": ctrs, "problems": problems, "ts": time.time()}
+    return {"host": hosts, "containers": ctrs, "problems": problems, "ts": time.time(), "only": only or ""}
+
+
+def _seedbox_only() -> bool:
+    try:
+        import torrent2
+        return torrent2.seedbox_only()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _containers() -> list[str]:
+    """The containers compared with the host. Seedbox only: not the Pi's qBittorrent, which saves
+    nothing here any more."""
+    return [c for c in CONTAINERS if c != QBIT_CONTAINER or not _seedbox_only()]
 
 
 def restart(c: str) -> tuple[bool, str]:
@@ -316,6 +349,30 @@ def plex_scan() -> tuple[bool, str]:
         return True, ", ".join(names) or "no libraries"
     except Exception as e:
         return False, f"{type(e).__name__}: {str(e)[:120]}"
+
+
+def jellyfin_scan() -> tuple[bool, str]:
+    """Ask Jellyfin to look at its libraries again (the same call the other rescans use)."""
+    if not JELLYFIN_KEY:
+        return False, "set JELLYFIN_API_KEY to let the bot start a scan"
+    req = urllib.request.Request(f"{JELLYFIN_URL}/Library/Refresh", data=b"", method="POST",
+                                 headers={"Authorization": f'MediaBrowser Token="{JELLYFIN_KEY}"'})
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+        return True, "all libraries"
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)[:120]
+
+
+def scan_note(apps=("plex", "jellyfin")) -> str:
+    """Start a scan in each app the bot has a key for; the HTML line(s) to show for it."""
+    out = []
+    for app, on, fn in (("Plex", PLEX_TOKEN, plex_scan), ("Jellyfin", JELLYFIN_KEY, jellyfin_scan)):
+        if not on or app.lower() not in apps:
+            continue
+        ok, msg = fn()
+        out.append(f"🔄 {app} scan started: {html.escape(msg)}" if ok else f"❌ {app} scan: {html.escape(msg)}")
+    return "\n".join(out)
 
 
 def _plex_sections() -> list[dict]:
@@ -370,8 +427,13 @@ def scan_host_path(host_path: str) -> tuple[bool, str]:
 _ICON = {"ok": "✅", "mismatch": "❌", "dead": "💀", "unreadable": "🔒", "error": "⚠️"}
 
 
+TITLE = "🧩 <b>Media ↔ storage check</b>"
+CAN_SCAN = bool(PLEX_TOKEN or JELLYFIN_KEY)
+
+
 def render(rep: dict, note: str = "") -> tuple[str, InlineKeyboardMarkup]:
-    lines = ["🧩 <b>Plex ↔ storage check</b>", ""]
+    only = rep.get("only") or ""
+    lines = [TITLE + (f" · only <b>{html.escape(only)}</b>" if only else ""), ""]
     lines.append("<b>Host</b>")
     for h in rep["host"]:
         kind = "🧩 mergerfs" if h["pool"] else html.escape(h["fstype"])
@@ -381,7 +443,7 @@ def render(rep: dict, note: str = "") -> tuple[str, InlineKeyboardMarkup]:
         lines.append(f"  <code>{html.escape(h['path'])}</code> — {kind}{ao}{cnt}")
     bad_ctrs = sorted({p["container"] for p in rep["problems"] if p["container"]})
     for c in rep["containers"]:
-        lines += ["", f"<b>{'📺' if c['name'] == PLEX_CONTAINER else '📦'} {html.escape(c['name'])}</b>"]
+        lines += ["", f"<b>{'📺' if c['name'] in PLAYERS else '📦'} {html.escape(c['name'])}</b>"]
         if c["running"] is None:
             lines.append(f"  ➖ not found ({html.escape(c['error'] or 'no such container')})")
             continue
@@ -407,14 +469,14 @@ def render(rep: dict, note: str = "") -> tuple[str, InlineKeyboardMarkup]:
     lines.append("")
     checked = [c for c in rep["containers"] if c["running"]]
     if not rep["problems"] and not checked:
-        lines.append("⚠️ <b>Nothing to compare:</b> neither container is running (or Docker didn't answer).")
+        lines.append("⚠️ <b>Nothing to compare:</b> none of the containers is running (or Docker didn't answer).")
     elif not rep["problems"]:
         lines.append("✅ <b>Everything sees the same files as the host.</b>"
-                     + (" If Plex still misses something, tap 🔄 Scan Plex libraries." if PLEX_TOKEN else ""))
+                     + (" If Plex or Jellyfin still misses something, tap 🔄 Scan libraries." if CAN_SCAN else ""))
     else:
         if bad_ctrs:
             lines.append("🔧 <b>Fix now:</b> restart " + ", ".join(f"<b>{html.escape(c)}</b>" for c in bad_ctrs)
-                         + " — it re-attaches the current pool. Then scan Plex.")
+                         + " — it re-attaches the current pool. Then scan the libraries.")
         if any(p["container"] == QBIT_CONTAINER and p["kind"] == "mismatch" for p in rep["problems"]):
             lines.append("<i>Downloads qBittorrent saved while out of sync are on the disk underneath the pool "
                          "(hidden on the host) — see README → Plex + mergerfs to recover them.</i>")
@@ -425,8 +487,13 @@ def render(rep: dict, note: str = "") -> tuple[str, InlineKeyboardMarkup]:
     if note:
         lines += ["", note]
     rows = [[InlineKeyboardButton(f"🔁 Restart {c}", callback_data=f"mm:r:{c}")] for c in bad_ctrs]
-    rows.append(([InlineKeyboardButton("🔄 Scan Plex libraries", callback_data="mm:scan")] if PLEX_TOKEN else [])
-                + [InlineKeyboardButton("🔍 Check again", callback_data="mm:chk")])
+    # one container alone: quicker to read when only Plex, or only Jellyfin, is the question
+    ones = [InlineKeyboardButton(f"{'📺' if c in PLAYERS else '📦'} Only {c}", callback_data=f"mm:one:{c}")
+            for c in _containers() if c != only and len(f"mm:one:{c}") <= 64]
+    if len(_containers()) > 1 and ones:
+        rows.append(ones[:3])
+    rows.append(([InlineKeyboardButton("🔄 Scan libraries", callback_data="mm:scan")] if CAN_SCAN else [])
+                + [InlineKeyboardButton("🔍 Check all" if only else "🔍 Check again", callback_data="mm:chk")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
@@ -445,14 +512,35 @@ async def _edit(query, text: str, kb) -> None:
         if "not modified" not in str(e).lower():
             await query.message.reply_text(text, parse_mode="HTML", reply_markup=kb)
     except TelegramError as e:
-        print(f"[plexcheck] edit failed: {e}")
+        print(f"[mediacheck] edit failed: {e}")
+
+
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] if names else "the containers"
+
+
+def pick_container(arg: str) -> str | None:
+    """/mediacheck jellyfin → "jellyfin". "" = all of them; None = a name that isn't one of them."""
+    arg = arg.strip().lower()
+    if not arg or arg in ("all", "both"):
+        return ""
+    return next((c for c in _containers() if c.lower() == arg), None)
 
 
 async def plexcheck_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_owner(update):
         return
-    msg = await update.message.reply_text("🧩 Checking what Plex and qBittorrent see…")
-    rep = await asyncio.to_thread(check_all)
+    only = pick_container(" ".join(context.args or []))
+    if only is None:
+        await update.message.reply_text(
+            "🧩 <code>/mediacheck</code> checks " + ", ".join(html.escape(c) for c in _containers())
+            + ". For one of them: <code>/mediacheck " + html.escape(_containers()[0] if _containers() else "plex")
+            + "</code>.", parse_mode="HTML")
+        return
+    msg = await update.message.reply_text(
+        f"🧩 Checking what {html.escape(only)} sees…" if only
+        else "🧩 Checking what " + _and([c.capitalize() if c in PLAYERS else c for c in _containers()]) + " see…")
+    rep = await asyncio.to_thread(check_all, only or None)
     text, kb = render(rep)
     try:
         await msg.edit_text(text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
@@ -483,21 +571,22 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if action == "R" and arg in CONTAINERS:
         await _edit(query, f"⏳ Restarting <b>{html.escape(arg)}</b>…", None)
         ok, out = await asyncio.to_thread(restart, arg)
-        print(f"[plexcheck] restart {arg}: {'ok' if ok else out}")
+        print(f"[mediacheck] restart {arg}: {'ok' if ok else out}")
         if ok:
             await asyncio.sleep(8)
             note = f"🔁 Restarted <b>{html.escape(arg)}</b>."
-            if arg == PLEX_CONTAINER and PLEX_TOKEN:
+            if arg in PLAYERS and CAN_SCAN:      # the app that just came back looks at its libraries again
                 await asyncio.sleep(20)
-                sok, sout = await asyncio.to_thread(plex_scan)
-                note += f"\n🔄 Plex scan started: {html.escape(sout)}" if sok else ""
+                scan = await asyncio.to_thread(scan_note, ("plex",) if arg == PLEX_CONTAINER else ("jellyfin",))
+                note += f"\n{scan}" if scan.startswith("🔄") else ""
         else:
             note = f"❌ Restart failed: <code>{html.escape(out)}</code>"
     elif action == "scan":
-        ok, out = await asyncio.to_thread(plex_scan)
-        note = f"🔄 Plex scan started: {html.escape(out)}" if ok else f"❌ Plex scan: {html.escape(out)}"
-    rep = await asyncio.to_thread(check_all)
-    context.application.bot_data["mm_sig"] = _signature(rep)
+        note = await asyncio.to_thread(scan_note)
+    only = arg if action == "one" and arg in _containers() else None
+    rep = await asyncio.to_thread(check_all, only)
+    if not only:      # a look at one container must not change what the background check compares with
+        context.application.bot_data["mm_sig"] = _signature(rep)
     text, kb = render(rep, note)
     await _edit(query, text, kb)
 
@@ -513,7 +602,7 @@ async def watch_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         rep = await asyncio.to_thread(check_all)
     except Exception as e:
-        print(f"[plexcheck] background check failed: {e!r}")
+        print(f"[mediacheck] background check failed: {e!r}")
         return
     sig = _signature(rep)
     last = context.application.bot_data.get("mm_sig")
@@ -522,14 +611,15 @@ async def watch_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if sig:
         text, kb = render(rep)
-        text = text.replace("🧩 <b>Plex ↔ storage check</b>", "🚨 <b>Plex can't see part of /storage</b>", 1)
+        who = sorted({p["container"] for p in rep["problems"] if p["container"]})
+        text = text.replace(TITLE, f"🚨 <b>{html.escape(', '.join(who) or 'The host')} can't see part of /storage</b>", 1)
     elif last:
-        text, kb = "✅ <b>Plex ↔ storage back in sync</b> — every container sees the pools again.", None
+        text, kb = "✅ <b>Media ↔ storage back in sync</b> — every container sees the pools again.", None
     else:
         return
     if _alert_log:
         _alert_log.note('plexcheck', text)
-    facts = "Plex/Jellyfin can't see part of /storage (plexcheck):\n" + html.unescape(re.sub(r"<[^>]+>", "", text))[:1500]
+    facts = "A media container can't see part of /storage (mediacheck):\n" + html.unescape(re.sub(r"<[^>]+>", "", text))[:1500]
     if sig and _hermes and await _hermes.take_over(context.application, "hermes_storage", facts,
                                                    "plexcheck", text, kb):
         return
@@ -537,15 +627,15 @@ async def watch_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         await context.bot.send_message(OWNER_ID, text, parse_mode="HTML", reply_markup=kb,
                                        disable_web_page_preview=True)
     except TelegramError as e:
-        print(f"[plexcheck] alert failed: {e}")
+        print(f"[mediacheck] alert failed: {e}")
     if sig and _hermes:
         _hermes.notify_problem(context.application, "hermes_storage", facts, key="plexcheck")
 
 
 def register(app) -> None:
     app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^mm:"))
-    app.add_handler(CommandHandler(["plexcheck", "mediacheck"], plexcheck_cmd))
+    app.add_handler(CommandHandler(["mediacheck", "plexcheck"], plexcheck_cmd))   # /plexcheck: the old name
     if app.job_queue and INTERVAL > 0:
         app.job_queue.run_repeating(watch_job, interval=INTERVAL, first=60, name="plexcheck")
-    print(f"✅ Plex/storage check registered  (/plexcheck · containers={','.join(CONTAINERS)} · "
-          f"every {INTERVAL}s · scan={'on' if PLEX_TOKEN else 'needs PLEX_TOKEN'})")
+    print(f"✅ Media/storage check registered  (/mediacheck · containers={','.join(CONTAINERS)} · "
+          f"every {INTERVAL}s · scan={'on' if CAN_SCAN else 'needs PLEX_TOKEN or JELLYFIN_API_KEY'})")

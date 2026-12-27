@@ -37,7 +37,7 @@ class Matching(unittest.TestCase):
     def test_norm(self):
         self.assertEqual(vf.norm("Türkiye"), "turkey")
         self.assertEqual(vf.norm("Korea, Republic of"), "south korea")
-        self.assertEqual(vf.norm("Bad-Homburg"), "bad homburg")
+        self.assertEqual(vf.norm("Frankfurt"), "frankfurt")
         self.assertEqual(vf.norm("Czechia"), "czech republic")
 
     def test_server_list_is_filtered_by_vpn_type(self):
@@ -60,15 +60,15 @@ class Matching(unittest.TestCase):
         env = dict(ENV, SERVER_COUNTRIES="Germany", SERVER_CITIES="Frankfurt")
         self.assertTrue(vf.is_current(env, "Germany", ""))           # your city inside the country stays
         self.assertTrue(vf.is_current(env, "Germany", "Frankfurt"))
-        self.assertFalse(vf.is_current(env, "Germany", "Munich"))
+        self.assertFalse(vf.is_current(env, "Germany", "Haifa"))
         self.assertTrue(vf.is_current(dict(ENV, SERVER_COUNTRIES="Germany"), "Germany", "Frankfurt"))  # no extra restart
         self.assertFalse(vf.is_current(ENV, "Germany", ""))
         self.assertFalse(vf.is_current(dict(ENV, SERVER_COUNTRIES="Netherlands,Germany"), "Germany", ""))
 
     def test_is_current_with_a_city_list(self):
-        env = dict(ENV, SERVER_COUNTRIES="Germany", SERVER_CITIES="Frankfurt,Munich")
+        env = dict(ENV, SERVER_COUNTRIES="Germany", SERVER_CITIES="Frankfurt,Haifa")
         self.assertTrue(vf.is_current(env, "Germany", "Frankfurt"))     # already one of them: no restart
-        self.assertFalse(vf.is_current(env, "Germany", "Hamburg"))
+        self.assertFalse(vf.is_current(env, "Germany", "Eilat"))
 
     def test_unreadable_country_names_match_nothing(self):
         data = {"surfshark": {"servers": [{"vpn": "wireguard", "country": "日本", "city": "x"},
@@ -148,7 +148,7 @@ class SharedLocation(unittest.TestCase):
         self.ctx = SimpleNamespace(bot=self.bot, application=SimpleNamespace(create_task=self.tasks.append))
         self.lookups = 0
 
-    def share(self, point, live=False, user=OWNER, change=(True, "✅ Connected via Frankfurt, DE · 1.2.3.4")):
+    def share(self, point, live=False, user=OWNER, change=(True, "✅ Connected via Frankfurt, IL · 1.2.3.4")):
         def fake_place(lat, lon):
             self.lookups += 1
             return ({"country": "Germany", "city": "Frankfurt"} if lat < 40
@@ -326,7 +326,7 @@ class ReconnectAlerts(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         st = {"vpn_running": True, "health": "healthy", "vpn": {"ip": "9.9.9.9", "city": "Frankfurt",
-              "country": "DE"}, "env_exists": True, "vpn_exists": True, "deps": deps, "home": "1.1.1.1",
+              "country": "IL"}, "env_exists": True, "vpn_exists": True, "deps": deps, "home": "1.1.1.1",
               "env": dict(ENV)}
         bot = SimpleNamespace(send_message=AsyncMock())
         ctx = SimpleNamespace(bot=bot, application=None)
@@ -337,6 +337,8 @@ class ReconnectAlerts(unittest.TestCase):
                 patch.object(vpn, "status", side_effect=statuses), \
                 patch.object(vpn, "_alert_log", None), \
                 patch.object(vpn, "_hermes", None), \
+                patch.object(vpn, "_recreate", return_value=(False, "")), \
+                patch.object(vpn, "_run", side_effect=AssertionError("a test must not run docker")), \
                 patch.object(vpn, "_connect_logs", side_effect=logs or (lambda since: self.LOGS)):
             counts = []
             for _ in range(runs):

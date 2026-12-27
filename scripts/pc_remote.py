@@ -90,6 +90,9 @@ JOBS: "OrderedDict[str, tuple[str, bool, int]]" = OrderedDict([
     ("wake", ("Wake", False, 360)),
     ("gamenight", ("Game night", False, 900)),
     ("lock", ("Lock screen", False, 120)),
+    ("wsl-status", ("WSL status", False, 180)),
+    ("wsl-restart", ("Restart WSL", True, 300)),
+    ("wsl-stop", ("Stop WSL", True, 180)),
     ("sleep", ("Sleep", True, 120)),
     ("updates", ("Install updates", True, 7200)),
     ("other-os", ("Boot the other OS", True, 900)),
@@ -206,15 +209,19 @@ def ansible_env() -> dict[str, str]:
     return env
 
 
-def playbook(name: str, os_name: str, timeout: int, log: list[str] | None = None) -> str:
+def playbook(name: str, os_name: str, timeout: int, log: list[str] | None = None,
+             extra: dict | None = None) -> str:
     """Run pc/ansible/<name>.yml on the PC's running OS. Returns the one-line result it writes."""
     exe = VENV / "venv" / "bin" / "ansible-playbook"
     if not exe.exists():
         raise JobError("Ansible isn't installed on the Pi yet: sudo bash scripts/install-pc-remote.sh")
     with tempfile.TemporaryDirectory(prefix="pc-remote-") as tmp:
         result = Path(tmp) / "result.txt"
+        ev = {"pc_remote_result": str(result)}
+        if extra:
+            ev.update(extra)
         cmd = [str(exe), str(ANSIBLE_DIR / f"{name}.yml"), "--limit", f"{os_name}",
-               "-e", json.dumps({"pc_remote_result": str(result)})]
+               "-e", json.dumps(ev)]
         try:
             proc = subprocess.Popen(cmd, cwd=ANSIBLE_DIR, env=ansible_env(), stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True)
@@ -284,11 +291,11 @@ def job_gamenight(log: list[str]) -> str:
     if current_os() == "off":
         log.append(job_wake(log))
     if current_os() == "linux":
-        log.append("in Pop!_OS: rebooting into Windows")
+        log.append("in Omarchy: rebooting into Windows")
         power("linux", "reboot-windows")
         time.sleep(20)
         if wait_for(("windows",), 300) != "windows":
-            raise JobError("asked Pop!_OS to boot Windows, but Windows didn't answer within 5 minutes")
+            raise JobError("asked Omarchy to boot Windows, but Windows didn't answer within 5 minutes")
     return playbook("apollo", "windows", 180, log) + ". Open Moonlight on the handheld."
 
 
@@ -306,6 +313,12 @@ def run_job(job: str, log: list[str]) -> str:
         return power(now, "reboot-linux" if now == "windows" else "reboot-windows")
     if job in ("status", "sleep", "lock", "updates"):
         return playbook(job, now, JOBS[job][2], log)
+    if job.startswith("wsl-"):
+        if now != "windows":
+            raise JobError(f"WSL only runs on Windows; {PC_NAME} is in {now} now. "
+                           "Boot the other OS first.")
+        return playbook("wsl", "windows", JOBS[job][2], log,
+                        extra={"pc_remote_wsl": job[len("wsl-"):]})
     raise JobError(f"unknown job {job}")
 
 
@@ -447,8 +460,8 @@ def make_handler(token: str, runs: Runs, state=current_os):
 
         def _json_body(self) -> dict:
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                raise ValueError("body too big")
+            if not 0 <= length <= MAX_BODY:   # a negative length would make read() wait for the client to hang up
+                raise ValueError("bad Content-Length" if length < 0 else "body too big")
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("send a JSON object")
@@ -457,6 +470,8 @@ def make_handler(token: str, runs: Runs, state=current_os):
         def _save_upload(self) -> None:
             try:
                 length = int(self.headers.get("Content-Length", ""))
+                if length < 0:
+                    raise ValueError
             except ValueError:
                 self.close_connection = True
                 self._send(411, {"error": "Content-Length needed"})

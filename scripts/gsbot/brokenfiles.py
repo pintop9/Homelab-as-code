@@ -14,11 +14,15 @@ data with a video name, and Plex/Jellyfin try to read it.
    name.mkv.!qB, which Plex and Jellyfin skip; qBittorrent renames each one
    when it's complete. It applies to downloads already running too.
 2. Find: every BROKEN_CHECK_INTERVAL seconds, one low-priority pass (nice,
-   ionice) lists the video files in BROKEN_ROOTS changed since the last pass
-   (the first pass looks at all of them) and reads the first 16 KiB of each.
+   ionice) reads the first 16 KiB of each video in BROKEN_ROOTS that is new or
+   changed since the last pass. It takes those from the 5-minute new-video
+   scan's list (gsbot2 → video_snapshot.json), so it doesn't walk the library.
    All zeros = broken. Files already known broken are read again every pass,
    so a fixed one drops off the list. Hidden folders (.seedbox-incoming,
-   .hermes-trash-…) are skipped.
+   .hermes-trash-…) are skipped. If that list is missing or old (the video
+   scan is off or failing), the pass only re-reads the known broken files.
+   The whole library (walk BROKEN_ROOTS, read every video) is checked only
+   when you tap 🔍 Check the whole library, or every BROKEN_FULL_SCAN_HOURS.
 3. Heal, per broken file:
    • its torrent is still downloading that file → nothing to do, it fills in;
    • its torrent says the file is complete → qBittorrent re-checks the torrent
@@ -30,9 +34,8 @@ data with a video name, and Plex/Jellyfin try to read it.
    Once a broken file reads fine again, Jellyfin is asked to rescan (and Plex
    that folder). The owner gets one message when new broken files turn up.
 
-Light on CPU: one directory walk every 30 min (metadata only), 16 KiB read per
-new or broken file, one qBittorrent list call; files calls only for torrents
-that hold a broken file.
+Light on CPU: no directory walk on its own, 16 KiB read per new or broken file,
+one qBittorrent list call; files calls only for torrents that hold a broken file.
 
 Env
   BROKEN_CHECK            1 (default) / 0 = off
@@ -40,9 +43,11 @@ Env
   BROKEN_ROOTS            library folders on the media machine (/storage/shows,/storage/movies)
   BROKEN_QBIT_EXT         1 (default) = keep qBittorrent's .!qB extension for unfinished files on
   BROKEN_AUTO_RECHECK     1 (default) = re-check finished torrents with broken files by itself
+  BROKEN_FULL_SCAN_HOURS  0 (default) = whole library only when you tap it; N = also every N hours
+  VIDEO_CHECK_INTERVAL, VIDEO_SNAPSHOT_FILE   the new-video scan's (read, not changed)
 
 Command: /brokenfiles (owner). Callback prefix "bf:"
-  bf:run · bf:rd:<key> (ask) · bf:rdy:<key> (delete in Sonarr/Radarr + search) · bf:x
+  bf:run (whole library) · bf:rd:<key> (ask) · bf:rdy:<key> (delete in Sonarr/Radarr + search) · bf:x
 """
 
 from __future__ import annotations
@@ -87,7 +92,15 @@ AUTO_RECHECK = _on("BROKEN_AUTO_RECHECK")
 OWNER_ID = int(_env("TELEGRAM_ALLOWED_USER_ID", "0") or "0")
 JF_URL = (_env("JELLYFIN_URL", "") or "http://127.0.0.1:8096").rstrip("/")
 JF_KEY = _env("JELLYFIN_API_KEY", "")
-STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brokenfiles_state.json")
+FULL_SCAN_HOURS = max(0, _int("BROKEN_FULL_SCAN_HOURS", 0))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+STATE_FILE = os.path.join(_HERE, "brokenfiles_state.json")
+# gsbot2's new-video scan writes {path: mtime} here every VIDEO_CHECK_INTERVAL (relative = the bot's folder,
+# its working directory as a service)
+VIDEO_CHECK_INTERVAL = max(60, _int("VIDEO_CHECK_INTERVAL", 300))
+SNAPSHOT_FILE = os.path.join(_HERE, _env("VIDEO_SNAPSHOT_FILE", "video_snapshot.json") or "video_snapshot.json")
+SNAPSHOT_STALE = 3 * max(300, VIDEO_CHECK_INTERVAL)
+SNAPSHOT_MARGIN = 300                 # files settle 30 s before the scan lists them, and its find takes a while
 
 VIDEO_EXTS = (".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".webm", ".mpg", ".mpeg")
 HEAD_BYTES = 16 * 1024
@@ -101,6 +114,7 @@ _NOT_DONE = {"metaDL", "forcedMetaDL", "checkingDL", "checkingUP", "checkingResu
 SCAN_PY = r'''
 import json, os, sys
 a = json.loads(sys.argv[1])
+a.setdefault("paths", globals().get("PATHS", []))
 exts = tuple(a["exts"])
 out = {"broken": [], "ok": [], "gone": [], "seen": 0}
 
@@ -126,11 +140,27 @@ for root in a["roots"]:
                 continue
             if st.st_size < a["min"] or p in known:
                 continue
+            known.add(p)
             out["seen"] += 1
             if st.st_mtime < a["since"]:
                 continue
             if empty_head(p):
                 out["broken"].append([p, st.st_size])
+for p in a["paths"]:        # listed by the bot (new videos): same rules, no walk
+    if p in known or not p.lower().endswith(exts):
+        continue
+    try:
+        st = os.stat(p)
+    except OSError:
+        continue
+    if st.st_size < a["min"]:
+        continue
+    known.add(p)
+    out["seen"] += 1
+    if st.st_mtime < a["since"]:
+        continue
+    if empty_head(p):
+        out["broken"].append([p, st.st_size])
 for p in a["recheck"]:
     if not os.path.isfile(p):
         out["gone"].append(p)
@@ -160,9 +190,58 @@ def host_path(qbit_path: str) -> str:
     return library_sort._host(qbit_path or "")
 
 
-def scan_args(roots: list[str], since: float, recheck: list[str]) -> dict:
-    return {"roots": roots, "since": since, "recheck": sorted(recheck), "exts": list(VIDEO_EXTS),
-            "head": HEAD_BYTES, "min": MIN_BYTES}
+def scan_args(roots: list[str], since: float, recheck: list[str], paths: list[str] = ()) -> dict:
+    return {"roots": roots, "paths": sorted(paths), "since": since, "recheck": sorted(recheck),
+            "exts": list(VIDEO_EXTS), "head": HEAD_BYTES, "min": MIN_BYTES}
+
+
+def new_paths(snapshot: dict, roots: list[str], since: float) -> list[str]:
+    """Videos from the new-video scan's list under `roots`, changed at or after `since`; hidden
+    files and folders below a root are left out, as in the folder walk."""
+    out = []
+    for p, mtime in snapshot.items():
+        root = next((r for r in roots if _under(p, r) and p.rstrip("/") != r.rstrip("/")), None)
+        if root is None or not p.lower().endswith(VIDEO_EXTS):
+            continue
+        if any(x.startswith(".") for x in p[len(root.rstrip("/")) + 1:].split("/")):
+            continue
+        try:
+            if float(mtime) >= since:
+                out.append(p)
+        except (TypeError, ValueError):
+            continue
+    return sorted(out)
+
+
+# When this bot last ran the 5-minute new-video scan (gsbot2.check_videos → note_video_scan).
+# The list is saved only when it changes (statefile.write_json), so on a quiet library the
+# file's own time says when it last changed, not when the scan last ran.
+_SCAN_AT = 0.0
+
+
+def note_video_scan(when: float | None = None) -> None:
+    """The new-video scan just finished and its list (saved or unchanged) is current."""
+    global _SCAN_AT
+    _SCAN_AT = time.time() if when is None else float(when)
+
+
+def read_snapshot(now: float) -> tuple[dict | None, float, str]:
+    """(the new-video scan's {path: mtime}, when it was written, "") or (None, …, why it can't be used)."""
+    name = os.path.basename(SNAPSHOT_FILE)
+    try:
+        when = max(os.path.getmtime(SNAPSHOT_FILE), _SCAN_AT)
+        with open(SNAPSHOT_FILE) as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None, 0.0, f"the new-video scan's list ({name}) is missing"
+    except (OSError, ValueError) as e:
+        return None, 0.0, f"the new-video scan's list ({name}) can't be read ({e.__class__.__name__})"
+    if not isinstance(data, dict):
+        return None, 0.0, f"the new-video scan's list ({name}) can't be read"
+    if now - when > SNAPSHOT_STALE:
+        return None, when, (f"the new-video scan's list ({name}) is {int(now - when) // 60} min old "
+                            "(the 5-minute video scan isn't running?)")
+    return data, when, ""
 
 
 def scan_command(args: dict) -> str:
@@ -206,7 +285,8 @@ def match_file(path: str, t: dict, files: list[dict]) -> dict | None:
 
 def verdict(t: dict | None, f: dict | None) -> str:
     """What to do about one broken file, from its torrent and file entry in qBittorrent.
-    downloading · skipped · recheck · busy · outside (not in qBittorrent)"""
+    downloading · skipped · recheck · busy · outside (not in qBittorrent)
+    (check_round adds: parked, the Pi's qBittorrent is off on purpose, so nobody can tell)"""
     if t is None or f is None:
         return "outside"
     if int(f.get("priority", 1) or 0) == 0:
@@ -269,29 +349,53 @@ def _arr_get(app: str, path: str):
     return data
 
 
+_ARR_MOUNTS: dict[str, tuple[float, list]] = {}
+
+
+def arr_to_host(app: str, ctr_path: str) -> str:
+    """Host path for a path Sonarr/Radarr report. Their library can be /shows (/storage/shows) or, through
+    their /storage bind, /storage/shows itself: both are the same host folder. The bind mounts are read
+    from `docker inspect` once in 5 minutes (ready_watch's map when that fails or none matches)."""
+    import ready_watch
+    hit = _ARR_MOUNTS.get(app)
+    if not hit or time.time() - hit[0] > 300:
+        try:
+            import mediamounts
+            _running, mounts, _err = mediamounts.inspect(app)
+            pairs = [((m.get("Destination") or "").rstrip("/"), (m.get("Source") or "").rstrip("/"))
+                     for m in mounts if m.get("Destination") and m.get("Source")]
+        except Exception:  # noqa: BLE001
+            pairs = []
+        hit = (time.time(), pairs)
+        _ARR_MOUNTS[app] = hit
+    return ready_watch.map_path(app, ctr_path, hit[1])
+
+
 def arr_lookup(host: str) -> dict | None:
-    """{"app", "file_id", "ids", "title"} when Sonarr/Radarr manages this file, else None."""
+    """{"app", "file_id", "ids", "title"} when Sonarr/Radarr manages this file, else None.
+    Compares host paths, so a show Sonarr keeps under /storage/shows counts like one under /shows."""
     import arr_watchlist as arr
     hit = arr_path(host)
     if not hit:
         return None
-    app, inner = hit
+    app, _inner = hit
     if not arr.api_key(app):
         return None
     if app == "sonarr":
         for s in _arr_get(app, "/api/v3/series") or []:
-            if not _under(inner, s.get("path") or "\0"):
+            if not s.get("path") or not _under(host, arr_to_host(app, s["path"].rstrip("/"))):
                 continue
             for ef in _arr_get(app, f"/api/v3/episodefile?seriesId={s['id']}") or []:
-                if ef.get("path") == inner:
+                if ef.get("path") and arr_to_host(app, ef["path"]) == host:
                     eps = arr.call(app, f"/api/v3/episode?seriesId={s['id']}&episodeFileId={ef['id']}") or []
                     return {"app": app, "file_id": ef["id"], "ids": [e["id"] for e in eps],
                             "title": s.get("title") or ""}
         return None
     for m in _arr_get(app, "/api/v3/movie") or []:
         mf = m.get("movieFile") or {}
-        if mf.get("path") == inner:
-            return {"app": app, "file_id": mf["id"], "ids": [m["id"]], "title": m.get("title") or ""}
+        if mf.get("path") and arr_to_host(app, mf["path"]) == host:
+            return {"app": app, "file_id": mf["id"], "ids": [m["id"]], "title": m.get("title") or "",
+                    "folder": arr_to_host(app, (m.get("path") or "").rstrip("/"))}
     return None
 
 
@@ -332,24 +436,42 @@ def save_state(st: dict) -> None:
 # ---------------------------------------------------------------- one pass
 def _run_scan(args: dict) -> dict:
     import media_host
-    rc, out = media_host.run(scan_command(args), timeout=SCAN_TIMEOUT, stdin=SCAN_PY)
+    # the path list can be long (first pass, a backlog): it goes in on stdin, not the command line
+    paths = list(args.get("paths") or [])
+    small = {k: v for k, v in args.items() if k != "paths"}
+    rc, out = media_host.run(scan_command(small), timeout=SCAN_TIMEOUT,
+                             stdin=f"PATHS = {json.dumps(paths)}\n" + SCAN_PY)
     if rc != 0:
         raise RuntimeError(f"library scan failed (exit {rc}): {out.strip()[-200:]}")
     return parse_scan(out)
 
 
-def check_round(*, scan=None, qb=None, lookup=None, state: dict | None = None, now: float | None = None) -> dict:
-    """Blocking. One pass. Returns {"new": [entry], "healed": [path], "rechecked": [name],
-    "ext_turned_on": bool, "errors": [str], "seen": int}."""
+def full_walk_due(st: dict, now: float | None = None) -> bool:
+    """BROKEN_FULL_SCAN_HOURS is set and the whole library wasn't checked that long."""
+    now = time.time() if now is None else now
+    return FULL_SCAN_HOURS > 0 and now - float(st.get("full_at") or 0) >= FULL_SCAN_HOURS * 3600
+
+
+def check_round(*, scan=None, qb=None, lookup=None, state: dict | None = None, now: float | None = None,
+                full: bool = False, snapshot=None) -> dict:
+    """Blocking. One pass. full=True walks BROKEN_ROOTS and reads every video; otherwise only the
+    videos the new-video scan lists as new since the last pass (none if its list is missing or old).
+    Returns {"new": [entry], "healed": [path], "rechecked": [name], "ext_turned_on": bool,
+    "errors": [str], "seen": int, "skipped": why no new videos were read, or ""}."""
     scan = scan or _run_scan
+    snapshot = snapshot or read_snapshot
     lookup = lookup or arr_lookup
     now = time.time() if now is None else now
     st = state if state is not None else load_state()
     files = st.setdefault("files", {})
     rechecked = st.setdefault("rechecked", {})
-    res = {"new": [], "healed": [], "rechecked": [], "ext_turned_on": False, "errors": [], "seen": 0}
+    res = {"new": [], "healed": [], "rechecked": [], "ext_turned_on": False, "errors": [], "seen": 0,
+           "skipped": ""}
 
-    if qb is None and torrent.qbit_is_configured():
+    parked = torrent.pi_qbit_parked()     # off on purpose (/schedule): not asked, and nothing to conclude from it
+    if parked:
+        qb = None
+    elif qb is None and torrent.qbit_is_configured():
         qb = torrent._get_qbit()
     if qb is not None and KEEP_EXT:
         try:
@@ -358,7 +480,22 @@ def check_round(*, scan=None, qb=None, lookup=None, state: dict | None = None, n
             res["errors"].append(f"qBittorrent preferences: {e}")
 
     started = now
-    data = scan(scan_args(ROOTS, float(st.get("since") or 0), [e["path"] for e in files.values()]))
+    since = float(st.get("since") or 0)
+    known = [e["path"] for e in files.values()]
+    if full:
+        args = scan_args(ROOTS, 0.0, known)
+        next_since = started - 60     # files written during the pass are read again next time
+    else:
+        snap, snap_time, why = snapshot(now)
+        if snap is None:
+            print(f"[brokenfiles] {why}: only re-reading the known broken files this pass")
+            res["skipped"] = why
+            args = scan_args([], since, known)
+            next_since = since        # once the list is back, new videos are read from the same point
+        else:
+            args = scan_args([], since, known, new_paths(snap, ROOTS, since))
+            next_since = snap_time - SNAPSHOT_MARGIN
+    data = scan(args)
     res["seen"] = int(data.get("seen") or 0)
 
     for p in data["ok"] + data["gone"]:
@@ -392,7 +529,7 @@ def check_round(*, scan=None, qb=None, lookup=None, state: dict | None = None, n
             if f is not None:
                 t = cand
                 break
-        v = verdict(t, f)
+        v = "parked" if parked else verdict(t, f)
         entry.update(verdict=v, torrent=(t or {}).get("hash", ""), torrent_name=(t or {}).get("name", ""))
         if v == "recheck" and AUTO_RECHECK:
             h = t["hash"]
@@ -405,16 +542,21 @@ def check_round(*, scan=None, qb=None, lookup=None, state: dict | None = None, n
                     print(f"[brokenfiles] re-check {t.get('name')!r} (empty data at the start of {p!r})")
                 except Exception as e:  # noqa: BLE001
                     res["errors"].append(f"{t.get('name')}: re-check failed: {e}")
-        if v == "outside" and "arr" not in entry:
+        if v in ("outside", "parked") and "arr" not in entry:
             try:
                 entry["arr"] = lookup(p)
             except Exception as e:  # noqa: BLE001 — Sonarr/Radarr down: ask again next pass
                 res["errors"].append(f"Sonarr/Radarr lookup: {e}")
-        if not entry.get("notified") and v != "downloading":
+        told = entry.get("notified") or (parked and entry.get("told_parked"))
+        if not told and v != "downloading":
             res["new"].append(entry)
         files[k] = entry
 
-    st["since"] = started - 60      # files written during the pass are read again next time
+    st["since"] = next_since
+    st["last_pass"] = started
+    st["skipped"] = res["skipped"]
+    if full:
+        st["full_at"] = started
     st["rechecked"] = {h: ts for h, ts in rechecked.items() if now - ts < 7 * 86400}
     if res["healed"]:
         rescan(res["healed"])
@@ -446,6 +588,7 @@ _WHAT = {
     "recheck": "🔁 qBittorrent is re-checking it and downloads the empty parts again (nothing deleted)",
     "busy": "⏳ qBittorrent is busy with this torrent (checking or moving); looked at again next pass",
     "downloading": "⬇️ still downloading; it fills in by itself",
+    "parked": "⏸ the Pi's qBittorrent is off: looked at again once it's on",
     "skipped": "⏭ set to \"don't download\" in qBittorrent",
 }
 
@@ -457,7 +600,8 @@ def _line(e: dict) -> str:
     elif v == "outside":
         a = e.get("arr")
         what = (f"🗑 {'Sonarr' if a['app'] == 'sonarr' else 'Radarr'} can delete it and download it again"
-                if a else "❓ not in qBittorrent, Sonarr or Radarr (copied in by hand or from the seedbox?)")
+                if a else "❓ not in Sonarr or Radarr (copied in by hand or from the seedbox?)" if torrent.seedbox_only()
+                else "❓ not in qBittorrent, Sonarr or Radarr (copied in by hand or from the seedbox?)")
     else:
         what = _WHAT.get(v, v)
     return f"• <b>{html.escape(label(e['path'])[:70])}</b>\n   {what}"
@@ -466,7 +610,7 @@ def _line(e: dict) -> str:
 def _arr_buttons(entries: list[dict]) -> list[list[InlineKeyboardButton]]:
     rows = []
     for e in entries:
-        if e.get("verdict") == "outside" and e.get("arr") and len(rows) < 8:
+        if e.get("verdict") in ("outside", "parked") and e.get("arr") and len(rows) < 8:
             rows.append([InlineKeyboardButton(f"🗑 Re-download {label(e['path'])[:40]}",
                                               callback_data=f"bf:rd:{key_of(e['path'])}")])
     return rows
@@ -496,14 +640,22 @@ def status_text(st: dict | None = None) -> str:
     st = st or load_state()
     entries = sorted(st["files"].values(), key=lambda e: e.get("path") or "")
     since = float(st.get("since") or 0)
+    last = float(st.get("last_pass") or 0) or (since + 60 if since else 0)
+    full_at = float(st.get("full_at") or 0)
     lines = ["🩹 <b>Broken files</b>",
              f"{'🟢 on' if ENABLED else '⚪ off (BROKEN_CHECK=0)'} · every {INTERVAL // 60} min"
-             + (f" · last pass {time.strftime('%d %b %H:%M', time.localtime(since + 60))}" if since else ""),
+             + (f" · last pass {_when(last)}" if last else ""),
              "<i>Videos whose first bytes are empty, which Plex and Jellyfin can't read."
              + (" Unfinished downloads are kept as .!qB files so they don't show up." if KEEP_EXT else "")
-             + "</i>", ""]
+             + "</i>",
+             "New downloads are checked automatically (from the 5-minute new-video scan). "
+             f"Whole library last checked: {_when(full_at) if full_at else 'never'}"
+             + (f" (and every {FULL_SCAN_HOURS} h)" if FULL_SCAN_HOURS else " (only when you tap it)") + "."]
+    if st.get("skipped"):
+        lines.append(f"⚠️ Last pass read no new videos: {html.escape(st['skipped'], quote=False)}.")
+    lines.append("")
     if not entries:
-        lines.append("✅ None found." if since else "No pass yet. Tap 🔄 Check now.")
+        lines.append("✅ None found." if last else "No pass yet. Tap 🔍 Check the whole library.")
     else:
         lines += [_line(e) for e in entries[:20]]
         if len(entries) > 20:
@@ -511,10 +663,14 @@ def status_text(st: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def _when(ts: float) -> str:
+    return time.strftime("%d %b %H:%M", time.localtime(ts))
+
+
 def _kb(st: dict | None = None) -> InlineKeyboardMarkup:
     st = st or load_state()
     rows = _arr_buttons(list(st["files"].values()))
-    rows.append([InlineKeyboardButton("🔄 Check now", callback_data="bf:run")])
+    rows.append([InlineKeyboardButton("🔍 Check the whole library", callback_data="bf:run")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -524,7 +680,7 @@ def _owner(update: Update) -> bool:
 
 async def _job(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
-        res = await asyncio.to_thread(check_round)
+        res = await asyncio.to_thread(check_round, full=full_walk_due(load_state()))
     except Exception as e:  # noqa: BLE001 — drives or SSH away: next pass
         print(f"[brokenfiles] pass failed: {e!r}")
         return
@@ -545,7 +701,8 @@ def mark_notified(entries: list[dict]) -> None:
     for e in entries:
         k = key_of(e["path"])
         if k in st["files"]:
-            st["files"][k]["notified"] = True
+            # told while qBittorrent was off = not the whole story: told again once it's back
+            st["files"][k]["told_parked" if e.get("verdict") == "parked" else "notified"] = True
     save_state(st)
 
 
@@ -567,8 +724,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await q.edit_message_text("Left as it is.")
         return
     if data == "bf:run":
+        await q.message.reply_text("🔍 Checking the whole library: the start of every video is read, "
+                                   "which can take a few minutes…")
         try:
-            res = await asyncio.to_thread(check_round)
+            res = await asyncio.to_thread(check_round, full=True)
         except Exception as e:  # noqa: BLE001
             await q.message.reply_text(f"⚠️ The check failed: <code>{html.escape(str(e)[:200])}</code>",
                                        parse_mode="HTML")
@@ -606,8 +765,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 async def _ext_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Soon after start (before /librarysort's first move): the .!qB extension is on."""
-    if not torrent.qbit_is_configured():
-        return
+    if not torrent.qbit_is_configured() or torrent.pi_qbit_parked():
+        return            # not set up, or off on purpose (/schedule): a pass after it's back does this
     try:
         turned_on = await asyncio.to_thread(ensure_incomplete_ext, torrent._get_qbit())
     except Exception as e:  # noqa: BLE001 — qBittorrent not up yet: the next pass tries again

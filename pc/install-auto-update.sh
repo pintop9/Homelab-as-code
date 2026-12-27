@@ -2,7 +2,7 @@
 # ==============================================================================
 #  install-auto-update.sh: run pc/auto-update.sh every 5 minutes and after boot, on this OS
 #
-#  Once on Pop!_OS and once inside WSL on Windows (each has its own copy of the repo), as your
+#  Once on Omarchy and once inside WSL on Windows (each has its own copy of the repo), as your
 #  normal user, from the repo folder:
 #      bash pc/install-auto-update.sh                 install / re-install (safe to re-run)
 #      bash pc/install-auto-update.sh --every 10      check every 10 minutes instead (1-1440)
@@ -66,9 +66,12 @@ case "$MODE" in
     exit 0 ;;
   drop)
     [[ -n "$ARG" ]] || die "which folder? bash $0 --drop ~/some/repo"
-    p=$(abs "$ARG") || p="$ARG"
-    [[ -f "$LIST" ]] && grep -vxF "$p" "$LIST" > "$LIST.new" || true
-    [[ -f "$LIST.new" ]] && mv -f "$LIST.new" "$LIST"
+    # the same form --add saved: the repo's top folder, no trailing slash
+    p=$(abs "$ARG") || p="${ARG%/}"
+    t=$(git -C "$p" rev-parse --show-toplevel 2>/dev/null) && p="$t"
+    grep -qxF "$p" "$LIST" 2>/dev/null || die "$p isn't in the list (see: bash $0 --list)"
+    grep -vxF "$p" "$LIST" > "$LIST.new" || true
+    mv -f "$LIST.new" "$LIST"
     ok "no longer updated: $p"
     exit 0 ;;
   remove)
@@ -80,6 +83,9 @@ case "$MODE" in
     ok "auto-update removed (your list in $CONF is kept; delete it if you like)"
     exit 0 ;;
 esac
+
+# --refresh only rewrites a timer that's there: it never turns updates on for a PC that hasn't (or has removed) them
+[[ "$MODE" == refresh && ! -f "$UDIR/$UNIT.timer" ]] && exit 0
 
 # --every: saved, so a --refresh later keeps it
 if [[ -n "$EVERY" ]]; then

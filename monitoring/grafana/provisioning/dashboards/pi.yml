@@ -1,0 +1,13 @@
+# Dashboards from the repo (monitoring/grafana/dashboards). Edits made in Grafana are
+# not saved back: change the JSON file and merge, the deploy brings it to the Pi.
+apiVersion: 1
+providers:
+  - name: pi
+    folder: Raspberry Pi
+    type: file
+    allowUiUpdates: false
+    disableDeletion: true
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

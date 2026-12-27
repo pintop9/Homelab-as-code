@@ -15,7 +15,8 @@
 #  What this script does (report only, unless --apply):
 #    1. Checks every pool is a live mergerfs mount with allow_other.
 #    2. Finds files hidden UNDER the pools (written while out of sync).
-#    3. --apply: makes docker.service wait for the pools at boot
+#    3. --apply: makes docker.service wait for the pools at boot, unless they are
+#       automounts (an app that opens one too early then waits by itself)
 #       (Wants+After, not Requires: a missing drive mustn't stop Docker), adds allow_other to the fstab entry if
 #       missing (backup first), moves hidden files into the pool
 #       (--recover), and recreates plex + qbittorrent so they use the new
@@ -112,10 +113,17 @@ done
 # ------------------------------------------------------------------------------
 info "\n${B}3) Boot order${N}"
 DROPIN="$DROPIN_DIR/10-wait-for-storage-pools.conf"
+# An automount never shows the empty folder underneath: Docker needn't wait (scripts/install-fast-boot.sh)
+AUTO=true
+for p in $POOLS; do
+  systemctl is-active --quiet "$(systemd-escape --path --suffix=automount "$p")" 2>/dev/null || AUTO=false
+done
 if [[ -f "$DROPIN" ]] && grep -q "RequiresMountsFor" "$DROPIN"; then
   warn "docker.service REQUIRES the pools: a missing drive stops Docker (Pi-hole, VPN, everything). Run --apply to make it wait without requiring them"
 elif [[ -f "$DROPIN" ]] && grep -q "^After=.*\.mount" "$DROPIN"; then
   ok "docker.service waits for the pools, and starts without them if one is missing ($DROPIN)"
+elif $AUTO; then
+  ok "the pools are automounts: docker.service needn't wait, an app that opens one too early does"
 else
   warn "docker.service may start before the pools are mounted"
 fi
@@ -171,15 +179,19 @@ done
 mkdir -p "$DROPIN_DIR"
 POOL_UNITS=""
 for p in $POOLS; do POOL_UNITS+=" $(systemd-escape --path --suffix=mount "$p")"; done
+AFTER="After=$POOL_UNITS remote-fs.target local-fs.target"
+if $AUTO; then AFTER="# no After=: the pools are automounts, so an app that opens one too early waits for it"; fi
 cat > "$DROPIN" <<EOF
 # Added by fix-plex-mergerfs.sh — start Docker (and so Plex/qBittorrent) after the
 # mergerfs pools are mounted, but don't NEED them: a missing drive must not stop
 # Pi-hole, the VPN and the rest (Plex's rslave binds pick a late pool up anyway).
 [Unit]
 Wants=$POOL_UNITS
-After=$POOL_UNITS remote-fs.target local-fs.target
+$AFTER
 EOF
-systemctl daemon-reload && ok "docker.service now waits for (but doesn't require): $POOLS"
+if $AUTO; then DONE="docker.service starts mounting the pools and doesn't wait for them: $POOLS"
+else DONE="docker.service now waits for (but doesn't require): $POOLS"; fi
+systemctl daemon-reload && ok "$DONE"
 
 # c) recover hidden downloads into the pool
 if $RECOVER; then
