@@ -109,7 +109,7 @@ Merges to `main` deploy automatically: a GitHub webhook runs `scripts/pi-deploy.
 (`scripts/install-auto-update.sh`, README → "Auto-update the Pi on merge"). After the update `scripts/deploy_health.py` checks
 that what ran before still runs (a changed status page or exporter file restarts that container first); if not, it rolls back one commit and tells the owner (`PI_DEPLOY_HEALTH=on|report|off`).
 A rollback opens one GitHub issue (`scripts/rollback_issue.py`, cleaned of secrets, addresses and paths), closed once that commit or a
-newer one passes the health check (`PI_DEPLOY_ISSUE=on|off`); the gate never merges a `claude/rollback-*` branch. Health checks that only hit Docker's timeout while the Pi is overloaded don't roll back: the deploy's message names what couldn't be checked. One deploy runs at a time (a lock on the repo folder; a second one waits), each `docker compose up`
+newer one passes the health check (`PI_DEPLOY_ISSUE=on|off`), and can start a cloud Claude once (`docs/ROLLBACK_CLAUDE_PROMPT.md`); the gate never merges a `claude/rollback-*` branch. Health checks that only hit Docker's timeout while the Pi is overloaded don't roll back: the deploy's message names what couldn't be checked. One deploy runs at a time (a lock on the repo folder; a second one waits), each `docker compose up`
 gets 20 minutes and a whole deploy 45, then it's stopped and counts as failed. Then `scripts/pihole_check.py` checks Pi-hole still
 answers, blocks an ad domain and has every list in `config/pihole/adlists.txt` loaded (`PI_DEPLOY_PIHOLE_CHECK=on|report|off`), and times a cached and a new lookup against the last 10 deploys (a slowdown
 only alerts, `PI_DEPLOY_PIHOLE_SPEED=on|off`). Each deploy also adds any domain in `config/pihole/allowlist.txt`

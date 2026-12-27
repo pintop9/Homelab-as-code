@@ -149,6 +149,8 @@ Configure the behavior in the Pi's `.env`:
 - `off` disables automatic rollback and allows a previously rejected commit to retry.
 - A rollback opens one GitHub issue with what broke (`scripts/rollback_issue.py`), without passwords, addresses or
   media paths. It closes once that commit or a newer one passes the health check.
+- A new issue can also start a cloud Claude, once, to find the cause. Off until you
+  set it up.
 
 <details>
 <summary><b>Details</b></summary>
@@ -207,6 +209,7 @@ pi-deploy-rejected      commit the health check rolled back, or whose bot code d
 pi-deploy-before-*.json snapshot for an interrupted retry
 pi-deploy-compose-error.log  full output of the last failed docker compose up
 pi-deploy-rollback-logs-*.json  last 40 log lines of the rolled-back containers (private, not sent)
+pi-deploy-rollback-claude       issue numbers that already started a cloud Claude (never asked twice)
 ```
 
 A health rollback is to the **previous commit**, not to an arbitrary container image. `main`
