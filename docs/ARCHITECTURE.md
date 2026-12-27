@@ -179,7 +179,7 @@ Tools in `hermes/ssh-mcp/server.py`:
 
 | No approval (read-only) | Needs ✅ Allow |
 |---|---|
-| `list_hosts`, `pi_checkup`, `ssh_diagnose` (also the system, storage and /var/log checks), `security_audit`, `container_check`, `log_search`, `library`, `web_read`, `http_request`, `recent_commits`, `preview_issue`, GitHub read tools, `browser_navigate` / `browser_find`, read-only `ssh_run` commands | `ssh_confirm` (the changes `ssh_run` holds), `restart_container`, `remove_media`, `restore_media`, `file_issue`, `http_send` |
+| `list_hosts`, `pi_checkup`, `ssh_diagnose` (also the system, storage and /var/log checks), `security_audit`, `container_check`, `log_search`, `library`, `web_read` and `http_request` on home addresses, `recent_commits`, `preview_issue`, GitHub read tools, `browser_find`, read-only `ssh_run` commands | `ssh_confirm` (what `ssh_run` holds: changes, and files outside the logs and the repo), `web_confirm` (any request that leaves the home network), `browser_navigate`, `restart_container`, `remove_media`, `restore_media`, `file_issue`, `http_send` |
 
 ### A request with an approval
 
@@ -251,7 +251,7 @@ flowchart LR
 | Bot → Hermes (`:8083`) | PC firewall: only the Pi can reach it |
 | PC → Ollama (`:11434`) | PC firewall: only the Pi and minikube |
 | Hermes → Pi | dedicated SSH key, pinned host key, fixed tools, ✅ for anything that changes the Pi |
-| Hermes → web | `web_read` and `http_request` / `http_send` block internal IPs, output capped and redacted; `http_send` needs approval |
+| Hermes → web | `web_read` and `http_request` / `http_send` block internal IPs, output capped and redacted; everything outside the home network needs approval |
 | Hermes → GitHub | fine-grained token, one repo, read-only except issues |
 | Tool output → model | trimmed and redacted (tokens, passwords, WireGuard keys) |
 | `/claude` on the Pi | owner only; anything beyond reading asks ✅ |

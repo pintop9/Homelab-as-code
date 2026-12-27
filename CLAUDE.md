@@ -7,7 +7,7 @@ A Raspberry Pi home media server kept as code:
   starts first; qBittorrent, Jackett and FlareSolverr use its network (`network_mode: service:gluetun`,
   `depends_on` healthy). Every service has a `healthcheck` and `no-new-privileges`, or a reason in
   `scripts/tests/test_compose_hardening.py`, and `cap_drop: *cap_drop` unless that test lists what it keeps.
-  Plex/Jellyfin mount media `:ro`; only `socket-proxy` (and its read-only twin `socket-proxy-ro`, for monitoring) mounts the Docker socket; Watchtower goes through `socket-proxy`.
+  Plex/Jellyfin mount media `:ro`; only `socket-proxy-ro` (read-only, for monitoring) mounts the Docker socket. No Watchtower: image updates come from `scripts/safe-update.sh`, weekly.
   Mirror it in the chart (`probe:`, `allowPrivilegeEscalation`, `capDrop`, `readOnly`). `qbittorrent/` only holds `vpn.env`, its template and the start-up script that qBittorrent, Sonarr, Radarr and Bazarr share (`10-pool-links.sh`, links per `POOL_LINKS`). App data lives in
   `/mnt/HDD/appdata/*`; media is on mergerfs pools under `/storage`.
 - `scripts/`: rebuild (`pi-recovery-setup.sh`) and weekly maintenance scripts. `pi/scripts/` only
@@ -28,7 +28,7 @@ A Raspberry Pi home media server kept as code:
   `seedbox/exporter.py` (container seedbox-exporter, :9103) reads the seedbox sync's `state.json` for `dashboards/seedbox.json`;
   every `pi_seedbox_*` the dashboard uses must be in its `METRICS` (`scripts/tests/test_monitoring.py`).
   `status/server.py` (container status-page, host network, 127.0.0.1:9105) is the public status page: figures only, through the fixed
-  `QUERIES` list, nothing a visitor sends is read; never add addresses, machine names, paths or library contents to it.
+  `QUERIES` list, nothing a visitor sends is read (its Refresh button only loads `/` again; the CSP allows its one script by hash); never add addresses, machine names, paths or library contents to it.
   `uplink/exporter.py` (container uplink-exporter, host network, 127.0.0.1:9104) probes the router, the internet, DNS, the tunnel and
   Jellyfin's public address for `dashboards/uplink.json`; its `classify()` decides the state, and `/status` gives the same as JSON.
 - `helm/pi-stack/`: the same stack as a Helm chart. When you change a service in `docker-compose.yml`,

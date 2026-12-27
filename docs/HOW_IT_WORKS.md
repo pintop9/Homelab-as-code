@@ -48,7 +48,6 @@ flowchart LR
             arr["Sonarr · Radarr · Bazarr"]
             media["Plex · Jellyfin · Kometa"]
             dns["Pi-hole"]
-            wt["Watchtower (nightly images)"]
             cf["cloudflared (optional)"]
             db["kagent-db (optional)"]
         end
@@ -178,14 +177,14 @@ cap and a CPU weight (Plex is never capped and gets the highest weight), and log
 3 × 10 MB. Limits only work with the memory cgroup on (README → "Resource limits").
 
 <details>
-<summary><b>Every container, where data lives, why Watchtower skips gluetun</b></summary>
+<summary><b>Every container, where data lives, how to update gluetun</b></summary>
 
 | Container | Role | Network | Port | What it does |
 |---|---|---|---|---|
-| `gluetun` | vpn | bridge | publishes 8080, 9117, 8191 | The VPN. Starts first; the three VPN containers live inside its network |
+| `gluetun` | vpn | bridge | publishes 8080, 9117, and 127.0.0.1:8191 | The VPN. Starts first; the three VPN containers live inside its network |
 | `qbittorrent` | downloader | inside gluetun | 8080 | Downloads torrents. No internet when the VPN is down |
 | `jackett` | downloader | inside gluetun | 9117 | Searches torrent indexers for Sonarr, Radarr and the bot |
-| `flaresolverr` | downloader | inside gluetun | 8191 | Gets past Cloudflare checks on indexers for Jackett |
+| `flaresolverr` | downloader | inside gluetun | 127.0.0.1:8191 | Gets past Cloudflare checks on indexers for Jackett |
 | `sonarr` | downloader | bridge | 8989 | TV shows: finds episodes, sends them to qBittorrent, imports to `/storage/shows` |
 | `radarr` | downloader | bridge | 7878 | Movies, the same way, into `/storage/movies` |
 | `bazarr` | downloader | bridge | 6767 | Subtitles for what Sonarr and Radarr imported |
@@ -196,8 +195,6 @@ cap and a CPU weight (Plex is never capped and gets the highest weight), and log
 | `pihole` | dns | bridge | 53, 8053 | Ad-blocking DNS for the house. Not behind the VPN on purpose |
 | `kagent-db` | hermes | bridge | 5432 | Postgres + pgvector, Hermes's shared memory |
 | `watchsync` | watchsync (add-on) | host | none | Copies watched state and resume points between Jellyfin and Plex both ways (every 30 minutes by default); set up once with `watchsync/setup.sh` |
-| `watchtower` | every machine | bridge | none | At 04:00 pulls new images for labelled containers and recreates them (tags are pinned to a version, so these are rebuilds of the same version; new versions come as a weekly Dependabot PR) |
-| `socket-proxy` | every machine | internal | none | The only thing that touches the Docker socket for Watchtower. Passes just what an update needs (no `exec`, volumes, builds or secrets) |
 | `grafana` | monitoring | host | 3000 | Dashboards for the Pi and each container, fed by VictoriaMetrics |
 | `victoriametrics` | monitoring | host | 127.0.0.1:8428 | Keeps 90 days of numbers |
 | `node-exporter` | monitoring | host | 127.0.0.1:9100 | The Pi's own numbers (CPU, memory, temperature, disks) |
@@ -213,9 +210,8 @@ App data lives in `/mnt/HDD/appdata/<app>`; media lives on mergerfs pools under 
 Two labels help filtering: `docker ps --filter label=pi.group=media` and
 `docker ps --filter label=pi.network=vpn`.
 
-**Watchtower skips gluetun** (`com.centurylinklabs.watchtower.enable=false`): recreating gluetun
-must also restart the three containers inside its network, which compose does and Watchtower
-doesn't. Update it with `docker compose pull gluetun && docker compose up -d`, or with
+**Updating gluetun**: recreating it must also restart the three containers inside its network, which
+compose does. Update it with `docker compose pull gluetun && docker compose up -d`, or with
 `safe-update.sh`.
 
 </details>
@@ -254,7 +250,7 @@ flowchart LR
     sonarr["Sonarr / Radarr"] -- "add torrent :8080" --> port
     bot["gsbot /dl, /magnet"] -- ":8080, :9117" --> port
     subgraph G["gluetun's network namespace"]
-        port["published ports<br/>8080 · 9117 · 8191"]
+        port["published ports<br/>8080 · 9117 · 8191 (this machine only)"]
         qb["qBittorrent"]
         jk["Jackett"]
         fs["FlareSolverr"]
@@ -442,7 +438,7 @@ flowchart LR
 ```
 
 - Subscriptions and snooze are per chat (`/alerts`, `/snooze`), stored in the bot's JSON state.
-- Most checks need a problem twice in a row before alerting, so Watchtower's nightly recreate and
+- Most checks need a problem twice in a row before alerting, so an update's recreate and
   normal restarts stay quiet. A VPN leak is reported at once.
 - Modules that hand problems to Hermes: `autodiag`, `gsbot2`, `mediamounts`, `renamer`,
   `streamguard`, `vpn`. Any fix Hermes suggests still needs your ✅.
@@ -549,8 +545,8 @@ goes back one update (to the commit before the latest merge or manual update) an
 deploys until the next merge. `/fix → 🔁 Retry the deploy` (`fixer.retry_deploy`) runs `pi-deploy.sh`
 again for a commit that was rolled back or cut off, without waiting for a newer merge.
 
-**Container image updates** are separate from code updates: Watchtower at 04:00 for labelled
-containers, or `scripts/safe-update.sh` (one container at a time, see section 9). `/updates` shows
+**Container image updates** are separate from code updates: `scripts/safe-update.sh`, run by the
+weekly maintenance (one container at a time, see section 9). `/updates` shows
 what safe-update did.
 
 </details>
@@ -575,7 +571,7 @@ ask before changing anything.
 | **safe-update.sh** | A broken new image | Updates one container at a time, checks running, health, ports, DNS through Pi-hole, VPN IP ≠ home IP, the tunnel; a broken one goes back to its old image and the run stops |
 | **Weekly maintenance** | Drift | `pi-weekly-maintenance.sh` (cron, Sunday 03:00): apt upgrade, container updates one at a time via safe-update (`SAFE_UPDATE=no` for all at once), prune (old images, build cache), remount fstab drives, SD card clean-up (old logs and runner logs into `/opt/logs/archive`, apt and pip caches, old crash reports, journal capped), rotate logs |
 | **Bot watchers** | Problems nobody saw | `autodiag`, `vpn_guard`, `plexcheck`, `slow_alert_job`, `fast_plex_job`, `hermes_watch` (section 7) work out the likely cause and send it with buttons: 🔌 Mount, 🔄 Restart, 📜 Logs, 🔵 Explain |
-| **Hermes** | Anything else | Investigates with read-only tools on its own; any change needs your ✅ |
+| **Hermes** | Anything else | Investigates with read-only tools on its own; any change, or a request outside the home network, needs your ✅ |
 | **`/fix`** | The bot's own bugs | Records each unhandled exception, one alert per distinct error, live log, update, retry the deploy, restart, rollback |
 
 Things the bot does **not** do by itself: restart a container, remount a drive or change the
@@ -708,8 +704,7 @@ Add it to `docker-compose.yml` like its neighbours, mirror it in Helm, merge: th
 
 1. **Add the service to `docker-compose.yml`** in the right group, following its neighbours:
    - `container_name`, an image, `profiles: ["<role's profile>"]`
-   - `labels: pi.group=…`, `pi.network=…`, and `com.centurylinklabs.watchtower.enable=true`
-     if Watchtower should update it
+   - `labels: pi.group=…`, `pi.network=…`
    - `mem_reservation`, `mem_limit`, `cpus`, `cpu_shares`, `logging: *logging`,
      `restart: unless-stopped`
    - `healthcheck:`, `security_opt: [no-new-privileges:true]` and `cap_drop: *cap_drop`, or a reason
@@ -771,7 +766,7 @@ The full checklist is in `CLAUDE.md` → "Adding a gsbot feature".
 | A download that didn't come from the bot won't play | `/librarysort` → 🔄 Check now | It sat in qBittorrent's default folder; the bot moves it into Movies/Shows (not Sonarr/Radarr categories, nor tagged `no-library`) |
 | A drive missing | `/diag`, `lsblk -f`, `dmesg` | USB disconnect or under-voltage; 🔌 Mount from `/diag`; filesystem errors need `fsck` |
 | A container keeps restarting | `/diag` → 📜 Logs → 🔵 Summarize | Out of memory (raise its `mem_limit`), missing folder, port in use |
-| A container broke after the nightly update | `/updates`, `bash scripts/safe-update.sh --status` | `bash scripts/safe-update.sh --rollback <service>` |
+| A container broke after the weekly update | `/updates`, `bash scripts/safe-update.sh --status` | `bash scripts/safe-update.sh --rollback <service>` |
 | Pi slow or hot | `/top`, `/temps`, `/stream` | Usually Plex or Jellyfin converting video; check the streaming client's quality setting |
 | The bot itself misbehaves | `/fix` → recent errors, live log | `/fix` → Restart, or ⏪ Rollback after a bad update |
 | No AI answers | `/ai status`, `/hermes status` | The PC is off or asleep; `/ai wake`. `/ai` falls back to Claude |

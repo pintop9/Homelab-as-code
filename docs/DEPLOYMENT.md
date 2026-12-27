@@ -127,6 +127,9 @@ After an update it watches the same services for up to 3 minutes. If a previousl
 is gone, crash-looping, unhealthy, or the bot is down or only in its rescue mode, `pi-deploy.sh` restores the previous commit,
 restarts the old definition, and records the new commit as rejected.
 
+A service that the update itself takes out of `docker-compose.yml` doesn't count: its container is
+removed and the deploy goes on. If either version's service list can't be read, nothing is excused.
+
 A changed Python file of the status page or an exporter (`monitoring/`) restarts only that container
 during the deploy, since it keeps the old file until restarted. The same watch then covers it.
 
@@ -203,7 +206,7 @@ The code deployment and container image deployment are intentionally separate:
 
 - `pi-deploy.sh` applies repository and Compose changes after a merge.
 - `safe-update.sh` pulls and updates container images one service at a time.
-- Watchtower performs the nightly image update for labelled services.
+  The weekly maintenance runs it; nothing updates images at night.
 
 Preview an image update:
 

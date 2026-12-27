@@ -83,11 +83,11 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 |---|---|---|
 | Plex / Jellyfin | 32400 / 8096 (host network) | media servers |
 | Sonarr / Radarr / Bazarr | 8989 / 7878 / 6767 | shows, movies, subtitles |
-| qBittorrent / Jackett / FlareSolverr | 8080 / 9117 / 8191 (via the VPN) | downloads and indexers |
+| qBittorrent / Jackett / FlareSolverr | 8080 / 9117 / 8191 (via the VPN; 8191 on the machine itself only) | downloads and indexers |
 | Pi-hole | 53, 8053 | ad blocking |
 | kagent-db | 5432 (password) | Hermes's memory |
 | Grafana | 3000 (password) | dashboards: the Pi and each container |
-| Kometa, watchsync, cloudflared, Gluetun, Watchtower, socket-proxy | none | collections, watch sync, tunnel, VPN, image updates, Docker access for updates |
+| Kometa, watchsync, cloudflared, Gluetun | none | collections, watch sync, tunnel, VPN |
 
 <details>
 <summary><b>All services, with roles</b></summary>
@@ -101,12 +101,10 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | watchsync | media-server (watchsync) | — | watched + resume position Jellyfin ⇄ Plex, every 30 min |
 | Sonarr / Radarr | downloader | 8989 / 7878 | shows / movies |
 | Bazarr | downloader | 6767 | subtitles |
-| Jackett + FlareSolverr | downloader | 9117 / 8191 | torrent indexers |
+| Jackett + FlareSolverr | downloader | 9117 / 127.0.0.1:8191 | torrent indexers |
 | qBittorrent | downloader | 8080 (behind the VPN) | downloads |
 | Gluetun | vpn | — | the VPN; starts first, the three above wait for it |
 | Pi-hole | dns | 53, 8053 | ad blocking for the house |
-| Watchtower | every machine | — | nightly rebuilds of the pinned image versions (new app versions come as Dependabot PRs) |
-| socket-proxy | every machine | — | the filtered Docker API Watchtower uses, on a network with no internet |
 | Grafana | monitoring | 3000 | dashboards |
 | VictoriaMetrics, node-exporter, docker-stats | monitoring | 127.0.0.1 only | keep 90 days of numbers: the Pi's, and each container's |
 | socket-proxy-ro | monitoring | — (internal) | docker-stats' read-only way to Docker |
@@ -271,7 +269,7 @@ almost all of them; later the mini PC takes media + downloads and the Pi stays t
 | `ai-memory` | **kagent-db**: Postgres + pgvector, Hermes's chats and memory (compose profile `hermes`). The installer makes its password. | Pi (always on) |
 | `monitoring` | **Grafana** on :3000 fed by VictoriaMetrics: CPU, memory, temperature, disks and each container, kept 90 days. About 250 MB. The installer makes its password. | Pi |
 
-Watchtower runs on every machine that has containers.
+No updater runs on any machine: image updates come from the weekly `scripts/safe-update.sh` ("Safe container updates" below).
 
 #### The installer
 
@@ -387,8 +385,9 @@ qBittorrent, **Jackett** and **FlareSolverr** run **inside the VPN container's n
   can't fall back to your home connection. It also restarts the VPN by itself when it stops working.
 - **Not tied to one provider.** Surfshark is set up by default, but Gluetun supports ~30 providers (NordVPN,
   Mullvad, ProtonVPN, PIA…) and any WireGuard config file. Changing providers is a few lines in `vpn.env`.
-- **Same addresses as before.** The VPN container publishes qBittorrent (8080), Jackett (9117) and
-  FlareSolverr (8191), so you, Sonarr/Radarr and the bot use the same addresses as before.
+- **Same addresses as before.** The VPN container publishes qBittorrent (8080) and Jackett (9117),
+  so you, Sonarr/Radarr and the bot use the same addresses as before. FlareSolverr (8191) answers only on the
+  machine itself: it has no login, and only Jackett needs it.
 
 #### Setup (Surfshark)
 
@@ -446,7 +445,7 @@ and auto-deploy tells you on Telegram.
   try another `/vpn` location.
 - **`FIREWALL_OUTBOUND_SUBNETS`** in `vpn.env` (default `192.168.1.0/24`) lets these containers still reach your home
   network, e.g. a `.torrent` link that points at the Pi itself. Change it if your network isn't 192.168.1.x.
-- **Update the VPN and qBittorrent together**, not via Watchtower, because what's behind it must restart along with the VPN
+- **Update the VPN and qBittorrent together**, because what's behind it must restart along with the VPN
   (auto-deploy and `/vpn` do this for you):
   ```bash
   docker compose pull gluetun qbittorrent && docker compose up -d
@@ -1197,6 +1196,18 @@ It never merges by itself when the PR:
 - touches `.github/`, `.pr_agent.toml`, `.gitignore`, deploy scripts (`scripts/pi-deploy.sh`,
   `scripts/install-auto-update.sh`), `cloudflared/`, `qbittorrent/vpn*`, any `.env*` file or a path with
   `secret`/`token`/`credential` in it;
+- touches another file with real power over the Pi, the PC or the safeguards (being on this list doesn't make a PR
+  *risky* for Codex; the full list is `OWNER_FILES` and `OWNER_DIRS` in the gate script):
+  - containers: `docker-compose.yml`, `media/docker-compose*`, `helm/`, `qbittorrent/custom-cont-init.d/`;
+  - what runs on the Pi: the deploy, update, backup and Pi-hole scripts, `scripts/post-merge/`, `scripts/ci/`,
+    the seedbox sync, `whatsapp-bot/index.js`;
+  - every `install*.sh`/`install*.ps1`, the `setup` scripts, the PC updaters and `pc/firmware.ps1`;
+  - leak guards (`.gitleaks.toml`, `.gitleaksignore`, `scripts/public_docs_sync.py`) and Pi-hole's `allowlist.txt`
+    and `never-block.txt`;
+  - AI agents: `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json`, and Hermes's playbooks, server, cluster, Terraform and CI files (docs-sync
+    leaves its own PR open for you too when it changes `CLAUDE.md`, `AGENTS.md` or a playbook);
+  - the bot's `owner_gate.py`, `claude_chat.py`, `codex_chat.py`, `fixer.py` and `docker_api.py`;
+  - packages: `requirements*.txt`, `package.json`, `package-lock.json`, `Dockerfile`;
 - changes lines that mention secrets, tokens, passwords, API keys or `ALLOWED_USER`;
 - has more than 600 changed lines (the review may have been clipped), or files without a text diff;
 - is not opened by the repo owner, or has the `no-automerge` label.
@@ -1431,7 +1442,7 @@ Then, once on each OS of the PC: `bash hermes/kagent/use-shared-db.sh` (on Windo
 does it). It prepares the database for kagent over SSH, so nothing else to type on the Pi
 (hermes/README.md → "Windows (WSL) and shared memory").
 Port 5432 needs the password; the data is in
-`/mnt/Giant/appdata/kagent-db` (the ext4 drive: Postgres can't keep its files on the NTFS `/mnt/HDD`). Not auto-updated by Watchtower (Postgres major versions need a migration).
+`/mnt/Giant/appdata/kagent-db` (the ext4 drive: Postgres can't keep its files on the NTFS `/mnt/HDD`). It stays on Postgres 18 (a new major version needs a migration).
 
 **Nightly backup to the Samba drive** (once, on the Pi):
 
@@ -1466,8 +1477,6 @@ Every container in `docker-compose.yml` has:
 | FlareSolverr | 256 MB → 768 MB | 1 | low |
 | Bazarr | 192 MB → 512 MB | 1 | low |
 | Jackett | 128 MB → 384 MB | 1 | 768 |
-| Watchtower | 64 MB → 192 MB | 0.5 | low |
-| socket-proxy | 16 MB → 64 MB | 0.25 | low |
 | Jellyfin | 512 MB → 1.5 GB | 3 | normal |
 | cloudflared (tunnel) | 48 → 192 MB | 1 | normal |
 
@@ -1535,10 +1544,9 @@ Every app that serves something has a Docker health check, and every container r
 - No process inside a container can gain root through a setuid file.
 - Each container drops the Linux powers no app here uses (raw sockets, device nodes, chroot, ports below 1024).
 - Plex and Jellyfin see the media library read-only: they play files, they don't change them.
-- Watchtower no longer holds the Docker socket. It talks to `socket-proxy`, which lets through only what
-  updating needs (no `exec` into containers, no volumes, builds or secrets), on a network with no internet.
-  It still has to allow creating containers, and it can't check what's in that request, so this makes an
-  attack through Watchtower harder, not impossible.
+- No container gets a way to change anything in Docker. Watchtower and its `socket-proxy` are gone: apps on the host network
+  could reach that proxy, and whoever can create containers owns the machine. Only `socket-proxy-ro` (monitoring) is
+  left on the Docker socket, and it only reads.
 
 <details><summary>Which check each app gets, the exceptions, and how it's enforced</summary>
 
@@ -1550,8 +1558,8 @@ Every app that serves something has a Docker health check, and every container r
 | Bazarr, Jackett, qBittorrent | any HTTP answer (a login page may say 401) |
 | FlareSolverr | `/health`, asked with Python (no curl in the image) |
 | kagent-db | `pg_isready` |
-| gluetun, Pi-hole, Watchtower | their image's own check |
-| socket-proxy, socket-proxy-ro | Docker's `/_ping`, asked with wget |
+| gluetun, Pi-hole | their image's own check |
+| socket-proxy-ro | Docker's `/_ping`, asked with wget |
 | Grafana, VictoriaMetrics, node-exporter, docker-stats, seedbox-exporter, uplink-exporter, status-page | their own HTTP check (`/api/health`, `/health`, `/`), asked with wget or Python |
 | cloudflared | `tunnel ready`: healthy while at least one connection to Cloudflare is up (its image has no shell or curl) |
 | Kometa, watch sync | none: no server to ask |
@@ -1562,7 +1570,7 @@ and FlareSolverr (Chromium's sandbox helper). cloudflared also drops every Linux
 
 Dropped from every container (`x-cap-drop` at the top of `docker-compose.yml`): `AUDIT_WRITE`, `MKNOD`,
 `NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SYS_CHROOT`. gluetun and Pi-hole keep them (VPN firewall, DNS on
-port 53); FlareSolverr and both socket proxies keep `SYS_CHROOT` (Chromium's sandbox, HAProxy). The rest that
+port 53); FlareSolverr and socket-proxy-ro keep `SYS_CHROOT` (Chromium's sandbox, HAProxy). The rest that
 linuxserver images need to switch to user 1000 stays.
 
 Read-only media means a Plex "delete media" button or Jellyfin's "save artwork into media folders" can't
@@ -1577,10 +1585,10 @@ of that protection without it.
 
 `scripts/tests/test_compose_hardening.py` (Pi check `scripts`) fails when a service has neither the rule nor a
 listed reason, so a new service has to choose. It also fails when Plex or Jellyfin mounts media writable, or
-when anything but the two socket proxies mounts the Docker socket. The smoke test (`scripts/ci/smoke.sh`) needs each touched app to
+when anything but socket-proxy-ro mounts the Docker socket. The smoke test (`scripts/ci/smoke.sh`) needs each touched app to
 answer *and* be healthy. The Helm chart mirrors it: `probe:` in `values.yaml` becomes startup and liveness
 probes, containers get `allowPrivilegeEscalation: false`, `capDrop:` becomes `capabilities.drop` and media
-volumes get `readOnly: true` (`check-compose-sync.py` keeps them in step). The chart has no Watchtower, so no proxy, and no monitoring.
+volumes get `readOnly: true` (`check-compose-sync.py` keeps them in step). The chart has no monitoring.
 </details>
 
 ### 📈 Monitoring: Grafana on the Pi
@@ -1707,14 +1715,15 @@ numbers reach Grafana with nothing else running. On the Pi, `python3 scripts/dor
 
 ### 🌍 Public status page
 
-One page anyone can open, with no login: is the Pi up, how busy and how warm it is, how full the disks are, the internet connection, which apps run, and the build runners. It reloads itself every minute. Part of the `monitoring` role (container `status-page`).
+One page anyone can open, with no login: is the Pi up, how busy and how warm it is, how full the disks are, the internet connection, which apps run, and the build runners. It refreshes itself every minute, and **Refresh** does it at once. Part of the `monitoring` role (container `status-page`).
 
 <details>
 <summary><b>What it shows, what it leaves out, and putting it online</b></summary>
 
 - **What it shows.** CPU, memory, temperature, download and upload speed, time since the last restart; each disk and pool with how full it is; the uplink's state; each app as running, starting, unhealthy or stopped; build runners per group (online and busy) and jobs waiting; when the Pi's software was last updated. Every visitor sees the time in the home time zone (`Etc/UTC`), which follows summer time by itself.
 - **What it leaves out, on purpose.** Addresses and host names, file paths, the names of runners and machines (runners are counted per group), and anything about what is in the libraries. The apps in `STATUS_HIDE` (the download tools by default) are not named: they are counted as "Other apps". An app in `STATUS_IGNORE` (`kometa`: it runs once and stops) is left out.
-- **Why it is safe to expose.** `monitoring/status/server.py` answers `GET /`, `/status.json` and `/health` and nothing else; every other path is 404 and every other method 405. It reads nothing a visitor sends: the figures come from VictoriaMetrics through a fixed list of queries, kept for 30 seconds, so loading the page often doesn't load the Pi. No scripts, no cookies, no outside files; search engines are told not to index it. It listens on `127.0.0.1:9105` only.
+- **Why it is safe to expose.** `monitoring/status/server.py` answers `GET /`, `/status.json` and `/health` and nothing else; every other path is 404 and every other method 405. It reads nothing a visitor sends: the figures come from VictoriaMetrics through a fixed list of queries, kept for 10 seconds, so loading the page or pressing Refresh often, by any number of visitors, doesn't load the Pi. No cookies and no outside files; the page's one small script is allowed by its exact hash and can only load the page again; search engines are told not to index it. It listens on `127.0.0.1:9105` only.
+- **Refresh.** It gets the newest figures there are and changes "Updated" to that moment. The Pi takes its own readings every 30 seconds and the apps' and runners' every 60, so a second press right away can show the same numbers. If the Pi can't be reached, the page says so and keeps the last numbers with their time. It needs no new Cloudflare rule: it loads `/` again.
 - **It does tell visitors when the Pi is down or busy.** If that is more than you want public, put Cloudflare Access (a login by email) in front of the address instead of leaving it open.
 - **Putting it online.** `dashboard.<domain>` already carries GitHub's deploy webhook on the path `/github`; leave that rule alone and first in the list. In Cloudflare: Zero Trust → Networks → Tunnels → `pi` → *Public Hostname* → Add, twice, below the `/github` rule: subdomain `dashboard`, path **`^/$`**, type **HTTP**, URL **`localhost:9105`**; and the same with path **`^/status\.json$`** if you want the figures for tools too. Nothing else on that address becomes reachable.
 - **Try it first on the Pi:** `curl -s http://127.0.0.1:9105/status.json`.
@@ -1824,9 +1833,12 @@ stops there (everything after it keeps its current image), and you get a Telegra
   `known-good.json` (current and previous good image of each service: id + registry digest),
   `last-run.json`. Images are recorded by registry digest, so `--rollback` can pull the old one back after
   a prune, as long as the registry still has it.
-- **Good to know:** Watchtower still updates its labelled containers every night at 04:00 without these
-  checks. Image tags are pinned to a version, so that only brings linuxserver rebuilds of the same version
-  (and Jellyfin, which stays `:latest`); new versions arrive as a weekly Dependabot PR. Both the weekly script and `safe-update.sh` run from the repo, so auto-deploy keeps them current.
+- **Good to know:** the weekly run is the only thing that looks for newer images. Watchtower, which did it every night at
+  04:00 without these checks, is gone. Image tags are pinned to a version, so the weekly run only brings rebuilds
+  of the same version; new versions arrive as a weekly Dependabot PR. Jellyfin stays on `:latest`, so it now gets
+  its new versions once a week from here, not every night. The weekly run leaves out Kometa and Pi-hole: they change
+  only when their tag in `docker-compose.yml` does. On a machine without the auto-update, remove the old
+  containers once: `docker rm -f watchtower socket-proxy`. Both the weekly script and `safe-update.sh` run from the repo, so auto-deploy keeps them current.
 
 </details>
 
