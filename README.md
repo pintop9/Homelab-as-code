@@ -671,6 +671,29 @@ By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/
 
 </details>
 
+### 🎬 Jellyfin's look
+
+Our own dark, Netflix-like design for Jellyfin's web page: big pictures, tight rows of posters, a white Play button and one red accent. It also fits phones. Turn it on with `python3 jellyfin/apply-theme.py`.
+
+<details>
+<summary><b>On, off, and where it shows</b></summary>
+
+```bash
+cd ~/homelab-as-code
+python3 jellyfin/apply-theme.py           # on, or update it after jellyfin/theme.css changed
+python3 jellyfin/apply-theme.py --check   # is the current one on? (changes nothing)
+python3 jellyfin/apply-theme.py --undo    # back to how it was
+```
+Then reload Jellyfin; on the iPhone, close the app and open it again. A merge alone doesn't update Jellyfin.
+
+- **Where it shows:** the browser and the Jellyfin iPhone app. **Swiftfin doesn't change:** it draws its own screens. The admin dashboard keeps Jellyfin's own look.
+- **What it changes:** only Dashboard → Branding → Custom CSS. The CSS that was there is saved first in
+  `~/.local/state/jellyfin-theme/before.css`. It uses `JELLYFIN_API_KEY` from the bot's `scripts/gsbot/.env`, or asks for one.
+- **Another colour:** change `--jt-accent` and `--jt-accent-rgb` at the top of `jellyfin/theme.css`, then run it again.
+- **After a big Jellyfin update** look at a film page and the player: it was made for 12.4 and Jellyfin can rename things. Looks broken? `--undo`.
+
+</details>
+
 ### 📂 Hidden download folders inside the libraries
 
 Plex and Jellyfin scan `/storage/shows` and `/storage/movies`, and both skip any file or folder
@@ -2042,6 +2065,7 @@ Where everything lives in the repo.
 ├── cloudflared/              ← tunnel.env.example (Cloudflare Tunnel token for Jellyfin from anywhere)
 ├── watchsync/                ← setup.sh + watchsync.env.example: watch progress Jellyfin ⇄ Plex
 ├── livetv/                   ← free German channels for Jellyfin Live TV: germany.m3u + setup.py
+├── jellyfin/                 ← Jellyfin's look: theme.css + apply-theme.py (on, --check, --undo)
 ├── qbittorrent/              ← VPN + qBittorrent files: vpn.env (git-ignored), vpn.env.example, start-up script (also Sonarr, Radarr, Bazarr)
 ├── config/kometa/            ← Kometa config template (real config.yml is not in git)
 ├── scripts/
