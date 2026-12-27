@@ -1,4 +1,4 @@
-mcp==2.3.0
-asyncssh==2.24.2
-pyyaml==6.0.4
+mcp==2.4.1
+asyncssh==2.25.0
+pyyaml==6.0.5
 pyflakes==4.1.0
