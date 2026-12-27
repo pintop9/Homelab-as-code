@@ -194,6 +194,7 @@ Only `TELEGRAM_BOT_TOKEN` is needed to start. Each other key turns on the featur
 | `QBIT_USER`, `QBIT_PASS` | downloads, `/downloads` | qBittorrent web UI (`http://<pi>:8080`) → Tools → Options → Web UI |
 | `PLEX_TOKEN` | `/mediacheck`, `/stream`, rescans | Plex Web → any movie → ⋯ → Get Info → View XML → `X-Plex-Token=…` at the end of the address |
 | `JELLYFIN_API_KEY` | Jellyfin in `/stream`, rescans | Jellyfin → Dashboard → API Keys → + |
+| `TRAKT_CLIENT_ID` | 🦄 in `/discover` (`trending.py`), optional | trakt.tv → Settings → API apps → Client ID (empty = TMDb only) |
 | `TMDB_API_KEY` | `/discover`, `/tonight` | themoviedb.org → Settings → API → "API Key" (same key as Kometa's `tmdb: apikey`) |
 | `ANTHROPIC_API_KEY` | the Claude fallback for `/ai` (and `/claude` only with `CLAUDE_AUTH=key`) | console.anthropic.com → API Keys → Create Key (`sk-ant-…`). `/claude` normally uses the `claude` CLI installed on the Pi with its own login (`claude` → /login); see `scripts/gsbot/README.md` section 8. |
 | `GITHUB_TOKEN` | `/fix` → Report opens a GitHub issue | github.com → Settings → Developer settings → Fine-grained tokens → this repo, Issues: read and write |
