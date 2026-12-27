@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location(
@@ -162,7 +163,9 @@ class Ticks(unittest.TestCase):
         r.hosted_evidence = lambda since: ("blocked", "2026-12-16T11:40:48Z")
         r.rerun_candidates = lambda kind: []
         cs.notify = lambda text, dry=False: None
-        cs.hosted_tick(r, status_only=False)
+        # The production fallback is 72 hours; pin it so this test doesn't expire as the calendar moves.
+        with mock.patch.object(cs, "iso_ago", return_value="2026-12-16T00:00:00Z"):
+            cs.hosted_tick(r, status_only=False)
         self.assertIn(("POST", "actions/variables", {"name": "HOSTED_CI", "value": "off"}), r.writes)
 
     def test_hosted_off_probes_when_due(self):
