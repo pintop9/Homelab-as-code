@@ -546,7 +546,8 @@ What makes it cheap and safe:
 **Manual updates** go through `/fix → ⬆️ Update` (`fixer.apply_update`): same refusal on local
 edits, compiles every `.py` first, backs up the running files, then restarts. `/fix → ⏪ Rollback`
 goes back one update (to the commit before the latest merge or manual update) and holds automatic
-deploys until the next merge.
+deploys until the next merge. `/fix → 🔁 Retry the deploy` (`fixer.retry_deploy`) runs `pi-deploy.sh`
+again for a commit that was rolled back or cut off, without waiting for a newer merge.
 
 **Container image updates** are separate from code updates: Watchtower at 04:00 for labelled
 containers, or `scripts/safe-update.sh` (one container at a time, see section 9). `/updates` shows
@@ -575,7 +576,7 @@ ask before changing anything.
 | **Weekly maintenance** | Drift | `pi-weekly-maintenance.sh` (cron, Sunday 03:00): apt upgrade, container updates one at a time via safe-update (`SAFE_UPDATE=no` for all at once), prune (old images, build cache), remount fstab drives, SD card clean-up (old logs and runner logs into `/opt/logs/archive`, apt and pip caches, old crash reports, journal capped), rotate logs |
 | **Bot watchers** | Problems nobody saw | `autodiag`, `vpn_guard`, `plexcheck`, `slow_alert_job`, `fast_plex_job`, `hermes_watch` (section 7) work out the likely cause and send it with buttons: 🔌 Mount, 🔄 Restart, 📜 Logs, 🔵 Explain |
 | **Hermes** | Anything else | Investigates with read-only tools on its own; any change needs your ✅ |
-| **`/fix`** | The bot's own bugs | Records each unhandled exception, one alert per distinct error, live log, update, restart, rollback |
+| **`/fix`** | The bot's own bugs | Records each unhandled exception, one alert per distinct error, live log, update, retry the deploy, restart, rollback |
 
 Things the bot does **not** do by itself: restart a container, remount a drive or change the
 VPN location without your tap (except rolling a failed location change back). The exceptions are
