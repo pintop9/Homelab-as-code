@@ -57,7 +57,7 @@ apps:
     role: downloader
     vpnPod: true
     linuxserver: true
-    image: lscr.io/linuxserver/qbittorrent:5.3.1
+    image: lscr.io/linuxserver/qbittorrent:5.3.2
     probe: {tcp: 8080}         # any answer: the Web UI may say 401/403 (compose: curl without -f)
     env: {WEBUI_PORT: "8080", TORRENTING_PORT: "6881"}
     ports: [{name: webui, port: 8080}]
@@ -72,7 +72,7 @@ apps:
     role: downloader
     vpnPod: true
     linuxserver: true
-    image: lscr.io/linuxserver/jackett:0.25.143
+    image: lscr.io/linuxserver/jackett:0.25.282
     probe: {tcp: 9117}
     env: {AUTO_UPDATE: "true", RUN_OPTS: "", BIND_ADDRESS: "0.0.0.0"}
     ports: [{name: http, port: 9117}]
@@ -108,7 +108,7 @@ apps:
   radarr:
     role: downloader
     linuxserver: true
-    image: lscr.io/linuxserver/radarr:7.0.3
+    image: lscr.io/linuxserver/radarr:7.1.2
     probe: {path: /ping, port: 7878}
     ports: [{name: http, port: 7878}]
     volumes:
@@ -122,7 +122,7 @@ apps:
   bazarr:
     role: downloader
     linuxserver: true
-    image: lscr.io/linuxserver/bazarr:1.6.2
+    image: lscr.io/linuxserver/bazarr:1.6.3
     probe: {tcp: 6767}          # any answer: with a login on, / gives 401
     ports: [{name: http, port: 6767}]
     volumes:
@@ -177,7 +177,7 @@ apps:
   cloudflared:
     role: remote
     hostNetwork: true      # reaches Jellyfin at http://localhost:8096 (same tunnel route as with compose)
-    image: cloudflare/cloudflared:2026.12.0
+    image: cloudflare/cloudflared:2026.12.2
     args: [tunnel, --no-autoupdate, run]
     resources: {requests: {memory: 48Mi}, limits: {memory: 192Mi, cpu: "1"}}
 
@@ -204,7 +204,7 @@ apps:
 
   pihole:
     role: dns
-    image: pihole/pihole:2026.11.0     # pinned, as in docker-compose.yml (Dependabot bumps it)
+    image: pihole/pihole:2026.12.0     # pinned, as in docker-compose.yml (Dependabot bumps it)
     allowPrivilegeEscalation: true   # pihole-FTL gets its network capabilities from file capabilities
     env:
       FTLCONF_dns_upstreams: "1.1.1.1;9.9.9.9;1.0.0.1;149.112.112.112"

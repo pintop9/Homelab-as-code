@@ -107,7 +107,7 @@ services:
   pihole:
     # Pinned: version bumps come as Dependabot PRs (.github/dependabot.yml), tested on the Pi
     # (.github/workflows/pihole-pi-test.yml) and again by pi-deploy.sh before it swaps the live one.
-    image: pihole/pihole:2026.11.0
+    image: pihole/pihole:2026.12.0
     container_name: pihole
     profiles: ["dns"]          # role: see the table at the top / install.sh
     environment:
@@ -243,7 +243,7 @@ services:
   #   echo COMPOSE_PROFILES=remote >> .env        (in the repo folder)
   # so auto-deploy keeps it running. Setup: README → "Jellyfin from anywhere".
   cloudflared:
-    image: cloudflare/cloudflared:2026.12.0
+    image: cloudflare/cloudflared:2026.12.2
     container_name: cloudflared
     command: tunnel --no-autoupdate run
     env_file:
@@ -395,7 +395,7 @@ services:
     restart: unless-stopped
 
   radarr:
-    image: lscr.io/linuxserver/radarr:7.0.3
+    image: lscr.io/linuxserver/radarr:7.1.2
     container_name: radarr
     profiles: ["downloader"]          # role: see the table at the top / install.sh
     environment:
@@ -433,7 +433,7 @@ services:
     restart: unless-stopped
 
   bazarr:
-    image: lscr.io/linuxserver/bazarr:1.6.2
+    image: lscr.io/linuxserver/bazarr:1.6.3
     container_name: bazarr
     profiles: ["downloader"]          # role: see the table at the top / install.sh
     environment:
@@ -467,7 +467,7 @@ services:
     restart: unless-stopped
 
   jackett:
-    image: lscr.io/linuxserver/jackett:0.25.143
+    image: lscr.io/linuxserver/jackett:0.25.282
     container_name: jackett
     profiles: ["downloader"]          # role: see the table at the top / install.sh
     environment:
@@ -545,7 +545,7 @@ services:
     restart: unless-stopped
 
   qbittorrent:
-    image: lscr.io/linuxserver/qbittorrent:5.3.1
+    image: lscr.io/linuxserver/qbittorrent:5.3.2
     container_name: qbittorrent
     profiles: ["downloader"]          # role: see the table at the top / install.sh
     environment:
@@ -636,7 +636,7 @@ services:
     # containrrr/watchtower is abandoned and its Docker client (API 1.25) is too
     # old for Docker 29+, so it crash-looped. nickfedor/watchtower is the
     # maintained fork with the same flags and labels.
-    image: nickfedor/watchtower:1.25.0
+    image: nickfedor/watchtower:1.26.0
     container_name: watchtower
     # Every night at 04:00: pull new images for labelled containers, recreate
     # them, delete the old images. No --rolling-restart: it refuses to run at all
