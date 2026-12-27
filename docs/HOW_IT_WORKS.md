@@ -525,7 +525,9 @@ What makes it cheap and safe:
   watches them (`scripts/deploy_health.py`, compared with a snapshot taken before the update). If
   something that ran before is now stopped, crash-looping or unhealthy, it resets to the commit
   before, starts that again, remembers the rejected commit (no loop until `main` moves on) and
-  sends ↩️ on Telegram. `PI_DEPLOY_HEALTH=on|report|off` in the repo's `.env`.
+  sends ↩️ on Telegram. `PI_DEPLOY_HEALTH=on|report|off` in the repo's `.env`. The rollback also opens one GitHub
+  issue with what broke (`scripts/rollback_issue.py`), closed once a newer update passes the health check
+  (`PI_DEPLOY_ISSUE=on|off`).
 - **Pi-hole is checked after every deploy** (`scripts/pihole_check.py`): it must still answer,
   resolve normal sites, block an ad domain from gravity and hold every list in
   `config/pihole/adlists.txt`. If the update broke that, it's rolled back with the rest; if it was
