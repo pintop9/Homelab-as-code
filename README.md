@@ -1003,6 +1003,8 @@ the actual `git fetch` and fast-forward itself; GitHub never receives SSH access
   newer one passes the health check. If the Pi was too busy to check, it gets a note and stays open. GitHub not
   reachable: the next run sends it. It uses the bot's `GITHUB_TOKEN` and `GSBOT_GITHUB_REPO`; no token, no issue. It never
   changes the deploy itself. Turn it off with `PI_DEPLOY_ISSUE=off` in the repo's `.env` (default `on`).
+  A new issue can also start a cloud Claude, once, which comments on it or opens a draft pull request with a fix. It
+  is sent only the issue's number and the two commits. Off until you set it up: the steps and the prompt.
 - **Pi-hole check** (`scripts/pihole_check.py`, after every deploy): Pi-hole answers DNS on 127.0.0.1 and
   the LAN address, a normal site resolves, an ad domain from gravity gets the blocked reply, and every
   list in `config/pihole/adlists.txt` is loaded in gravity. Read-only (DNS lookups and a read-only
