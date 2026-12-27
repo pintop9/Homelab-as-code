@@ -6,66 +6,67 @@
 <title>homelab-as-code · a Raspberry Pi that ships itself</title>
 <meta name="description" content="Interactive demo of a Raspberry Pi homelab run as code: replay a pull request through CI, watch self-hosted and GitHub-hosted runners pick up jobs, and explore the lab.">
 <style>
-:root{color-scheme:dark;--bg:#0d1416;--bg2:#111b1e;--panel:#172225;--panel2:#121c1f;--line:#2c3d40;--line2:#3c5154;--text:#eef6f3;--muted:#a9bdb9;--faint:#7f9692;--accent:#a9e8ce;--accent2:#6fd3ad;--orange:#ffc592;--red:#ff8a80;--blue:#9cc8ff;--ink:#0e2420;--r:14px;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root{color-scheme:dark;--bg:#0e1115;--bg2:#12161b;--panel:#171b21;--panel2:#11151a;--line:#272e37;--line2:#3a4450;--text:#e8ebef;--muted:#a6afba;--faint:#87919d;--accent:#5cc492;--accent2:#46a67a;--orange:#e2a65f;--red:#ee7f78;--blue:#82b4ee;--ink:#0b1210;--hover:#1c2128;--sel:#2b333d;--code:#0b0e12;--r:8px;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:smooth;scroll-padding-top:72px}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
-a{color:var(--accent);text-underline-offset:3px}
+a{color:var(--blue);text-underline-offset:3px}
 p{margin:0 0 10px;color:var(--muted)}
-h1{font-size:clamp(2.4rem,6.5vw,4.6rem);letter-spacing:-.05em;line-height:1;margin:0}
-h2{font-size:clamp(1.55rem,3.4vw,2.2rem);letter-spacing:-.035em;line-height:1.1;margin:0 0 6px}
+h1{font-size:clamp(2.1rem,4.6vw,3.25rem);font-weight:650;letter-spacing:-.025em;line-height:1.1;margin:0}
+h2{font-size:clamp(1.4rem,2.6vw,1.8rem);font-weight:620;letter-spacing:-.015em;line-height:1.25;margin:0 0 6px}
 h3{margin:0 0 4px;font-size:1.02rem;letter-spacing:-.01em}
 small,.note{color:var(--muted);font-size:13px}
 code{font:13.5px var(--mono);overflow-wrap:anywhere;background:#0b1214;border:1px solid var(--line);border-radius:6px;padding:1px 5px}
-button,select{font:inherit;min-height:42px;border:1px solid var(--line2);background:var(--panel);color:var(--text);border-radius:10px;padding:8px 14px;cursor:pointer;transition:background .15s,border-color .15s,transform .1s}
-button:hover{border-color:var(--accent2)}
-button:active{transform:translateY(1px)}
-button.go{background:var(--accent);color:var(--ink);border-color:var(--accent);font-weight:650}
-button.go:hover{background:#c4f2de}
+button,select{font:inherit;min-height:42px;border:1px solid var(--line2);background:var(--panel);color:var(--text);border-radius:6px;padding:8px 14px;cursor:pointer;transition:background .15s,border-color .15s}
+button:hover{background:var(--hover);border-color:var(--faint)}
+button.go{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}
+button.go:hover{background:#fff}
 button:disabled{opacity:.5;cursor:progress}
-:focus-visible{outline:3px solid var(--orange);outline-offset:3px}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
 .wrap{max-width:1200px;margin:auto}
 .band{padding-block:clamp(40px,6vw,80px);padding-inline:max(5vw,16px)}
-.band.alt{background:var(--bg2);border-block:1px solid #18262a}
-.kicker{font:600 12px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--accent2);margin-bottom:10px;display:block}
+.band.alt{background:var(--bg2);border-block:1px solid var(--line)}
+.kicker{font-size:14px;font-weight:600;line-height:1.2;color:var(--faint);margin-bottom:8px;display:block}
 .lead{font-size:17px;max-width:62ch}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.pill{display:inline-flex;align-items:center;gap:6px;font:12px/1 var(--mono);border:1px solid var(--line2);border-radius:999px;padding:5px 9px;color:var(--muted);white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:6px;font:12px/1 var(--mono);border:1px solid var(--line2);border-radius:4px;padding:4px 7px;color:var(--muted);white-space:nowrap}
 .pill.gh{color:var(--blue);border-color:#3d5878}.pill.home{color:var(--orange);border-color:#6b5136}
 details{border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
-details summary{cursor:pointer;color:var(--accent);font-size:14px;list-style:none;display:flex;gap:6px;align-items:center}
+details summary{cursor:pointer;color:var(--blue);font-size:14px;list-style:none;display:flex;gap:6px;align-items:center}
 details summary::-webkit-details-marker{display:none}
 details summary::before{content:"▸";transition:transform .15s;display:inline-block}
 details[open] summary::before{transform:rotate(90deg)}
 details>div{padding-top:6px;color:var(--muted);font-size:14px}
-.seg{display:inline-flex;flex-wrap:wrap;gap:4px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:4px}
-.seg button{min-height:36px;border:0;background:transparent;color:var(--muted);padding:6px 12px;border-radius:8px;font-size:14px}
-.seg button[aria-pressed=true]{background:var(--accent);color:var(--ink);font-weight:600}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:3px}
+.seg button{min-height:36px;border:0;background:transparent;color:var(--muted);padding:6px 12px;border-radius:5px;font-size:14px}
+.seg button:hover{color:var(--text)}
+.seg button[aria-pressed=true]{background:var(--sel);color:var(--text);font-weight:600}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--line2);flex:none}
-.dot.ok{background:var(--accent)}.dot.run{background:var(--orange);animation:pulse 1s infinite}.dot.bad{background:var(--red)}.dot.skip{background:transparent;border:1px dashed var(--faint)}
+.dot.ok{background:var(--accent)}.dot.run{background:var(--orange);animation:pulse 1.8s ease-in-out infinite}.dot.bad{background:var(--red)}.dot.skip{background:transparent;border:1px dashed var(--faint)}
 @keyframes pulse{50%{opacity:.3}}
 
-nav.top{position:sticky;top:0;z-index:20;background:rgba(13,20,22,.82);backdrop-filter:blur(10px);border-bottom:1px solid #1b2a2e}
+nav.top{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--line)}
 nav.top .wrap{display:flex;align-items:center;gap:16px;padding:10px max(5vw,16px);max-width:none}
 nav.top .brand{font:650 15px var(--mono);color:var(--text);text-decoration:none;white-space:nowrap;display:flex;gap:8px;align-items:center}
-nav.top .brand i{width:10px;height:10px;border-radius:3px;background:var(--accent);box-shadow:0 0 12px var(--accent2)}
+nav.top .brand i{width:10px;height:10px;border-radius:2px;background:var(--accent)}
 nav.top ul{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 4px;list-style:none;margin:0 0 0 auto;padding:0}
 nav.top ul a{display:block;padding:7px 11px;border-radius:8px;color:var(--muted);text-decoration:none;font-size:14px;white-space:nowrap}
 nav.top ul a:hover{color:var(--text)}
-nav.top ul a.on{color:var(--ink);background:var(--accent)}
+nav.top ul a.on{color:var(--text);background:var(--sel)}
 @media(max-width:760px){html{scroll-padding-top:104px}nav.top .wrap{padding:8px 10px;gap:8px}nav.top .brand{display:none}nav.top ul{margin:0 auto;justify-content:center}nav.top ul a{padding:6px 10px;font-size:13.5px}}
 
-.hero{padding-top:clamp(48px,9vw,110px);background:radial-gradient(900px 420px at 85% -10%,#1d3b35 0,transparent 70%),radial-gradient(700px 380px at -10% 10%,#1a2c3a 0,transparent 65%)}
+.hero{padding-top:clamp(40px,7vw,88px);border-bottom:1px solid var(--line)}
 .hero .lead{font-size:clamp(17px,2vw,20px);margin-top:18px}
 .cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}
-.cta a{display:inline-flex;align-items:center;min-height:44px;padding:9px 16px;border-radius:10px;text-decoration:none;font-weight:600;border:1px solid var(--line2);color:var(--text)}
-.cta a.go{background:var(--accent);color:var(--ink);border-color:var(--accent)}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:36px}
+.cta a{display:inline-flex;align-items:center;min-height:44px;padding:9px 16px;border-radius:6px;text-decoration:none;font-weight:600;border:1px solid var(--line2);color:var(--text)}
+.cta a:hover{border-color:var(--faint)}
+.cta a.go{background:var(--text);color:var(--bg);border-color:var(--text)}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;margin-top:40px;background:var(--line);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
 @media(max-width:760px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.stat{background:linear-gradient(180deg,#18272a,#142023);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
-.stat strong{display:block;font-size:clamp(1.7rem,3.6vw,2.4rem);letter-spacing:-.04em;line-height:1.05;color:var(--accent)}
+.stat{background:var(--panel);padding:16px 18px}
+.stat strong{display:block;font-size:clamp(1.5rem,2.8vw,1.9rem);font-weight:620;letter-spacing:-.02em;line-height:1.15;font-variant-numeric:tabular-nums}
 .stat small{display:block;margin-top:4px}
 
 .toolbar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:space-between;margin:20px 0 14px}
@@ -75,12 +76,12 @@ nav.top ul a.on{color:var(--ink);background:var(--accent)}
 .runhead .tools{display:flex;gap:6px;align-items:center}
 .runhead .tools button{min-height:34px;padding:4px 10px;font-size:13px}
 .prog{height:4px;background:var(--panel2);border-inline:1px solid var(--line)}
-.prog div{height:100%;width:0;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .4s ease}
+.prog div{height:100%;width:0;background:var(--accent);transition:width .8s ease}
 .tl{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-top:0;border-radius:0 0 var(--r) var(--r);overflow:hidden;background:var(--panel)}
 .tl>li{border-top:1px solid var(--line)}
 .tl>li:first-child{border-top:0}
 .sh{all:unset;box-sizing:border-box;width:100%;cursor:pointer;display:grid;grid-template-columns:30px minmax(0,1fr) auto 18px;gap:12px;align-items:center;padding:12px 16px;min-height:56px}
-.sh:hover{background:#1b282b}
+.sh:hover{background:var(--hover)}
 .sh:focus-visible{outline:3px solid var(--orange);outline-offset:-3px}
 .ic{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--panel2);border:2px solid var(--line2);font-size:13px;color:var(--muted)}
 .sh b{display:block;font-size:15px}
@@ -88,7 +89,7 @@ nav.top ul a.on{color:var(--ink);background:var(--accent)}
 .sh .s{font:12.5px var(--mono);color:var(--faint);text-align:right;white-space:nowrap}
 .sh .chev{color:var(--faint);transition:transform .15s;text-align:center}
 .sh[aria-expanded=true] .chev{transform:rotate(90deg)}
-[data-s=run]>.sh .ic,[data-s=run]>.ch .dot{border-color:var(--orange);box-shadow:0 0 12px #ffc59255}
+[data-s=run]>.sh .ic,[data-s=run]>.ch .dot{border-color:var(--orange);color:var(--orange)}
 [data-s=run]>.sh .s{color:var(--orange)}
 [data-s=ok]>.sh .ic{background:var(--accent);border-color:var(--accent);color:var(--ink)}
 [data-s=ok]>.sh .s{color:var(--accent)}
@@ -98,14 +99,14 @@ nav.top ul a.on{color:var(--ink);background:var(--accent)}
 .sb{padding:0 16px 14px 58px}
 @media(max-width:600px){.sb{padding-left:16px}.sh{grid-template-columns:28px minmax(0,1fr) 16px}.sh .s{grid-column:2;text-align:left}.sh .chev{grid-row:1;grid-column:3}}
 .sb>p{margin:0 0 8px;font-size:14.5px}
-.lines{font:13px/1.6 var(--mono);background:#0a1012;border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.lines{font:13px/1.6 var(--mono);background:var(--code);border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .lines:empty{display:none}
-.lines .ok{color:var(--accent)}.lines .bad{color:var(--red)}.lines .warn{color:var(--orange)}.lines .dim{color:var(--faint)}.lines .ts{color:#4d6662}
-.cl{list-style:none;margin:8px 0 0;padding:0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.lines .ok{color:var(--accent)}.lines .bad{color:var(--red)}.lines .warn{color:var(--orange)}.lines .dim{color:var(--faint)}.lines .ts{color:var(--faint)}
+.cl{list-style:none;margin:8px 0 0;padding:0;border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .cl>li{border-top:1px solid var(--line);background:var(--panel2)}
 .cl>li:first-child{border-top:0}
 .ch{all:unset;box-sizing:border-box;width:100%;cursor:pointer;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto 14px;gap:10px;align-items:center;padding:9px 12px;font-size:14px}
-.ch:hover{background:#18262a}
+.ch:hover{background:var(--hover)}
 .ch:focus-visible{outline:3px solid var(--orange);outline-offset:-3px}
 .ch .t{font:12px var(--mono);color:var(--faint);min-width:4ch;text-align:right}
 .ch .chev{color:var(--faint);transition:transform .15s}
@@ -115,12 +116,12 @@ nav.top ul a.on{color:var(--ink);background:var(--accent)}
 .cl>li[data-s=skip] .n{color:var(--faint);text-decoration:line-through}
 .cb{padding:0 12px 10px 31px}
 .files{margin-top:8px;font-size:13px;color:var(--faint)}
-.log{background:#0a1012;height:270px;overflow:auto;font:13px/1.65 var(--mono);padding:12px 14px;border-radius:10px;border:1px solid var(--line);margin:8px 0 0;white-space:pre-wrap}
-.log .ok{color:var(--accent)}.log .bad{color:var(--red)}.log .warn{color:var(--orange)}.log .dim{color:var(--faint)}.log .ts{color:#4d6662}
+.log{background:var(--code);height:270px;overflow:auto;font:13px/1.65 var(--mono);padding:12px 14px;border-radius:6px;border:1px solid var(--line);margin:8px 0 0;white-space:pre-wrap}
+.log .ok{color:var(--accent)}.log .bad{color:var(--red)}.log .warn{color:var(--orange)}.log .dim{color:var(--faint)}.log .ts{color:var(--faint)}
 .head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
 .clock{font:13px var(--mono);color:var(--muted)}
-.tg{margin-top:12px;background:#1d2d31;border:1px solid var(--line);border-radius:14px 14px 14px 4px;padding:10px 12px;max-width:460px;font-size:14px;animation:pop .25s ease}
-.tg b{color:var(--accent);font-size:12.5px;display:block;margin-bottom:2px}
+.tg{margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;max-width:520px;font-size:14px;animation:pop .25s ease}
+.tg b{color:var(--muted);font-size:12.5px;display:block;margin-bottom:2px}
 .tg:empty{display:none}
 @keyframes pop{from{transform:translateY(6px);opacity:0}}
 
@@ -157,11 +158,11 @@ nav.top ul a.on{color:var(--ink);background:var(--accent)}
 @media(max-width:900px){.zone.pi{grid-row:auto}}
 .zone h3 small{display:block;font-weight:400;color:var(--muted)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.chip{min-height:36px;padding:5px 11px;border-radius:999px;font-size:14px;background:var(--panel2);text-align:left;transition:opacity .25s,box-shadow .25s}
+.chip{min-height:36px;padding:5px 11px;border-radius:6px;font-size:14px;background:var(--panel2);text-align:left;transition:opacity .25s,box-shadow .25s}
 .chip.run{border-color:#6b5136;color:var(--orange)}
 .chip.core{border-color:var(--accent2);color:var(--accent);font-weight:650}
-.arch.lit .chip{opacity:.3}.arch.lit .chip.on{opacity:1;box-shadow:0 0 0 2px var(--orange),0 0 16px #ffc59240}
-.chip[aria-pressed=true]{background:var(--accent);color:var(--ink);border-color:var(--accent);opacity:1}
+.arch.lit .chip{opacity:.3}.arch.lit .chip.on{opacity:1;box-shadow:0 0 0 1px var(--orange)}
+.chip[aria-pressed=true]{background:var(--sel);color:var(--text);border-color:var(--faint);opacity:1}
 .lan{grid-column:1/-1;color:var(--muted);font-size:13px;border-top:1px dashed var(--line);padding-top:8px;margin:0}
 .duo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:12px}
 @media(max-width:860px){.duo{grid-template-columns:minmax(0,1fr)}}
@@ -169,8 +170,8 @@ nav.top ul a.on{color:var(--ink);background:var(--accent)}
 .steps li{counter-increment:s;display:grid;grid-template-columns:26px minmax(0,1fr);gap:8px;margin:6px 0;color:var(--muted);font-size:14.5px}
 .steps li::before{content:counter(s);width:22px;height:22px;border-radius:50%;background:var(--panel2);border:1px solid var(--line2);display:grid;place-items:center;font:12px var(--mono);color:var(--accent)}
 .chat{display:flex;flex-direction:column;gap:8px;margin-top:10px}
-.chat .me{align-self:flex-end;background:var(--accent);color:var(--ink);border-radius:14px 14px 4px 14px;padding:6px 12px;font-size:14px}
-.chat .bot{align-self:flex-start;background:#1d2d31;border-radius:14px 14px 14px 4px;padding:8px 12px;font-size:14px;white-space:pre-line;max-width:100%}
+.chat .me{align-self:flex-end;background:var(--sel);border-radius:var(--r);padding:6px 12px;font-size:14px}
+.chat .bot{align-self:flex-start;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r);padding:8px 12px;font-size:14px;white-space:pre-line;max-width:100%}
 
 .dash{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:12px;margin-top:16px}
 @media(max-width:900px){.dash{grid-template-columns:minmax(0,1fr)}}
@@ -184,23 +185,23 @@ nav.top ul a.on{color:var(--ink);background:var(--accent)}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th{text-align:left;color:var(--muted);font-weight:500;border-bottom:1px solid var(--line);padding:6px 8px}
-td{border-bottom:1px solid #22313366;padding:6px 8px;vertical-align:middle}
+td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:middle}
 td .dot{margin-right:6px;vertical-align:0}
 td button{min-height:32px;padding:3px 10px;font-size:13px}
 .tabs{margin-bottom:10px}
-.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#1d2d31;border:1px solid var(--accent2);border-radius:12px;padding:10px 16px;font-size:14px;z-index:30;box-shadow:0 10px 30px #0008;animation:pop .2s ease;max-width:calc(100vw - 32px)}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--sel);border:1px solid var(--line2);border-radius:var(--r);padding:10px 16px;font-size:14px;z-index:30;box-shadow:0 10px 30px #0008;animation:pop .2s ease;max-width:calc(100vw - 32px)}
 .toast:empty{display:none}
 
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:12px;margin-top:14px}
 .auto h3{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
-.auto .when{color:var(--orange);font:12px var(--mono);white-space:nowrap}
+.auto .when{color:var(--faint);font:12px var(--mono);white-space:nowrap}
 .auto p{margin:4px 0 0;font-size:14.5px}
 .auto[hidden]{display:none}
 
 .big{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px;margin-top:16px}
-.big strong{display:block;font-size:clamp(2rem,4.5vw,2.9rem);letter-spacing:-.04em;line-height:1;color:var(--accent)}
+.big strong{display:block;font-size:clamp(1.6rem,3vw,2.1rem);font-weight:620;letter-spacing:-.02em;line-height:1.15;font-variant-numeric:tabular-nums}
 .days{display:flex;align-items:end;gap:5px;height:140px;margin-top:16px}
-.days button{flex:1;min-height:0;padding:0;border:0;border-radius:5px 5px 0 0;background:var(--accent2);opacity:.8;transition:height .4s ease,opacity .15s}
+.days button{flex:1;min-height:0;padding:0;border:0;border-radius:2px 2px 0 0;background:var(--accent2);opacity:.8;transition:height .4s ease,opacity .15s}
 .days button:hover,.days button:focus-visible,.days button[aria-pressed=true]{opacity:1;background:var(--accent)}
 .days button.fail{background:var(--orange)}
 .dayinfo{margin-top:10px;font-size:14px;color:var(--muted);min-height:1.5em}
@@ -209,22 +210,23 @@ td button{min-height:32px;padding:3px 10px;font-size:13px}
 .legend i{width:10px;height:10px;border-radius:3px;background:var(--accent2)}.legend i.f{background:var(--orange)}
 
 .brain{position:relative;display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,.9fr) minmax(0,1.2fr);grid-template-areas:"you bot ollama" "you bot hermes" "gh bot claudeapi" "gh pi claudecode" "gh pi codex";gap:14px 48px;margin-top:16px}
-.brain svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
-.node{all:unset;box-sizing:border-box;position:relative;z-index:1;cursor:pointer;background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:10px 12px;display:flex;gap:10px;align-items:center;align-self:center;transition:border-color .2s,box-shadow .2s,opacity .2s}
+.brain>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.node{all:unset;box-sizing:border-box;position:relative;z-index:1;cursor:pointer;background:var(--panel);border:1px solid var(--line2);border-radius:var(--r);padding:12px 14px;display:flex;gap:10px;align-items:center;align-self:center;transition:border-color .2s,box-shadow .2s,opacity .2s}
 .node:hover{border-color:var(--accent2)}
 .node:focus-visible{outline:3px solid var(--orange);outline-offset:3px}
-.node .em{font-size:20px;flex:none;width:28px;text-align:center}
+.icn{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.12em}
+.node .em{font-size:20px;flex:none;width:24px;line-height:1;text-align:center;color:var(--muted)}
 .node b{display:block;font-size:14.5px}
 .node small{display:block;font-size:12.5px;line-height:1.3}
-.node.big{align-self:stretch;flex-direction:column;justify-content:center;text-align:center;border-color:var(--accent2)}
-.node.big .em{font-size:30px;width:auto}
-.node[data-k=local]{border-left:4px solid var(--accent)}.node[data-k=paid]{border-left:4px solid var(--orange)}.node[data-k=sub]{border-left:4px solid var(--blue)}
-.brain.lit .node{opacity:.45}.brain.lit .node.on{opacity:1;border-color:var(--orange);box-shadow:0 0 0 2px var(--orange),0 0 22px #ffc59240}
-.brain.lit .node.off{opacity:.8;border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
-.node[aria-pressed=true]{background:#1f3134}
+.node.big{align-self:stretch;flex-direction:column;justify-content:center;text-align:center;border-color:var(--faint)}
+.node.big .em{font-size:28px;width:auto}
+.node:not([data-k=""])::after{content:"";width:8px;height:8px;border-radius:50%;margin-left:auto;flex:none;background:var(--accent)}.node[data-k=paid]::after{background:var(--orange)}.node[data-k=sub]::after{background:var(--blue)}
+.brain.lit .node{opacity:.5}.brain.lit .node.on{opacity:1;border-color:var(--orange);box-shadow:0 0 0 1px var(--orange)}
+.brain.lit .node.off{opacity:.8;border-color:var(--red);box-shadow:0 0 0 1px var(--red)}
+.node[aria-pressed=true]{background:var(--hover)}
 .edge{fill:none;stroke:var(--line2);stroke-width:1.5;opacity:.55}
-.edge.hot{stroke:var(--orange);stroke-width:3;opacity:1;stroke-dasharray:8 7;animation:flow .7s linear infinite}
-.edge.fail{stroke:var(--red);stroke-width:3;opacity:1;stroke-dasharray:4 6}
+.edge.hot{stroke:var(--orange);stroke-width:2;opacity:1;stroke-dasharray:8 7;animation:flow 1.2s linear infinite}
+.edge.fail{stroke:var(--red);stroke-width:2;opacity:1;stroke-dasharray:4 6}
 .edge.done{stroke:var(--accent2);opacity:.9;stroke-width:2}
 @keyframes flow{to{stroke-dashoffset:-15}}
 @media(max-width:760px){.brain{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"you gh" "bot bot" "ollama hermes" "claudeapi claudecode" "codex pi";gap:28px 14px}.node.big{flex-direction:row;text-align:left}}
@@ -234,12 +236,12 @@ td button{min-height:32px;padding:3px 10px;font-size:13px}
 .hops li{counter-increment:h;display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px;padding:7px 8px;border-radius:8px;cursor:pointer;color:var(--muted);font-size:14.5px}
 .hops li::before{content:counter(h);width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--panel2);border:1px solid var(--line2);font:12px var(--mono);color:var(--faint)}
 .hops li.past{color:var(--text)}.hops li.past::before{background:var(--accent2);border-color:var(--accent2);color:var(--ink)}
-.hops li.now{background:#2a2419;color:var(--text)}.hops li.now::before{background:var(--orange);border-color:var(--orange);color:var(--ink)}
+.hops li.now{background:var(--sel);color:var(--text)}.hops li.now::before{background:var(--orange);border-color:var(--orange);color:var(--ink)}
 .hops li.x::before{background:var(--red);border-color:var(--red);color:var(--ink);content:"✕"}
 .hops li b{color:var(--text);font-weight:600}
 .legend2{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted);margin-top:10px}
-.legend2 span{display:inline-flex;gap:6px;align-items:center}.legend2 i{width:4px;height:14px;border-radius:2px;background:var(--accent)}.legend2 i.p{background:var(--orange)}.legend2 i.s{background:var(--blue)}
-footer{border-top:1px solid #1b2a2e;padding-block:36px}
+.legend2 span{display:inline-flex;gap:6px;align-items:center}.legend2 i{width:8px;height:8px;border-radius:50%;background:var(--accent)}.legend2 i.p{background:var(--orange)}.legend2 i.s{background:var(--blue)}
+footer{border-top:1px solid var(--line);padding-block:36px}
 footer p{font-size:14px}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--muted)}}
 </style>
@@ -278,7 +280,7 @@ footer p{font-size:14px}
 
 <section class="band" id="pipeline" aria-labelledby="h-pipe">
 <div class="wrap">
-<span class="kicker">01 · Pipeline</span>
+<span class="kicker">Pipeline</span>
 <h2 id="h-pipe">From pull request to running on the Pi</h2>
 <p class="lead">Pick what happens and press Run. Open any stage or check to see what it did.</p>
 <div class="toolbar">
@@ -307,7 +309,7 @@ footer p{font-size:14px}
 
 <section class="band alt" id="ai" aria-labelledby="h-ai">
 <div class="wrap">
-<span class="kicker">02 · The bot's AI</span>
+<span class="kicker">The bot's AI</span>
 <h2 id="h-ai">Where the bot reaches out to an AI</h2>
 <p class="lead">GS Bot runs the house from Telegram. Pick a moment and watch which AI it calls, where that runs, and what happens when a machine is off.</p>
 <div class="toolbar">
@@ -325,7 +327,7 @@ footer p{font-size:14px}
 
 <section class="band" id="runners" aria-labelledby="h-run">
 <div class="wrap">
-<span class="kicker">03 · Runners</span>
+<span class="kicker">Runners</span>
 <h2 id="h-run">Who runs which job</h2>
 <p class="lead">Self-hosted runners at home, plus GitHub's own. Switch machines off and send PRs: jobs move to whoever can take them.</p>
 <div class="fleet-ctl">
@@ -367,7 +369,7 @@ footer p{font-size:14px}
 
 <section class="band alt" id="lab" aria-labelledby="h-lab">
 <div class="wrap">
-<span class="kicker">04 · Lab</span>
+<span class="kicker">Lab</span>
 <h2 id="h-lab">The whole lab on one map</h2>
 <p class="lead">Three machines, a few cloud services, runners everywhere. Pick a path to light it up, or tap any part.</p>
 <div class="seg" id="paths" role="group" aria-label="Paths" style="margin-top:16px"></div>
@@ -381,7 +383,7 @@ footer p{font-size:14px}
 
 <section class="band" id="pi" aria-labelledby="h-pi">
 <div class="wrap">
-<span class="kicker">05 · The Pi</span>
+<span class="kicker">The Pi</span>
 <h2 id="h-pi">The Pi's dashboard, in the browser</h2>
 <p class="lead">A web take on <code>picc</code>, the Pi's terminal dashboard, on demo data. Stop or restart a container and watch it react.</p>
 <div class="dash">
@@ -407,7 +409,7 @@ footer p{font-size:14px}
 
 <section class="band alt" id="auto" aria-labelledby="h-auto">
 <div class="wrap">
-<span class="kicker">06 · Automation</span>
+<span class="kicker">Automation</span>
 <h2 id="h-auto">What runs with nobody pressing a button</h2>
 <p class="lead">Workflows and Pi services that keep the lab healthy between changes.</p>
 <div class="seg" id="afilter" role="group" aria-label="Filter" style="margin-top:16px">
@@ -422,7 +424,7 @@ footer p{font-size:14px}
 
 <section class="band" id="metrics" aria-labelledby="h-m">
 <div class="wrap">
-<span class="kicker">07 · Metrics</span>
+<span class="kicker">Metrics</span>
 <h2 id="h-m">Two weeks of deploys</h2>
 <p class="lead" id="mlead">The delivery figures the repo's monitoring tracks, on invented numbers.</p>
 <div class="big" id="dora"></div>
@@ -451,7 +453,8 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
 let speed=1,LIVE=null;
-const sleep=ms=>new Promise(r=>setTimeout(r,(calm?ms/3:ms)/speed));
+/* replay pace: a full run takes about 45 s at 1×, so every step can be read */
+const PACE=4.5,sleep=ms=>new Promise(r=>setTimeout(r,ms*PACE/speed));
 const pick=(group,v)=>{for(const b of $(group).querySelectorAll('button'))b.setAttribute('aria-pressed',String((b.dataset.v??b.dataset.t??b.dataset.f)===String(v)))};
 let toastT;function toast(t){$('toast').textContent=t;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').textContent='',2600)}
 
@@ -509,6 +512,8 @@ const JOBS=[
  ['Terraform validate','pc-ci',0,['terraform -chdir=hermes/terraform validate','Success! The configuration is valid.']],
  ['Compose smoke test','ubuntu-24.04',0,['docker compose up the services this PR touches','all healthy within 40 s, then torn down']]
 ];
+/* how long each check takes in the replay, in the order above */
+const JOBMS=[560,380,420,480,760,300,360,320,680];
 const TITLES={clean:'Raise Sonarr\'s memory cap to 768 MiB',fail:'Add /uptime to the Telegram bot',risky:'Change how deploys restart Pi-hole',pcoff:'Fix a typo in Kometa collection names',rollback:'Bump Jellyfin to the newest image'};
 let sc='clean';
 const st={state:{},jobs:{},times:{},logs:{},open:new Set(),auto:new Set(),openJobs:new Set(),busy:false,t0:0,cur:null};
@@ -548,13 +553,13 @@ async function run(){
  if(st.busy)return;st.busy=true;$('run').disabled=true;$('run').textContent='Running…';
  const n=400+Math.floor(Math.random()*90),sha=Math.random().toString(16).slice(2,9),title=TITLES[sc];
  Object.assign(st,{state:{},jobs:{},times:{},logs:{},open:new Set(),auto:new Set(),openJobs:new Set(),cur:'pr'});$('tg').innerHTML='';st.t0=performance.now();
- clearInterval(clockT);clockT=setInterval(()=>$('clock').textContent=mmss(performance.now()-st.t0),200);
+ clearInterval(clockT);clockT=setInterval(()=>{$('clock').textContent=mmss(performance.now()-st.t0);const t=$('stages').querySelector('.cl li[data-s=run] .t');if(t)t.textContent=mmss(performance.now()-st.t1).replace(/^00:/,'')+'s'},200);
  $('prt').textContent=`#${n} ${title}`;$('prsub').textContent=`${$('sc').querySelector('[aria-pressed=true]').textContent} · opened by the owner · ${sha}`;
  set('pr','run');log(`PR #${n} opened: ${title}`);await sleep(700);
  log('branch up to date with main','dim');set('pr','ok');await sleep(350);
  set('checks','run');log('jobs queued by runner label: pi, pc-ci, GitHub-hosted');
- for(const [name,w,crucial] of JOBS){
-  const t1=performance.now();st.jobs[name]='run';drawRun();await sleep(crucial?520:300);
+ for(const [i,[name,w]] of JOBS.entries()){
+  const t1=st.t1=performance.now();st.jobs[name]='run';drawRun();await sleep(JOBMS[i]);
   const tt=mmss(performance.now()-t1).replace(/^00:/,'')+'s';
   if(sc==='fail'&&name==='Bot tests'){st.jobs[name]='bad';st.times[name]=tt;st.openJobs.add(name);log(`✗ ${name}: 1 test failed`,'bad');
    set('checks','bad');await sleep(500);log('gate: a crucial check failed, PR held','bad');set('review','skip');
@@ -588,16 +593,17 @@ $('run').addEventListener('click',run);
 $('ctaRun').addEventListener('click',()=>setTimeout(run,calm?0:600));
 
 /* ===== 02 · the bot's AI: who it calls, where that runs, and the fallbacks ===== */
+const ic=d=>`<svg class="icn" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const AN={
- you:{em:'📱',n:'You',s:'on Telegram',t:'Every command is also a button. Owner-only actions check your Telegram id first.'},
- gh:{em:'🐙',n:'GitHub',s:'PRs and the review gate',t:'The merge gate runs on the Pi\'s pi-gate runner. It asks Codex to review risky PRs only, and pings Telegram when it holds one.'},
- bot:{em:'🤖',n:'GS Bot',s:'Python, on the Raspberry Pi',t:'The Telegram bot that runs the Pi. AI requests go through one helper, local_ai.ask(): local model first, Claude only if the PC is off. Claude Code, Codex and Hermes each have their own command.',big:1},
- pi:{em:'🍓',n:'Pi services',s:'Docker, logs, read-only SSH',t:'What the AI looks at: container logs, health, the repo. Hermes only gets read-only SSH; nothing changes without your ✅.'},
- ollama:{em:'🔵',n:'Local LLM',s:'Ollama on the gaming PC',k:'local',t:'Free and private. The bot\'s first choice for /ai, log explanations, torrent picks and deploy notes. The bot can wake the PC with Wake-on-LAN.'},
- hermes:{em:'🧠',n:'Hermes agent',s:'minikube on the gaming PC',k:'local',t:'An IT agent with its own tools. It thinks with local models (a chat model and a coder model) and investigates the Pi over read-only SSH. Offline when the PC is off.'},
- claudeapi:{em:'🟠',n:'Claude API',s:'Haiku, the cheapest model',k:'paid',t:'The fallback when the PC is off. Replies say "🟠 Claude" so you know it cost a little. Background jobs never use it.'},
- claudecode:{em:'✳️',n:'Claude Code',s:'CLI on the Pi',k:'sub',t:'/claude hands a job to Claude Code in the repo on the Pi. It reads files and logs, and asks ✅ or ❌ before any change.'},
- codex:{em:'🟣',n:'Codex',s:'CLI on the Pi, and on GitHub',k:'sub',t:'/codex runs Codex on the Pi and can resume the last chat. On GitHub it reviews risky PRs; when it hits its usage limit, the review runs on the Pi instead.'}
+ you:{em:ic('M20 21a8 8 0 0 0-16 0M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8'),n:'You',s:'on Telegram',t:'Every command is also a button. Owner-only actions check your Telegram id first.'},
+ gh:{em:ic('M6 9v12M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6M18 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6M18 15V9a3 3 0 0 0-3-3h-3'),n:'GitHub',s:'PRs and the review gate',t:'The merge gate runs on the Pi\'s pi-gate runner. It asks Codex to review risky PRs only, and pings Telegram when it holds one.'},
+ bot:{em:ic('M4 5h16v11H9l-5 4zM8 9h8M8 12h5'),n:'GS Bot',s:'Python, on the Raspberry Pi',t:'The Telegram bot that runs the Pi. AI requests go through one helper, local_ai.ask(): local model first, Claude only if the PC is off. Claude Code, Codex and Hermes each have their own command.',big:1},
+ pi:{em:ic('M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01'),n:'Pi services',s:'Docker, logs, read-only SSH',t:'What the AI looks at: container logs, health, the repo. Hermes only gets read-only SSH; nothing changes without your ✅.'},
+ ollama:{em:ic('M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4'),n:'Local LLM',s:'Ollama on the gaming PC',k:'local',t:'Free and private. The bot\'s first choice for /ai, log explanations, torrent picks and deploy notes. The bot can wake the PC with Wake-on-LAN.'},
+ hermes:{em:ic('M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14M16 16l5 5'),n:'Hermes agent',s:'minikube on the gaming PC',k:'local',t:'An IT agent with its own tools. It thinks with local models (a chat model and a coder model) and investigates the Pi over read-only SSH. Offline when the PC is off.'},
+ claudeapi:{em:ic('M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1 0 9z'),n:'Claude API',s:'Haiku, the cheapest model',k:'paid',t:'The fallback when the PC is off. Replies say "🟠 Claude" so you know it cost a little. Background jobs never use it.'},
+ claudecode:{em:ic('M4 5h16v14H4zM8 10l2.5 2L8 14M13 14h3'),n:'Claude Code',s:'CLI on the Pi',k:'sub',t:'/claude hands a job to Claude Code in the repo on the Pi. It reads files and logs, and asks ✅ or ❌ before any change.'},
+ codex:{em:ic('M8 7l-5 5 5 5M16 7l5 5-5 5'),n:'Codex',s:'CLI on the Pi, and on GitHub',k:'sub',t:'/codex runs Codex on the Pi and can resume the last chat. On GitHub it reviews risky PRs; when it hits its usage limit, the review runs on the Pi instead.'}
 };
 const AIS=[
  ['ask','/ai question'],['crash','A container crashes'],['claude','/claude fix'],['codex','/codex'],['hermes','/hermes check'],['bg','Background jobs'],['pr','Risky PR']
@@ -744,7 +750,6 @@ const Z=[
   ['gh','GitHub repo','core','The source of truth: workflows, Dependabot, and the repo variables the CI switches flip.'],
   ['ghh','GitHub-hosted runners','run','Smoke tests, image builds and this page. If GitHub refuses hosted jobs, a switch moves them home until a probe sees them work.'],
   ['tg','Telegram','','Where you talk to GS Bot and where every alert lands.'],
-  ['sb','Seedbox','','Downloads and seeds for private trackers. The Pi pulls finished files home over SFTP.'],
   ['cf','Cloudflare Tunnel','','Jellyfin from outside, with no open ports on the router.'],
   ['ai','AI APIs','','The PR reviewer and the docs sync run on cheap models that still do the job.']]},
  {id:'pc',name:'Gaming PC',sub:'GPU. Often off.',parts:[
@@ -759,7 +764,7 @@ const Z=[
 const P=[
  ['pr','A pull request',['gh','rpi','rpad','rpc','rdep','ghh','rgate','ai','tg'],['GitHub queues each job by runner label.','The Pi takes the crucial checks; the NPU laptop takes the scripts check while it\'s on.','The gaming PC runs optional checks; Dependabot\'s PRs get its throwaway runners.','GitHub-hosted runners start the containers the PR touches.','pi-gate runs the AI review and gate, then merges or holds.','A held PR reaches you on Telegram.']],
  ['deploy','A deploy',['gh','rpc','deploy','media','arr','dl','pihole','gsbot','tg'],['main moves on GitHub.','A pc-ci runner sends the signed webhook to the Pi.','pi-deploy.sh applies only what changed.','The health check compares with before and rolls back if needed.','GS Bot reports what changed.']],
- ['download','A download',['tg','gsbot','arr','dl','sb','media','cf'],['You ask GS Bot for a show.','Sonarr or Radarr picks a release through Jackett.','Private-tracker torrents go to the seedbox, the rest to qBittorrent behind the VPN.','The Pi pulls finished files home and imports them.','You watch at home, or from outside through the tunnel.']],
+ ['download','A download',['tg','gsbot','arr','dl','media','cf'],['You ask GS Bot for a show.','Sonarr or Radarr picks a release through Jackett.','qBittorrent downloads it behind the VPN.','Sonarr or Radarr imports the finished files with a clean name.','You watch at home, or from outside through the tunnel.']],
  ['fix','Something breaks',['gsbot','tg','hermes','ollama','kdb','claude'],['GS Bot spots a crash loop or missing drive within a minute.','You get the likely cause on Telegram, with buttons to fix it.','Or ask Hermes, which investigates over read-only SSH with local models.','Or hand it to Claude Code on the Pi. Nothing changes before your ✅.']],
  ['switch','CI switches',['tg','gsbot','gh','ghh','rpi','rpad','rpc'],['/ghr shows every runner, its last job and a failed step\'s log.','/features flips the repo\'s CI settings as repo variables.','If GitHub refuses hosted jobs, they move home, and back once a probe works.','If the NPU laptop goes off, the scripts check moves back to the Pi.']]
 ];
@@ -786,7 +791,7 @@ path('pr');part('gsbot');
 
 /* ===== 04 · picc-style dashboard ===== */
 const C=[['gluetun','VPN gateway'],['qbittorrent','downloads'],['jackett','indexers'],['flaresolverr','indexers'],['sonarr','media'],['radarr','media'],['bazarr','media'],['plex','streaming'],['jellyfin','streaming'],['kometa','media'],['pihole','DNS'],['cloudflared','tunnel'],['watchsync','media'],['kagent-db','agent'],['watchtower','updates']].map(([n,g],i)=>({n,g,state:'running',up:3+(i%4),mem:[90,180,140,120,410,380,160,820,760,70,95,30,45,210,25][i],cpu:0}));
-const SV=[['gsbot','GS Bot, the Telegram bot'],['pi-github-webhook','deploy webhook'],['actions-runner (pi)','CI runner, crucial checks'],['actions-runner (pi-gate)','CI runner, merge gate'],['seedbox-sync.timer','seedbox copies, every 2 min']];
+const SV=[['gsbot','GS Bot, the Telegram bot'],['pi-github-webhook','deploy webhook'],['actions-runner (pi)','CI runner, crucial checks'],['actions-runner (pi-gate)','CI runner, merge gate']];
 const JB=[['Deploy fallback check','every 5 min','in 3 min'],['GS Bot availability check','every 2 min','in 1 min'],['Auto-diagnose','every minute','in 20 s'],['Pi-hole lists check','each deploy','next deploy'],['Kometa collections','daily 03:00','in 14 h'],['ci-weekly report','Sun 06:00 UTC','in 2 days']].map(([n,w,x])=>({n,w,x,paused:false}));
 const H={cpu:18,temp:54,mem:3.1},hist=Array(30).fill(18);
 let tab='c';
@@ -795,7 +800,7 @@ function meters(){
  const m=[['CPU',H.cpu.toFixed(0)+'%',H.cpu,H.cpu>70],['Temperature',H.temp.toFixed(0)+' °C',(H.temp-30)*1.6,H.temp>65],['Memory free',H.mem.toFixed(1)+' of 8 GB',H.mem/8*100,H.mem<1],['Containers',running+' of '+C.length,running/C.length*100,running<C.length]];
  $('meters').innerHTML=m.map(([k,v,p,hot])=>`<div class="meter"><small>${k}</small><strong>${v}</strong><div class="bar ${hot?'hot':''}"><div style="width:${Math.min(100,p).toFixed(0)}%"></div></div></div>`).join('');
  const pts=hist.map((v,i)=>`${(i/(hist.length-1)*300).toFixed(1)},${(54-v/50*50).toFixed(1)}`).join(' ');
- $('spark').innerHTML=`<polyline points="0,56 ${pts} 300,56" fill="#a9e8ce22" stroke="none"/><polyline points="${pts}" fill="none" stroke="#a9e8ce" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+ $('spark').innerHTML=`<polyline points="0,56 ${pts} 300,56" fill="#5cc49222" stroke="none"/><polyline points="${pts}" fill="none" stroke="#5cc492" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
 }
 $('disks').innerHTML=[['/','18 of 58 GB',31],['/mnt/HDD','1.65 of 1.83 TB',90],['/storage','5.2 of 7.3 TB',71]].map(([d,t,p])=>`<div class="disk"><p><code>${d}</code><span>${t}</span></p><div class="bar ${p>85?'hot':''}"><div style="width:${p}%"></div></div></div>`).join('');
 function upline(){const p=LIVE&&LIVE.pi;if(p){const t=[p.up_days!=null&&`up ${p.up_days} days`,p.temp_c!=null&&`${p.temp_c} °C`,p.containers_total&&`${p.containers_running} of ${p.containers_total} containers running`].filter(Boolean).join(' · ');$('up').textContent=`Live from the Pi: ${t}. The tables are demo data.`;return}
@@ -826,7 +831,6 @@ const A=[
  ['hermes-image','on merge','ci','Ships the AI agent\'s tool server.','Builds the image, pins the new tag in the manifests, and Argo CD rolls it out.'],
  ['hermes-health','hourly','ci ai','Checks the local AI agent really answers.','Fixes a broken model link itself and reports when it goes down or comes back.'],
  ['Dependabot','weekly','ci','One grouped PR for pinned images.','Tested on throwaway runners before anything reaches the Pi. Never auto-merged.'],
- ['Seedbox sync','every 2 min','pi','Brings finished downloads home.','Pulls files from the seedbox over SFTP; Sonarr and Radarr import them with a rename.'],
  ['Runner probe','when needed','ci pi','Moves hosted jobs home and back.','When GitHub refuses hosted jobs, it checks quietly until they work, then switches back and restarts waiting runs.'],
  ['GS Bot alerts','every 2 min','pi','Messages you when something stops answering.','After two failed checks in a row, and again when it\'s back, with how long it was down.']
 ];
