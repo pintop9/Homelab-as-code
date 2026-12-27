@@ -199,7 +199,7 @@ cap and a CPU weight (Plex is never capped and gets the highest weight), and log
 | `victoriametrics` | monitoring | host | 127.0.0.1:8428 | Keeps 90 days of numbers |
 | `node-exporter` | monitoring | host | 127.0.0.1:9100 | The Pi's own numbers (CPU, memory, temperature, disks) |
 | `docker-stats` | monitoring | bridge | 127.0.0.1:9101 | Each container's CPU, memory, health and restarts |
-| `socket-proxy-ro` | monitoring | internal | none | Read-only Docker API for docker-stats (GET on containers only) |
+| `socket-proxy-ro` | monitoring | none | none | docker-stats' read-only way to Docker (container list, details and stats only), over a socket file no other container has |
 | `ci-runners` | monitoring | bridge | 127.0.0.1:9102 | The repo's CI runners and jobs from GitHub's API ("CI runners" dashboard) |
 | `seedbox-exporter` | monitoring | bridge | 127.0.0.1:9103 | The seedbox sync's state file as numbers ("Seedbox" dashboard) |
 | `uplink-exporter` | monitoring | host | 127.0.0.1:9104 | Probes the router, the internet, DNS, the tunnel and Jellyfin's public address every 30 s; `/metrics` for the "Uplink" dashboard, `/status` (JSON) for tools |
@@ -635,11 +635,11 @@ Telegram message if an optional check later fails on `main` or on a merged PR.
 **When GitHub's runners or Codex run out.** `scripts/ci_switch.py` runs on the Pi every 10 minutes
 (`sudo bash scripts/install-ci-switch.sh`, as the owner with their `gh` sign-in) and flips three repo variables:
 - `HOSTED_CI`: when GitHub refuses a job for billing (spending limit reached), `off`. `build`, `smoke` and `parse`
-  then run on the PC's runners as far as they can: the Hermes tests (Python 3.15, like the image) and a check
+  then run on the PC's runners as far as they can: the Hermes tests (on the image's Python version) and a check
   that the Dockerfile's files are there; the compose file check and the containers a change affects; the
   firmware tests and the PowerShell 7 parse (plus a check for syntax Windows PowerShell 5.1 can't read). What
   needs Docker or Windows (the image build, starting the containers, the 5.1 parse) is left with a "Waiting for
-  GitHub's runners" warning, and the refused runs start again on the PC (`pihole-deploy-test` is skipped instead: it needs Docker). While it's off, every 3 hours `hosted-probe.yml` tries one line on GitHub's runners (a refused job costs
+  GitHub's runners" warning (on `main`, `hermes-image` fails instead: `hermes/build-on-pc.sh` builds it), and the refused runs start again on the PC (`pihole-deploy-test` is skipped instead: it needs Docker). While it's off, every 3 hours `hosted-probe.yml` tries one line on GitHub's runners (a refused job costs
   nothing). Once that runs, `on`, and the waiting runs of open PRs and of `main` start again on GitHub's runners.
 - `CODEX_GITHUB`: when Codex posts its usage-limit notice, `off`. The gate then treats Codex as at its limit on
   every PR and goes straight to the review on the Pi (Codex, then Claude). When Codex finishes a review again
@@ -679,7 +679,7 @@ Each flip is a Telegram message. Set a variable by hand and it sticks until some
 | `whatsapp-bot-test.yml` | The WhatsApp bot's tests (`npm test` in `whatsapp-bot/`), on the PC |
 | `ps1-check.yml` | PowerShell scripts parse |
 | `hosted-probe.yml` | One line on GitHub's runners: do they take jobs again? Started by `scripts/ci_switch.py` while `HOSTED_CI=off` |
-| `hermes-image.yml` | Builds the Hermes SSH tool image when `hermes/ssh-mcp/` changes |
+| `hermes-image.yml` | Builds the Hermes SSH tool image when `hermes/ssh-mcp/` changes. Fails on `main` when no image could be built (`HOSTED_CI=off`): `bash hermes/build-on-pc.sh` on the Pi builds it on the PC |
 | `hermes-health.yml` | On the PC's own runner: Hermes is Ready after each Argo CD sync (one timed question), hourly check, Telegram when down |
 | `ai-review.yml` + `.github/scripts/ai-review-gate.sh` | AI review of every PR; merges a clean one by itself, after its checks pass with no open Codex comments (risky PRs also wait for a Codex review), unless it touches protected paths. While the Pi's checks are still queued it ends instead of holding the Pi's gate runner (its job shows as cancelled, not green), and `ci-alert.yml` wakes it (`GATE_PARK`) |
 | `pr-update.yml` | On the Pi gate runner: when `main` changes, merges it into your open PRs and pushes only the ones in conflict (`PR_UPDATE=all` pushes every one); Claude on the Pi fixes a conflict (cheapest model, conflicted spots only), and one it can't fix gets a PR comment and Telegram (`PR_UPDATE=conflicts` or `off`) |

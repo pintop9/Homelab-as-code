@@ -46,6 +46,7 @@ What every file in `hermes/` is: installer config, the kagent manifests, the SSH
 | `ollama/hermes3-it.Modelfile` | Rollback only. `hermes3-it` = `hermes3:8b` with a fixed chat template (its stock template drops the system prompt when tools are sent). qwen3.5:9b's stock template doesn't either, so it needs no Modelfile. |
 | `evals/run_evals.py`, `evals/questions.json` | Fixed questions that score Hermes (right tools, tone, length). Approval requests are always denied, so a run never changes the Pi. See "Measure it". |
 | `ci/install-ci-runner.sh` | Runners on the PC for the everyday GitHub checks (label `pc-ci`). See "Checks on the PC instead of GitHub's minutes". |
+| `build-on-pc.sh` | Run on the Pi when `hermes-image` fails on `main` (GitHub refuses jobs): builds the tool image on the PC, tests it inside, loads it into the PC's minikube. Not live until a PR pins it. See "Updating". |
 | `ci/hermes-health.py`, `ci/install-pc-runner.sh` | Hermes's health check after each deploy and every hour, run by `.github/workflows/hermes-health.yml` on a runner on the PC; fixes a broken model link itself (`ci/hermes-heal.sh`), Telegram when it's still down. See "Health check after each deploy". Tests: `python3 -m unittest discover -s hermes/ci/tests`. |
 | `systemd/minikube.service` | User unit: starts minikube at boot (waits for Docker). |
 | `systemd/hermes-a2a.service` + `hermes-a2a.service.d/after-minikube.conf` | User unit: exposes kagent's A2A API on `192.168.1.2:8083` for the Pi's bot. Starts after minikube and restarts if it drops. |
@@ -306,7 +307,7 @@ On the Pi: set `HERMES_URL=http://192.168.1.2:8083` in `scripts/gsbot/.env`.
 
 ## Updating
 
-Tool server code: merge to `main` and Argo CD rolls out the new image. Instructions and tool bindings: `kubectl apply` the changed manifest.
+Tool server code: merge to `main` and Argo CD rolls out the new image. If `hermes-image` fails on `main` with "image was NOT built" (GitHub refuses jobs for billing), run `bash hermes/build-on-pc.sh` on the Pi, then merge the image lines it prints. Instructions and tool bindings: `kubectl apply` the changed manifest.
 
 The repo folder itself (on Omarchy and in WSL) follows `main` by itself once you run `bash pc/install-auto-update.sh` there: see [pc/README.md](../pc/README.md#keep-the-repos-up-to-date-omarchy-wsl-and-windows).
 
@@ -316,6 +317,12 @@ The repo folder itself (on Omarchy and in WSL) follows `main` by itself once you
 ```bash
 # tool server code: merge the change to main. hermes-image.yml builds the image and pins its
 # sha-<short> tag in 02-ssh-mcp.yaml; Argo CD rolls it out (no Argo: kubectl apply -f that file)
+# hermes-image failed with "image was NOT built"? Hermes still runs the old image. On the Pi, no sudo:
+bash hermes/build-on-pc.sh             # or with the commit the error names; HERMES_PC_SSH = the PC's SSH name (default omarchy)
+# it builds on the PC, runs the tests inside the image and loads it into the PC's minikube. Not live yet:
+# merge a PR with the two image lines it prints. The image is only in that minikube, not on Docker Hub, so the
+# PC's other OS can't pull it. Once GitHub's runners are back, hermes-image runs again, pushes and pins its own build
+
 # instructions / tool bindings (wait ~1 min after a tool change so kagent sees the new tool first)
 kubectl apply --dry-run=server -f hermes/manifests/04-agenttemplate.yaml && kubectl apply -f hermes/manifests/04-agenttemplate.yaml
 kagent agent get hermes
@@ -670,7 +677,7 @@ fail to start until you run `sudo bash hermes/ci/install-ci-runner.sh --reregist
   (README → "PR tests on the Pi"). Still on GitHub's runners:
   `hermes-image` and `Compose smoke test` (they need Docker) and `PowerShell scripts parse`
   (needs Windows PowerShell 5.1). While GitHub refuses jobs for billing they run on the PC's runners as far as
-  they can (no Docker or Windows there; the rest waits), see README → "PR tests on the Pi".
+  they can (no Docker or Windows there; the rest waits, and `hermes-image` fails on `main` because no image was built), see README → "PR tests on the Pi".
 - Set it up once, inside WSL or on native Linux, from the repo folder: `sudo bash hermes/ci/install-ci-runner.sh` (asks for a
   runner token: GitHub → Settings → Actions → Runners → New self-hosted runner). It installs `uv`,
   `pwsh`, `gh` and `jq` (apt in WSL, Ubuntu or Pop!_OS, pacman on Arch/Omarchy), and 3 runners (`--count 2..6`). Already set up
