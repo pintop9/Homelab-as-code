@@ -15,9 +15,61 @@ class ParseTransfer(unittest.TestCase):
         self.assertEqual(t["name"], "Show.S01")
         self.assertEqual(t["local"], "/storage/shows/.seedbox-incoming/Show.S01")
 
+    def test_sftp_tuning_flags_dont_change_what_it_reads(self):
+        t = sv.parse_transfer(["rclone", "copyto", ":sftp,host=x:/home/u/done/Movie", "/storage/movies/.seedbox-incoming/Movie",
+                               "--sftp-chunk-size=255k",
+                               "--sftp-ciphers=chacha20-poly1305@openssh.com aes128-gcm@openssh.com aes128-ctr"])
+        self.assertEqual((t["name"], t["local"]), ("Movie", "/storage/movies/.seedbox-incoming/Movie"))
+
+    def test_colon_in_the_seedbox_path(self):
+        remote = (":sftp,host=h,user=u,port=22,key_file='/home/a/.ssh/k',ask_password=false,"
+                  "known_hosts_file='/home/a/.ssh/known_hosts':/home/u/done/Title: Subtitle (2024)")
+        t = sv.parse_transfer(["rclone", "copyto", remote, "/storage/movies/.seedbox-incoming/Title: Subtitle (2024)"])
+        self.assertEqual(t["name"], "Title: Subtitle (2024)")
+        self.assertEqual(sv._remote_path("named:/a:b"), "/a:b")
+        self.assertEqual(sv._remote_path("/plain"), "/plain")
+
     def test_not_a_copy(self):
         self.assertIsNone(sv.parse_transfer(["rclone", "lsjson", ":sftp:/x"]))
         self.assertIsNone(sv.parse_transfer(["python3", "x.py"]))
+
+
+class OnlyChanges(unittest.TestCase):
+    """The seedbox's list: one login, then /sync/maindata with the last rid (only what changed)."""
+
+    class Q:
+        def __init__(self, answers):
+            self.answers, self.rids, self.logins = list(answers), [], 0
+
+        def login(self):
+            self.logins += 1
+
+        def maindata(self, rid):
+            self.rids.append(rid)
+            return self.answers.pop(0)
+
+    def setUp(self):
+        self.addCleanup(sv._session.update, rid=0, rows={}, qb=None, key=None)
+        sv._session.update(rid=0, rows={})
+
+    def test_merges_changes_and_logs_in_once(self):
+        qb = self.Q([{"rid": 1, "full_update": True, "torrents": {
+                         "a": {"name": "A", "progress": 0.5, "size": 10}, "b": {"name": "B", "progress": 1}}},
+                     {"rid": 2, "torrents": {"a": {"progress": 1}}, "torrents_removed": ["b"]},
+                     {"rid": 3}])
+        sv._torrents(qb)
+        rows = sv._torrents(qb)
+        self.assertEqual(rows, [{"name": "A", "progress": 1, "size": 10, "hash": "a"}])
+        rows[0]["_name"] = "changed"                       # callers' marks don't leak into the kept rows
+        self.assertNotIn("_name", sv._torrents(qb)[0])
+        self.assertEqual(qb.rids, [0, 1, 2])
+        self.assertEqual(qb.logins, 1)
+
+    def test_full_update_starts_over(self):
+        qb = self.Q([{"rid": 1, "full_update": True, "torrents": {"a": {"name": "A"}}},
+                     {"rid": 9, "full_update": True, "torrents": {"c": {"name": "C"}}}])
+        sv._torrents(qb)
+        self.assertEqual([t["hash"] for t in sv._torrents(qb)], ["c"])
 
 
 class Written(unittest.TestCase):
@@ -27,6 +79,63 @@ class Written(unittest.TestCase):
             done, size = sv.written(f.name)
             self.assertEqual(size, 50 * 2**20)
             self.assertLess(done, size)
+
+
+class Waiting(unittest.TestCase):
+    def test_seed_only_is_not_waiting_to_copy(self):
+        from unittest import mock
+        info = {"torrents": [
+            {"_name": "Prestige", "progress": 1, "size": 5, "_synced": False, "_no_copy": True},
+            {"_name": "Show", "progress": 1, "size": 7, "_synced": False, "_no_copy": False},
+            {"_name": "Done", "progress": 1, "size": 9, "_synced": True, "_no_copy": False}], "files": {}}
+        with mock.patch.object(sv, "running_transfers", return_value=[]), \
+             mock.patch.object(sv, "seedbox_info", return_value=info):
+            snap = sv.snapshot()
+        self.assertEqual([w["name"] for w in snap["waiting"]], ["Show"])
+
+
+class LeftOutFiles(unittest.TestCase):
+    """A movie or show gets only its video and subtitles: a sample or .nfo isn't a file still to come,
+    and a torrent the sync refused isn't waiting to copy."""
+
+    def info(self, state):
+        import importlib.util
+        from unittest import mock
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                            "seedbox", "seedbox_sync.py")
+        spec = importlib.util.spec_from_file_location("seedbox_sync_for_view", path)
+        sync = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sync)
+        env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        with open(env, "w") as fh:
+            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_SSH_HOST=h\nSEEDBOX_SSH_USER=u\n"
+                     "SEEDBOX_DEST=sb-shows:/storage/shows\n")
+        cfg = sync.Config(env)
+        files = [{"name": "Rel/Rel.mkv", "size": 900}, {"name": "Rel/Rel.nfo", "size": 2},
+                 {"name": "Rel/Sample/rel-sample.mkv", "size": 30}]
+
+        class Q:
+            def _req(s, path):
+                import json
+                return json.dumps(files)
+        rows = [{"hash": "h", "name": "Rel", "category": "sb-shows", "content_path": "/d/Rel", "progress": 1,
+                 "size": 932, "tags": ""}]
+        sv._seedbox_cache.update(t=0, torrents=[], files={}, error="")
+        with mock.patch.object(sv, "_client", return_value=(sync, cfg, Q())), \
+             mock.patch.object(sv, "_torrents", return_value=rows), \
+             mock.patch.object(sync, "load_state", return_value=state):
+            return sv._seedbox_info(["Rel"])
+
+    def test_only_the_copied_files_are_expected(self):
+        info = self.info({"synced": {}})
+        self.assertEqual(info["files"]["Rel"], {"Rel.mkv": 900})
+        self.assertFalse(info["torrents"][0]["_no_copy"])
+
+    def test_a_refused_torrent_is_not_waiting(self):
+        info = self.info({"synced": {}, "refused": {"h": {"why": "x", "category": "sb-shows"}}})
+        self.assertTrue(info["torrents"][0]["_no_copy"])
+        info = self.info({"synced": {}, "refused": {"h": {"why": "x", "category": "sb-other"}}})
+        self.assertFalse(info["torrents"][0]["_no_copy"])     # moved to another category: looked at again
 
 
 class Render(unittest.TestCase):
@@ -80,10 +189,58 @@ class Render(unittest.TestCase):
         self.assertIn("A.S01E01.mkv", text)
         self.assertIn("A.S01E01.1080p.mkv", text)
 
+    def test_total_on_top_then_each_file_by_name(self):
+        g, m = 2**30, 2**20
+        movie = "The.Odyssey.2026.UHD.BluRay.2160p.DV.HEVC.mkv"
+        snap = {"at": time.time(), "error": "", "waiting": [], "downloading": [], "transfers": [
+            {"name": movie, "done": 60 * g, "total": 80 * g, "rate": 6 * m, "files": [
+                {"name": movie, "done": 60 * g, "total": 80 * g, "rate": 6 * m}]},
+            {"name": "Show.S01", "done": 10 * g, "total": 20 * g, "rate": 4 * m, "files": [
+                {"name": "Show.S01E01.mkv", "done": 10 * g, "total": 10 * g, "rate": None},
+                {"name": "Show.S01E02.mkv", "done": 0, "total": 10 * g, "rate": 4 * m}]}]}
+        text, _ = sv.render(snap)
+        self.assertIn("📦 <b>Total</b> · 3 files", text)
+        self.assertIn("<b>70%</b> · 70.0 GB of 100.0 GB · ⚡ 10 MB/s", text)
+        self.assertLess(text.index("Total"), text.index("The.Odyssey"))
+        self.assertEqual(text.count("The.Odyssey"), 1)          # the one-file copy is not shown twice
+        self.assertIn("⬇️ " + movie, text)
+        self.assertIn("📁 <b>Show.S01</b> · 50% · 10.0 GB of 20.0 GB", text)
+        self.assertIn("✅ S01E01", text)
+
+    def test_one_copy_still_has_the_total_line(self):
+        snap = {"at": time.time(), "error": "", "waiting": [], "downloading": [], "transfers": [
+            {"name": "A.mkv", "done": 1, "total": 4, "rate": None, "files": [
+                {"name": "A.mkv", "done": 1, "total": 4, "rate": None}]}]}
+        text, _ = sv.render(snap)
+        self.assertIn("📦 <b>Total</b> · 1 file\n", text)
+        self.assertIn("speed shows from the next", text)
+
     def test_nothing_running(self):
         text, _ = sv.render({"at": time.time(), "error": "", "transfers": [], "waiting": [], "downloading": []})
         self.assertIn("Seedbox", text)
 
+
+
+class OneLookAtATime(unittest.TestCase):
+    def test_two_live_views_never_look_at_once(self):
+        import threading
+        active, most = [0], [0]
+
+        def slow(names):
+            active[0] += 1
+            most[0] = max(most[0], active[0])
+            time.sleep(0.05)
+            active[0] -= 1
+            return {}
+        orig = sv._seedbox_info
+        sv._seedbox_info = slow
+        try:
+            ts = [threading.Thread(target=sv.seedbox_info, args=([],)) for _ in range(4)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        finally:
+            sv._seedbox_info = orig
+        self.assertEqual(most[0], 1)
 
 if __name__ == "__main__":
     unittest.main()

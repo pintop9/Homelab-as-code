@@ -48,7 +48,9 @@ import time
 from pathlib import Path
 
 CATALOG = "scripts/steps/steps.tsv"
-HOSTS = ("pi", "env", "wsl", "windows")
+HOSTS = ("pi", "env", "wsl", "windows", "linux", "manual")
+PC_KINDS = ("wsl", "windows", "linux", "manual")   # these may name one PC: wsl@pad, linux@gaming
+PC_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 UNIT_RE = re.compile(r"^[A-Za-z0-9@_.-]{1,80}\.service$|^[A-Za-z0-9@_.-]{1,80}$")
@@ -74,8 +76,17 @@ class Refused(Exception):
 # ---------------------------------------------------------------------------------------------
 # catalog (the bot imports these too)
 
+def parse_host(host: str) -> tuple[str, str] | None:
+    """'wsl@pad' → ('wsl', 'pad'), 'windows' → ('windows', ''), 'pi' → ('pi', ''); None if not valid."""
+    kind, _, pc = host.partition("@")
+    if kind not in HOSTS or ("@" in host and (kind not in PC_KINDS or not PC_RE.match(pc))):
+        return None
+    return kind, pc
+
+
 def parse_catalog(text: str) -> dict[str, dict]:
-    """steps.tsv → {id: {id, host, when, minutes, command, title, undo}}. Bad rows are skipped."""
+    """steps.tsv → {id: {id, host, pc, when, minutes, command, title, undo}}. Bad rows are skipped.
+    host is the kind (pi, env, wsl, windows, linux, manual); pc is the one PC a row names ('' = any)."""
     steps: dict[str, dict] = {}
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
@@ -84,7 +95,8 @@ def parse_catalog(text: str) -> dict[str, dict]:
         if len(parts) != 7:
             continue
         sid, host, when, minutes, command, title, undo = (p.strip() for p in parts)
-        if not ID_RE.match(sid) or sid.startswith("file-") or host not in HOSTS or sid in steps:
+        hp = parse_host(host)
+        if not ID_RE.match(sid) or sid.startswith("file-") or not hp or sid in steps:
             continue
         try:
             mins = max(1, min(int(minutes), 120))
@@ -95,7 +107,7 @@ def parse_catalog(text: str) -> dict[str, dict]:
                 re.compile(when)
             except re.error:
                 continue
-        steps[sid] = {"id": sid, "host": host, "when": "" if when == "-" else when, "minutes": mins,
+        steps[sid] = {"id": sid, "host": hp[0], "pc": hp[1], "when": "" if when == "-" else when, "minutes": mins,
                       "command": command, "title": title, "undo": undo}
     return steps
 
@@ -139,7 +151,7 @@ def file_step(steps: dict[str, dict], sid: str) -> dict | None:
     path = file_path(sid)
     if not path or path in _row_scripts(steps):
         return None
-    return {"id": sid, "host": "pi", "when": "", "minutes": FILE_MINUTES, "command": path,
+    return {"id": sid, "host": "pi", "pc": "", "when": "", "minutes": FILE_MINUTES, "command": path,
             "title": f"Re-run {path}: this merge changed it",
             "undo": "See the script's own usage lines (most have --remove)", "file": True}
 
@@ -217,17 +229,43 @@ def load_conf() -> dict[str, str]:
     return conf
 
 
-def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+def git(repo: Path, *args: str, check: bool = True, as_user: str = "", binary: bool = False) -> subprocess.CompletedProcess:
+    """git with safe flags. as_user: run it as the checkout's owner when we're root, for a command
+    that may run the repo's own filters (diff against the working tree), so they never run as root.
+    binary: stdout as bytes (raw objects)."""
     cmd = ["git", "-c", f"safe.directory={repo}", *GIT_SAFE, "-C", str(repo), *args]
+    if as_user and os.geteuid() == 0:
+        cmd = ["/usr/sbin/runuser", "-u", as_user, "--", *cmd]
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env, stdin=subprocess.DEVNULL)
+    p = subprocess.run(cmd, capture_output=True, text=not binary, timeout=60, env=env, stdin=subprocess.DEVNULL)
     if check and p.returncode != 0:
-        raise Refused(f"git {args[0]} failed: {p.stderr.strip()[:200]}")
+        err = p.stderr.decode("utf-8", "replace") if binary else p.stderr
+        raise Refused(f"git {args[0]} failed: {err.strip()[:200]}")
     return p
 
 
-def check_step(repo: Path, sid: str, sha: str) -> tuple[dict, list[str]]:
+def tree_dirty(repo: Path, owner: str = "") -> bool:
+    """True when tracked files differ from HEAD. Runs as the checkout's owner when we're root, since
+    this diff can run the repo's own filters. A git that can't tell (say, the owner can't read the
+    checkout) is refused, never taken as clean. A file git was told not to look at (assume-unchanged,
+    skip-worktree) counts as edited, and the checkout's own config can't relax how git spots changes."""
+    flags = git(repo, "ls-files", "-v", check=False, as_user=owner)
+    if flags.returncode != 0:
+        raise Refused(f"couldn't check the checkout for local edits: {flags.stderr.strip()[:200]}")
+    hidden = [ln[2:] for ln in flags.stdout.splitlines() if ln[:1].islower() or ln[:1] == "S"]
+    if hidden:
+        raise Refused(f"git is told to skip changes to {hidden[0]}"
+                      f"{f' and {len(hidden) - 1} more' if len(hidden) > 1 else ''}: what would run may not be what "
+                      "was merged (git update-index --no-assume-unchanged --no-skip-worktree)")
+    p = git(repo, "-c", "core.ignoreStat=false", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
+            "diff", "--no-ext-diff", "--no-textconv", "--quiet", "HEAD", check=False, as_user=owner)
+    if p.returncode not in (0, 1):
+        raise Refused(f"couldn't check the checkout for local edits: {p.stderr.strip()[:200]}")
+    return p.returncode == 1
+
+
+def check_step(repo: Path, sid: str, sha: str, owner: str = "") -> tuple[dict, list[str]]:
     """Everything that must hold before a step runs. Returns (step, argv)."""
     if not ID_RE.match(sid):
         raise Refused("bad step id")
@@ -236,8 +274,7 @@ def check_step(repo: Path, sid: str, sha: str) -> tuple[dict, list[str]]:
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
     if head != sha:
         raise Refused(f"main moved on (now {head[:7]}): ask again from /steps")
-    dirty = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--quiet", "HEAD", check=False)
-    if dirty.returncode != 0:
+    if tree_dirty(repo, owner):
         raise Refused("tracked files have local edits on the Pi: what would run isn't what was merged")
     steps = parse_catalog(git(repo, "show", f"{sha}:{CATALOG}").stdout)
     st = step_for(steps, sid)
@@ -299,7 +336,7 @@ def run(line: str, out, conf: dict[str, str] | None = None) -> int:
             return 0
         if len(words) != 3 or words[0] != "run":
             raise Refused("expected: run <id> <commit>")
-        st, argv = check_step(repo, words[1], words[2])
+        st, argv = check_step(repo, words[1], words[2], conf.get("OWNER", ""))
     except Refused as e:
         say(f"ERR {e}")
         return 2

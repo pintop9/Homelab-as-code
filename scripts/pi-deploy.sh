@@ -17,16 +17,24 @@
 #     and adds any Pi-hole blocklist in config/pihole/adlists.txt that's missing (checked every run)
 #     and any domain in config/pihole/allowlist.txt missing from Pi-hole's allowlist (same)
 #     and, when scripts/ci/ changed, starts the CI runner's refresh (it waits for a running test)
+#     and restarts the status page or an exporter whose Python file in monitoring/ changed
 #  5. re-applies Kometa's libraries.yml if it changed
-#  6. restarts the bot if its files changed (not if you already restarted it on this commit)
+#  6. restarts the bot if its files changed (docs alone don't count; not if you already restarted it on this commit)
 #  6a. same for the WhatsApp bot (whatsapp-bot/): npm install if its package files changed,
 #     node --check, restart; a failure leaves the old bot running and is reported
 #  6b. health check (scripts/deploy_health.py): what ran before must still run; if not, goes back to
-#     the commit before, starts it again, and skips the bad commit until main moves on (PI_DEPLOY_HEALTH)
+#     the commit before, starts it again, and skips the bad commit until main moves on (PI_DEPLOY_HEALTH).
+#     Health checks that only timed out while the Pi was overloaded are no reason to go back: you're
+#     told which containers couldn't be checked
 #  6c. Pi-hole check (scripts/pihole_check.py): it answers, blocks an ad domain and holds every list in
 #     config/pihole/adlists.txt. What worked before and broke on an update that touched the containers
 #     rolls back like 6b; anything else gets a Telegram alert (PI_DEPLOY_PIHOLE_CHECK)
+#  6d. Pi-hole lookup speed (pihole_check.py speed): times a cached and a new lookup against the last
+#     10 deploys; a slowdown gets a Telegram alert, never a rollback (PI_DEPLOY_PIHOLE_SPEED)
 #  7. tells you on Telegram what happened
+#
+#  One deploy at a time: a second one waits for the first (15 min at most, then exit 4), then runs
+#  from the top.
 #
 #  Env: PI_REPO_DIR (default: the repo this script lives in), GSBOT_SERVICE (gsbot),
 #       BOT_PYTHON (default: scripts/gsbot/venv/bin/python, else python3)
@@ -74,7 +82,37 @@ fail() {
     notify "🚀❌ Pi auto-update failed: $1"
     echo "$sig $(date +%s)" > "$LAST_ERR" 2>/dev/null || true
   fi
-  exit 1
+  exit "${FAIL_EXIT:-1}"
+}
+# One deploy at a time (by hand, the bot, the webhook): a lock on the repo folder itself, held through
+# fd 9 until this script and everything it started are done. A re-exec keeps fd 9, and with it the lock;
+# locking it again then changes nothing.
+LOCK_SECONDS="${PI_DEPLOY_LOCK_SECONDS:-900}"
+[[ "$LOCK_SECONDS" =~ ^[0-9]+$ ]] || LOCK_SECONDS=900
+if ! command -v flock >/dev/null; then
+  log "flock isn't installed: running without the lock against a second deploy"
+else
+  [[ "/proc/$$/fd/9" -ef "$DIR" ]] || exec 9<"$DIR"
+  if ! flock -n 9; then
+    log "another deploy is running: waiting for it (up to ${LOCK_SECONDS}s)"
+    if ! flock -w "$LOCK_SECONDS" 9; then
+      FAIL_EXIT=4   # nothing changed: the receiver tries again at its next check
+      fail "another deploy is still running after ${LOCK_SECONDS}s of waiting, so this one didn't start."
+    fi
+    # that deploy may have pulled a new copy of this script: start over with what's there now
+    unset PI_DEPLOY_REEXEC PI_DEPLOY_OLD
+    exec bash "$DIR/scripts/pi-deploy.sh" "$@"
+  fi
+fi
+# A `docker compose up` has a time limit, so a stalled image download ends as a failed update (health
+# check, rollback) and not as a deploy that never ends.
+UP_SECONDS="${PI_DEPLOY_UP_SECONDS:-1200}"
+[[ "$UP_SECONDS" =~ ^[0-9]+$ && "$UP_SECONDS" -gt 0 ]] || UP_SECONDS=1200
+limited() {   # limited <command>...: its own exit code, 124 or 137 when it was cut off
+  local rc=0
+  timeout -k 30 "$UP_SECONDS" "$@" || rc=$?
+  if ((rc == 124 || rc == 137)); then echo "docker compose took longer than ${UP_SECONDS}s and was stopped" >&2; fi
+  return "$rc"
 }
 # Full output of a failed `docker compose up`: Telegram only gets its tail, so keep all of it
 # on the Pi (and in the journal) to find out later what went wrong.
@@ -86,9 +124,35 @@ save_compose_error() {   # save_compose_error <what> <output>
 recovered() {   # a later run worked: say so once
   if [[ -f "$LAST_ERR" ]]; then rm -f "$LAST_ERR"; notify "✅ Pi auto-update works again."; fi
 }
+# DORA metrics (scripts/dora.py): each deploy's result, for Grafana. A copy, so a rollback to a
+# commit without the script still records itself. Never stops a deploy.
+DORA_PY="$STATE_DIR/dora.py"
+# made here before any `docker compose up`, which would otherwise create it owned by root
+mkdir -p "$DIR/.deploys" 2>/dev/null || true
+# Docker makes a missing bind folder as root (an older deploy, or compose run by hand): take it back,
+# or dora.py could never write there and `|| true` would hide that for good
+[[ -w "$DIR/.deploys" ]] || $SUDO chown "$(id -u):$(id -g)" "$DIR/.deploys" 2>/dev/null || true
+[[ -f "$DIR/scripts/dora.py" ]] && { cp -f "$DIR/scripts/dora.py" "$DORA_PY" 2>/dev/null || true; }
+# Kept in .deploys/ in the repo (git-ignored), where node-exporter reads it.
+dora() { [[ -f "$DORA_PY" ]] && DORA_DIR="$DIR/.deploys" timeout 60 python3 "$DORA_PY" "$@" --repo "$DIR" >/dev/null 2>&1 || true; }
+dora_metrics() { [[ -f "$DORA_PY" ]] && DORA_DIR="$DIR/.deploys" timeout 60 python3 "$DORA_PY" metrics >/dev/null 2>&1 || true; }
+
+# Plex mounts /mnt/Giant at /media/Giant inside its read-only /storage bind, where Docker can't
+# make the folder itself: make it on the pool, or in a plain /storage folder (a machine without
+# mergerfs). Never makes /storage itself: no /storage means no media here.
+if [[ -d /storage && ! -d /storage/Giant ]]; then
+  mkdir -p /storage/Giant 2>/dev/null || $SUDO mkdir -p /storage/Giant 2>/dev/null || true
+fi
+# Jellyfin's Live TV recordings folder (docker-compose.yml: /mnt/Giant/Recordings as /recordings).
+# Made here as the deploy's own user, and only when /mnt/Giant is a mounted drive (another device than
+# /): Docker would make a missing folder as root, and on the SD card when the drive isn't there.
+if [[ ! -d /mnt/Giant/Recordings ]] \
+   && [[ -n "$(stat -c %d /mnt/Giant/. 2>/dev/null)" && "$(stat -c %d /mnt/Giant/. 2>/dev/null)" != "$(stat -c %d /)" ]]; then
+  mkdir -p /mnt/Giant/Recordings 2>/dev/null || true
+fi
 
 # 0) roles (scripts/roles.sh, ./install.sh). A machine set up before roles existed has no
-#    PI_ROLES in .env, and compose would then start only Watchtower there. Record once
+#    PI_ROLES in .env, and compose would then start nothing there. Record once
 #    the roles of what actually runs here, so nothing changes for it.
 # shellcheck source=roles.sh
 source "$DIR/scripts/roles.sh" 2>/dev/null || true
@@ -108,6 +172,7 @@ if declare -f env_get >/dev/null \
   running pihole && found+=",dns"
   # kagent-db's profile was already "hermes" before roles: keep it if it runs or was turned on
   { running kagent-db || [[ ",$(env_get "$ROOT_ENV" COMPOSE_PROFILES)," == *",hermes,"* ]]; } && found+=",ai-memory"
+  running grafana && found+=",monitoring"
   found=$(resolve_roles "$found")
   remote=no
   { running cloudflared || [[ ",$(env_get "$ROOT_ENV" COMPOSE_PROFILES)," == *",remote,"* ]]; } && remote=yes
@@ -140,6 +205,14 @@ case $HEALTH in on|report|off) ;; false|no|0|disabled) HEALTH=off ;; *) HEALTH=o
 HEALTH_IGNORE="pihole,${PI_DEPLOY_HEALTH_IGNORE:-$(env_get_any PI_DEPLOY_HEALTH_IGNORE)}"
 HEALTH_WAIT="${PI_DEPLOY_HEALTH_WAIT:-$(env_get_any PI_DEPLOY_HEALTH_WAIT)}"
 [[ "$HEALTH_WAIT" =~ ^[0-9]+$ ]] || HEALTH_WAIT=180
+# an overloaded Pi (load average per core over BUSY_LOAD) gets up to BUSY_WAIT seconds to calm down
+BUSY_WAIT="${PI_DEPLOY_HEALTH_BUSY_WAIT:-$(env_get_any PI_DEPLOY_HEALTH_BUSY_WAIT)}"
+[[ "$BUSY_WAIT" =~ ^[0-9]{1,5}$ ]] || BUSY_WAIT=600
+BUSY_LOAD="${PI_DEPLOY_HEALTH_BUSY_LOAD:-$(env_get_any PI_DEPLOY_HEALTH_BUSY_LOAD)}"
+[[ "$BUSY_LOAD" =~ ^[0-9]+(\.[0-9]+)?$ && "$BUSY_LOAD" =~ [1-9] ]] || BUSY_LOAD=3
+# when the receiver stops a whole deploy (scripts/github_webhook.py), in seconds from its start
+MAX_SECONDS="${PI_DEPLOY_MAX_SECONDS:-2700}"
+[[ "$MAX_SECONDS" =~ ^[0-9]+$ && "$MAX_SECONDS" -gt 0 ]] || MAX_SECONDS=2700
 # Pi-hole check (step 6c): on (default) roll back what broke it, report only tell, off skip it.
 # PI_DEPLOY_HEALTH=report makes it report too, and PI_DEPLOY_HEALTH=off turns it off.
 PH_CHECK="${PI_DEPLOY_PIHOLE_CHECK:-$(env_get_any PI_DEPLOY_PIHOLE_CHECK)}"
@@ -149,6 +222,12 @@ case $PH_CHECK in on|report|off) ;; false|no|0|disabled) PH_CHECK=off ;; *) PH_C
 [[ $HEALTH == report && $PH_CHECK == on ]] && PH_CHECK=report
 PH_WAIT="${PI_DEPLOY_PIHOLE_WAIT:-$(env_get_any PI_DEPLOY_PIHOLE_WAIT)}"
 [[ "$PH_WAIT" =~ ^[0-9]+$ ]] || PH_WAIT=60
+# Pi-hole lookup speed (step 6d): on (default) time lookups and alert on a slowdown, off skip it.
+# Off too when the Pi-hole check is off.
+PH_SPEED="${PI_DEPLOY_PIHOLE_SPEED:-$(env_get_any PI_DEPLOY_PIHOLE_SPEED)}"
+PH_SPEED=$(tr '[:upper:]' '[:lower:]' <<<"${PH_SPEED:-on}")
+case $PH_SPEED in off|false|no|0|disabled) PH_SPEED=off ;; *) PH_SPEED=on ;; esac
+[[ $PH_CHECK == off ]] && PH_SPEED=off
 HEAD_NOW=$(git rev-parse HEAD)
 OLD=$HEAD_NOW
 # the commit this copy of the script came from (a copy started by step 2 says which)
@@ -160,13 +239,22 @@ fi
 # started again by the old copy after it pulled (step 2): carry on from the commit it started at
 if [[ -n "${PI_DEPLOY_REEXEC:-}" && -n "${PI_DEPLOY_OLD:-}" ]] \
    && git merge-base --is-ancestor "$PI_DEPLOY_OLD" HEAD 2>/dev/null; then OLD=$PI_DEPLOY_OLD; fi
-GIT_TERMINAL_PROMPT=0 git fetch --quiet origin main 2>/tmp/pi-deploy-fetch.err \
-  || fail "can't reach GitHub: $(tail -c 300 /tmp/pi-deploy-fetch.err)
-(no internet, or git on the Pi has no saved login for this repo)"
+# The download has a time limit. On 2026-12-23 the line dropped packets, this fetch sat on a dead
+# connection for 16 minutes, and the receiver then waited an hour before trying again. Exit 4 tells
+# the receiver "GitHub couldn't be reached", which it retries at its next check (5 minutes).
+FETCH_SECONDS="${PI_DEPLOY_FETCH_SECONDS:-120}"
+[[ "$FETCH_SECONDS" =~ ^[0-9]+$ && "$FETCH_SECONDS" -gt 0 ]] || FETCH_SECONDS=120
+# not in /tmp: a file of that name owned by another user there would fail every fetch
+FETCH_ERR="$STATE_DIR/pi-deploy-fetch.err"; rm -f "$FETCH_ERR" 2>/dev/null || true
+if ! GIT_TERMINAL_PROMPT=0 timeout -k 10 "$FETCH_SECONDS" git fetch --quiet origin main 2>"$FETCH_ERR"; then
+  FAIL_EXIT=4 fail "can't reach GitHub: $(tail -c 300 "$FETCH_ERR")
+(no answer within ${FETCH_SECONDS}s, no internet, or git on the Pi has no saved login for this repo)"
+fi
 NEW=$(git rev-parse origin/main)
 if [[ "$OLD" == "$NEW" && "$HEAD_NOW" == "$NEW" ]]; then
   echo "$NEW" > "$APPLIED_FILE" 2>/dev/null || true
   recovered
+  dora_metrics        # the 7- and 30-day windows move on even without a deploy
   log "already up to date ($NEW)"; exit 0
 fi
 
@@ -215,7 +303,12 @@ if [[ $PH_CHECK != off && -f "$DIR/scripts/pihole_check.py" ]]; then
     rm -f "$PH_BEFORE.tmp"; PH_BEFORE=""
   fi
 fi
-CHECK_CONTAINERS=0; CHECK_BOT=0
+CHECK_CONTAINERS=0; CHECK_BOT=0; MON_RESTARTED=()
+# This runs with UMask=0077 (install-auto-update.sh), so files git writes in a pull or a reset are
+# owner-only. The monitoring containers read theirs as other users (docker-stats as nobody: "Permission
+# denied" and a crash loop on 2026-12-18 and 2026-12-27), and these files hold no secrets: keep them readable.
+monitoring_readable() { [[ ! -d "$DIR/monitoring" ]] || chmod -R go+rX "$DIR/monitoring" 2>/dev/null || true; }
+reset_to_old() { git reset --hard --quiet "$OLD"; monitoring_readable; }
 
 # 2) fast-forward only
 if [[ "$HEAD_NOW" != "$NEW" ]]; then
@@ -239,16 +332,25 @@ else
   log "retrying the last update that didn't finish (${OLD:0:7} → ${NEW:0:7})"
 fi
 CHANGED=$(git diff --name-only "$OLD" "$NEW")
+monitoring_readable
 log "updated ${OLD:0:7} → ${NEW:0:7}"
 echo "$CHANGED" | sed 's/^/    /'
 
 changed() { echo "$CHANGED" | grep -qE "$1"; }
+# code_changed <folder>: a file under it changed that is not a doc. A docs-only merge
+# (docs-sync editing scripts/gsbot/README.md) used to restart the bot, twice in ten minutes on a busy day.
+code_changed() { echo "$CHANGED" | grep -E "^$1/" | grep -qvE '\.md$'; }
 DONE=()
 
 # 3) bot code must compile, or roll back
-if changed '^scripts/gsbot/'; then
+if code_changed scripts/gsbot; then
   if ! out=$("$PY" -m py_compile "$BOT"/*.py 2>&1); then
-    git reset --hard --quiet "$OLD"
+    reset_to_old
+    dora record --result rolled_back --old "$OLD" --new "$NEW"
+    # like a health-check rollback: stay on OLD and don't pull NEW again until main moves on
+    # (without this every later run pulled it, failed to compile and rolled back again)
+    echo "$OLD" > "$APPLIED_FILE" 2>/dev/null || true
+    echo "$NEW" > "$REJECTED_FILE" 2>/dev/null || true
     fail "new bot code doesn't compile, rolled back to ${OLD:0:7}:
 $(printf "%s" "$out" | tail -c 600)"
   fi
@@ -335,7 +437,7 @@ EXT_NAME="${PIHOLE_TEST_NAME:-cloudflare.com}"
 old_compose() {   # docker compose on the live Pi-hole's docker-compose.yml: same project, .env and override
   local c=(docker compose -p "$PH_PROJECT" --project-directory "$DIR" -f -)
   [[ -f "$DIR/docker-compose.override.yml" ]] && c+=(-f "$DIR/docker-compose.override.yml")
-  git show "$PH_SRC:docker-compose.yml" 2>/dev/null | "${c[@]}" "$@"
+  git show "$PH_SRC:docker-compose.yml" 2>/dev/null | limited "${c[@]}" "$@"
 }
 pihole_live() { echo "$1" > "$PIHOLE_LIVE" 2>/dev/null || true; }
 dns_ok() {   # dns_ok <ip> <name>: an address comes back on port 53
@@ -419,7 +521,7 @@ pihole_swap() {   # recreate only pihole; DNS must answer, else the old one come
     blocked=1
   fi
   log "pihole: test passed, swapping the live Pi-hole"
-  if ! out=$("${COMPOSE[@]}" up -d --no-deps --pull never pihole 2>&1); then
+  if ! out=$(limited "${COMPOSE[@]}" up -d --no-deps --pull never pihole 2>&1); then
     log "pihole: couldn't recreate it: $(tail -c 300 <<<"$out")"
     # it passed its test, so this may be temporary (a busy port, docker itself): retried on the
     # next runs, and only rejected after the 3rd failed start of the same definition
@@ -478,7 +580,7 @@ reattach_vpn() {
       [[ "$mode" == container:* && "$ref" != "gluetun" && "$GID" != "$ref"* ]] || continue
       name=$(docker inspect -f '{{.Name}}' "$c" | tr -d /)
       svc=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$c" 2>/dev/null || true)
-      if [[ -n "$svc" ]] && "${COMPOSE[@]}" up -d --no-deps --pull never --force-recreate "$svc" >/dev/null 2>&1; then
+      if [[ -n "$svc" ]] && limited "${COMPOSE[@]}" up -d --no-deps --pull never --force-recreate "$svc" >/dev/null 2>&1; then
         DONE+=("$name reattached to the VPN")
       elif docker restart "$c" >/dev/null 2>&1; then
         DONE+=("$name reattached to the VPN")
@@ -488,19 +590,52 @@ reattach_vpn() {
     done
   fi
 }
+# Services the update took out of docker-compose.yml: in OLD's file, not in HEAD's (after a rollback
+# HEAD is OLD again, so none). Every profile counts, and a list that can't be read means none.
+services_at() {   # services_at <commit>
+  local c=(docker compose --project-directory "$DIR" -f -)
+  [[ -f "$DIR/docker-compose.override.yml" ]] && c+=(-f "$DIR/docker-compose.override.yml")
+  git show "$1:docker-compose.yml" 2>/dev/null | "${c[@]}" --profile '*' config --no-env-resolution --services 2>/dev/null
+}
+removed_services() {
+  local was now
+  was=$(services_at "$OLD") && now=$(services_at HEAD) && [[ -n "$was" && -n "$now" ]] || return 0
+  comm -23 <(sort <<<"$was") <(sort <<<"$now")
+}
+drop_removed() {   # without an `up --remove-orphans` (nothing to start here), take their containers away
+  local svc c
+  for svc in $(removed_services); do
+    for c in $(docker ps -aq --filter "label=com.docker.compose.project.working_dir=$DIR" \
+                             --filter "label=com.docker.compose.service=$svc"); do
+      CHECK_CONTAINERS=1   # a rollback starts it again
+      if docker rm -f "$c" >/dev/null 2>&1; then DONE+=("$svc removed (no longer in docker-compose.yml)")
+      else DONE+=("⚠️ couldn't remove $svc, which is no longer in docker-compose.yml: docker rm -f $svc"); fi
+    done
+  done
+}
 # Health check after the update (6b) and the rollback it can lead to; defined here because a
 # `docker compose up` that fails halfway (step 4) goes through the same check first.
-health_check() {   # health_check: prints the findings, returns deploy_health.py's exit code
+health_check() {   # health_check <seconds kept free at the end>: prints the findings, returns deploy_health.py's exit code
+  local ran left   # an overloaded Pi gets extra time only while the whole deploy has some left
+  ran=$(ps -o etimes= -p $$ 2>/dev/null | tr -dc 0-9 || true)   # since the start, a new copy (step 2) included
+  left=$((MAX_SECONDS - $1 - ${ran:-$SECONDS})); ((left > 0)) || left=0
+  ((left < BUSY_WAIT)) || left=$BUSY_WAIT
   local args=(check "$BEFORE" --project-dir "$DIR" --bot-service "$SERVICE" --wait "$HEALTH_WAIT"
-              --interval "${PI_DEPLOY_HEALTH_INTERVAL:-10}" --ignore "$HEALTH_IGNORE")
-  ((CHECK_CONTAINERS)) && args+=(--containers)
+              --interval "${PI_DEPLOY_HEALTH_INTERVAL:-10}" --ignore "$HEALTH_IGNORE"
+              --busy-wait "$left" --busy-load "$BUSY_LOAD"
+              --removed "$(removed_services | paste -sd, -)")
+  ((CHECK_CONTAINERS || ${#MON_RESTARTED[@]})) && args+=(--containers)
   ((CHECK_BOT)) && args+=(--bot)
   python3 "$HEALTH_PY" "${args[@]}" 2>&1
 }
+not_checked() {   # not_checked <findings>: "a, b" = the containers an overloaded Pi couldn't check
+  sed -n "s/^WARNING: \([^:]*\): couldn't be checked.*/\1/p" <<<"$1" | paste -sd, - | sed 's/,/, /g'
+}
+busy_load() { grep -oE 'load [0-9]+ on [0-9]+ cores' <<<"$1" | head -1 || true; }
 roll_back() {   # roll_back <findings>: back to OLD, start it again, tell, exit 3
   local findings="$1" iid ref out after arc verdict list svcs rolled=() incomplete=0
   log "health check failed: going back to ${OLD:0:7}"
-  git reset --hard --quiet "$OLD"
+  reset_to_old
   if ((CHECK_CONTAINERS)); then
     # the images that ran before: a mutable tag (":latest") may point at the new image by now
     while read -r iid ref; do
@@ -515,8 +650,8 @@ roll_back() {   # roll_back <findings>: back to OLD, start it again, tell, exit 
     else
       mapfile -t list < <(grep -vx pihole <<<"${SERVICES:-}" | grep . || true)
     fi
-    if ((${#list[@]})) && { out=$("${COMPOSE[@]}" up -d --no-deps --pull never "${list[@]}" 2>&1) \
-                            || out=$("${COMPOSE[@]}" up -d --no-deps "${list[@]}" 2>&1); }; then
+    if ((${#list[@]})) && { out=$(limited "${COMPOSE[@]}" up -d --no-deps --pull never "${list[@]}" 2>&1) \
+                            || out=$(limited "${COMPOSE[@]}" up -d --no-deps "${list[@]}" 2>&1); }; then
       rolled+=("containers back on ${OLD:0:7}, with the images that ran before")
     else
       save_compose_error "docker compose up failed while rolling back to ${OLD:0:7}" "$out"
@@ -524,6 +659,10 @@ roll_back() {   # roll_back <findings>: back to OLD, start it again, tell, exit 
     fi
     reattach_vpn
   fi
+  for out in ${MON_RESTARTED[@]+"${MON_RESTARTED[@]}"}; do   # they still hold the new file (4a4)
+    if docker restart "$out" >/dev/null 2>&1; then rolled+=("$out restarted on ${OLD:0:7}")
+    else rolled+=("⚠️ couldn't restart $out"); incomplete=1; fi
+  done
   if ((CHECK_BOT)); then
     if $SUDO systemctl restart "$SERVICE"; then rolled+=("bot restarted on ${OLD:0:7}")
     else rolled+=("⚠️ couldn't restart the bot: use /fix → Restart"); incomplete=1; fi
@@ -532,7 +671,9 @@ roll_back() {   # roll_back <findings>: back to OLD, start it again, tell, exit 
   if ((PH_ROLLBACK)); then
     if pihole_back; then [[ -z "$PH_BACK" ]] || rolled+=("$PH_BACK"); else rolled+=("$PH_BACK"); incomplete=1; fi
   fi
-  # remember both: the Pi stays on OLD, and NEW isn't tried again (no loop) until main moves on
+  # remember both: the Pi stays on OLD, and NEW isn't tried again (no loop) until main moves on. Not
+  # before the rollback is done: one that was cut off is finished by the next run, which tries NEW again
+  # against the first snapshot and rolls back.
   echo "$OLD" > "$APPLIED_FILE" 2>/dev/null || true
   echo "$NEW" > "$REJECTED_FILE" 2>/dev/null || true
   cp -f "$BEFORE" "$HEALTH_PY.before" 2>/dev/null && BEFORE="$HEALTH_PY.before"   # the check below
@@ -540,13 +681,15 @@ roll_back() {   # roll_back <findings>: back to OLD, start it again, tell, exit 
     cp -f "$PH_BEFORE" "$PH_CHECK_PY.before" 2>/dev/null && PH_BEFORE="$PH_CHECK_PY.before"
   fi
   rm -f "$STATE_DIR"/pi-deploy-before-*.json
-  if after=$(health_check); then arc=0; else arc=$?; fi
+  if after=$(health_check 300); then arc=0; else arc=$?; fi
   if ((arc == 0 && incomplete)); then
     # running, but maybe still on what the update started: not proof that OLD is back
     verdict="⚠️ Everything runs, but the rollback didn't fully go through (see ⚠️ above), so some of it may still be on ${NEW:0:7}: needs a look by hand."
   elif ((arc == 0)); then
     echo "$OLD" > "$GOOD_FILE" 2>/dev/null || true
     verdict="✅ Back to healthy on ${OLD:0:7}."
+  elif ((arc == 3)); then
+    verdict="❓ Couldn't tell if ${OLD:0:7} is healthy: the Pi is too busy ($(busy_load "$after")) to check $(not_checked "$after"). Look again once the Pi is calm."
   elif ((arc != 1)); then
     verdict="❓ Couldn't check ${OLD:0:7} after going back: $(tail -n 1 <<<"$after" | cut -c 1-200)"
   else
@@ -563,6 +706,7 @@ $(grep -E '^PROBLEM: ' <<<"$after" | sed 's/^PROBLEM: /• /' | head -8 || true)
     else verdict+="
 ❓ Couldn't check Pi-hole after going back: $(tail -n 1 <<<"$after" | cut -c 1-200)"; fi
   fi
+  dora record --result rolled_back --old "$OLD" --new "$NEW"
   notify "↩️ Pi update to ${NEW:0:7} rolled back to ${OLD:0:7}. After the update:
 ${findings}
 $(printf '✔ %s\n' "${rolled[@]}")
@@ -653,18 +797,59 @@ ${problems}${warnings:+
 $warnings}
 ${why}"
 }
-HEALTH_FAILED=""
+# Pi-hole lookup speed (6d): a cached and a new lookup, timed and compared with the last 10 deploys
+# (history in $PH_SPEED_FILE). Never rolls back: a slowdown gets an alert (at most once every 6 h)
+# and a note once lookups are back to their usual speed. Each deploy's summary carries the numbers.
+PH_SPEED_FILE="$STATE_DIR/pi-deploy-pihole-speed.json"
+PH_SPEED_ALERT_FILE="$STATE_DIR/pi-deploy-pihole-speed-alert"
+pihole_speed() {
+  [[ -n "$PH_CHECK_PY" && $PH_SPEED == on ]] || return 0
+  grep -q 'def slow_kinds' "$PH_CHECK_PY" || return 0   # a copy from before the timing existed
+  local out rc line slow last
+  log "Pi-hole lookup speed: a cached and a new lookup, compared with the last deploys"
+  if out=$(python3 "$PH_CHECK_PY" speed --history "$PH_SPEED_FILE" 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out" | sed 's/^/    /'
+  if ((rc != 0 && rc != 1)); then
+    DONE+=("⚠️ Pi-hole lookup timing couldn't run: $(tail -n 1 <<<"$out" | sed "s/^Pi-hole lookup timing couldn't run: //" | cut -c 1-200)")
+    return 0
+  fi
+  line=$(grep -E '^SUMMARY: ' <<<"$out" | head -1 | sed 's/^SUMMARY: //' || true)
+  [[ -n "$line" ]] || return 0   # no Pi-hole on this machine
+  if ((rc == 0)); then
+    DONE+=("Pi-hole lookups: $line")
+    if [[ -f "$PH_SPEED_ALERT_FILE" ]]; then
+      rm -f "$PH_SPEED_ALERT_FILE"
+      notify "✅ Pi-hole lookups are back to their usual speed: $line"
+    fi
+    return 0
+  fi
+  slow=$(grep -E '^(SLOW|NOTE): ' <<<"$out" | sed -E 's/^(SLOW|NOTE): /• /' | head -6 || true)
+  DONE+=("⚠️ Pi-hole lookups slower than usual: $line (alert on Telegram)")
+  last=$(cat "$PH_SPEED_ALERT_FILE" 2>/dev/null || echo 0)
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  if (( $(date +%s) - last > 21600 )); then
+    notify "🐢 Pi-hole lookups are slower than usual after the update to ${NEW:0:7}:
+${slow}
+Nothing was rolled back: a slowdown alone never undoes an update. Turn this off with PI_DEPLOY_PIHOLE_SPEED=off."
+    date +%s > "$PH_SPEED_ALERT_FILE" 2>/dev/null || true
+  fi
+}
+HEALTH_FAILED=""; HEALTH_UNSURE=""
 health_gate() {   # health_gate [what went wrong]: check what the update touched; roll back if broken
   local why="${1:-}" out hrc findings
-  [[ -n "$BEFORE" ]] && ((CHECK_CONTAINERS || CHECK_BOT)) || return 0
+  [[ -n "$BEFORE" ]] && ((CHECK_CONTAINERS || CHECK_BOT || ${#MON_RESTARTED[@]})) || return 0
   log "health check: watching what this update touched (up to ${HEALTH_WAIT}s)"
-  if out=$(health_check); then hrc=0; else hrc=$?; fi
+  # 20 minutes kept free: calm at last but still unhealthy means a rollback and a second check
+  if out=$(health_check 1200); then hrc=0; else hrc=$?; fi
   printf '%s\n' "$out" | sed 's/^/    /'
   findings=$(grep -E '^(PROBLEM|WARNING): ' <<<"$out" | sed -E 's/^(PROBLEM|WARNING): /• /' | head -8 || true)
   [[ -z "$why" ]] || findings="• ${why}${findings:+
 $findings}"
   if ((hrc == 0)); then
     DONE+=("health check passed${findings:+ (with warnings)}")
+  elif ((hrc == 3)); then   # nothing found broken, but not proof that all of it works
+    HEALTH_UNSURE=1
+    DONE+=("⚠️ couldn't check $(not_checked "$out"): the Pi was too busy ($(busy_load "$out")) and the health checks timed out. The update stays; look again once the Pi is calm")
   elif ((hrc != 1)); then   # the check itself broke: never a reason to undo a deploy
     DONE+=("⚠️ health check couldn't run: $(tail -n 1 <<<"$out" | cut -c 1-200)")
   elif [[ $HEALTH == report ]]; then
@@ -683,14 +868,19 @@ if changed '^docker-compose\.yml$|^qbittorrent/'; then
   prepare_vpn
   [[ -z "$PORT_BUSY" ]] || fail "containers can't start, their ports are taken:
 ${PORT_BUSY}Stop it (e.g. sudo systemctl disable --now jackett), the next run retries by itself."
-  UP=(up -d)
-  SERVICES=$("${COMPOSE[@]}" config --services 2>/dev/null || true)
+  UP=(up -d --remove-orphans)
+  if SERVICES=$("${COMPOSE[@]}" config --services 2>/dev/null); then
+    [[ -n "$SERVICES" ]] || UP=()   # no container belongs to this machine's roles: `up` would only fail
+  fi
   if grep -qx pihole <<<"$SERVICES"; then
     pihole_prepare
-    # everything but pihole, so `up` never recreates it as a side effect
+    # everything but pihole, so `up` never recreates it as a side effect. --remove-orphans stays:
+    # a container whose service left docker-compose.yml would otherwise fail the deploy here too.
+    # It never touches pihole (a service of this project) or the Pi-hole test container (plain
+    # `docker run`, no compose labels).
     mapfile -t list < <(grep -vx pihole <<<"$SERVICES")
     [[ $PIHOLE == same ]] && list+=(pihole)
-    UP=(up -d --no-deps "${list[@]}")
+    UP=(up -d --no-deps --remove-orphans "${list[@]}")
     ((${#list[@]})) || UP=()
   fi
   if ((${#UP[@]})); then
@@ -704,7 +894,7 @@ ${PORT_BUSY}Stop it (e.g. sudo systemctl disable --now jackett), the next run re
         || log "couldn't unpause ${PAUSED[*]}; compose may fail on them"
     fi
     CHECK_CONTAINERS=1
-    if out=$("${COMPOSE[@]}" "${UP[@]}" 2>&1); then DONE+=("containers updated")
+    if out=$(limited "${COMPOSE[@]}" "${UP[@]}" 2>&1); then DONE+=("containers updated")
     else
       save_compose_error "docker compose up failed on ${NEW:0:7}" "$out"
       # it may have recreated some containers before failing: if what ran before broke, go back
@@ -715,9 +905,47 @@ Full output: $COMPOSE_ERR
 VPN log: docker logs gluetun --tail 20"
     fi
   fi
+  ((${#UP[@]})) || drop_removed
   if [[ $PIHOLE == swap ]]; then pihole_swap; fi
 fi
 reattach_vpn
+
+# 4a2) Grafana reads its alert rules and Telegram contact point (monitoring/grafana/provisioning/
+# alerting/) only when it starts; dashboards it picks up by itself. Restart it when they changed.
+if changed '^monitoring/grafana/provisioning/alerting/' \
+   && [[ "$(docker inspect -f '{{.State.Status}}' grafana 2>/dev/null)" == running ]]; then
+  if docker restart grafana >/dev/null 2>&1; then DONE+=("Grafana restarted for its new alert rules")
+  else log "couldn't restart Grafana for its new alert rules"; fi
+fi
+
+# 4a3) VictoriaMetrics reads its scrape list (monitoring/victoriametrics/scrape.yml) when it starts,
+# and the file is mounted on its own: git replaces it on a pull, so the running container still
+# holds the old one. On 2026-12-24 the new "uplink" job was not scraped until a restart.
+if changed '^monitoring/victoriametrics/' \
+   && [[ "$(docker inspect -f '{{.State.Status}}' victoriametrics 2>/dev/null)" == running ]]; then
+  if docker restart victoriametrics >/dev/null 2>&1; then DONE+=("VictoriaMetrics restarted for its new scrape list")
+  else log "couldn't restart VictoriaMetrics for its new scrape list"; fi
+fi
+
+# 4a4) The status page and the exporters each run one Python file, and socket-proxy-ro has its rules in
+# one, mounted on its own like the scrape list above: without a restart they stay on the old one
+# (2026-12-26, the status page). The health check (6b) then watches them. Same list as the mounts in
+# docker-compose.yml (test_pi_deploy_steps.py).
+MONITORING_CODE=(
+  "socket-proxy-ro monitoring/docker-stats/haproxy.cfg"
+  "docker-stats monitoring/docker-stats/exporter.py"
+  "seedbox-exporter monitoring/seedbox/exporter.py"
+  "uplink-exporter monitoring/uplink/exporter.py"
+  "status-page monitoring/status/server.py"
+  "ci-runners monitoring/ci-runners/exporter.py"
+)
+for pair in "${MONITORING_CODE[@]}"; do
+  read -r name file <<<"$pair"
+  grep -qxF "$file" <<<"$CHANGED" || continue
+  [[ "$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null)" == running ]] || continue
+  if docker restart "$name" >/dev/null 2>&1; then MON_RESTARTED+=("$name"); DONE+=("$name restarted for its new code")
+  else log "couldn't restart $name"; DONE+=("⚠️ couldn't restart $name: it still runs the old code"); fi
+done
 
 # 4b) Pi-hole blocklists the repo asks for (config/pihole/adlists.txt): missing ones are added
 # and gravity rebuilt; lists are never removed or switched back on. Lives in gravity.db on the
@@ -784,7 +1012,7 @@ bot_runs_head() {   # bot_runs_head [service] (default: the Telegram bot)
   moved=$(git reflog show -1 --date=unix --format='%gd' HEAD 2>/dev/null | tr -dc '0-9')   # HEAD@{<when>}
   [[ -n "$moved" && "$started" -gt "$moved" ]]
 }
-if changed '^scripts/gsbot/'; then
+if code_changed scripts/gsbot; then
   # checked either way: a bot restarted by hand on the new code can crash just the same; a
   # restart that failed because the new code won't start leaves the bot down (rolled back); one
   # that failed on sudo leaves the old bot running (passes)
@@ -803,7 +1031,7 @@ fi
 # Nothing here rolls the repo back: if a step fails, the running bot keeps its old code and you're told.
 WA_SERVICE="${WHATSAPP_SERVICE:-whatsapp-bot}"
 WA_DIR="$DIR/whatsapp-bot"
-if changed '^whatsapp-bot/' && systemctl cat "$WA_SERVICE" >/dev/null 2>&1; then
+if code_changed whatsapp-bot && systemctl cat "$WA_SERVICE" >/dev/null 2>&1; then
   wa_ok=1
   if changed '^whatsapp-bot/package(-lock)?\.json$'; then
     log "whatsapp-bot: package files changed, running npm install"
@@ -850,6 +1078,9 @@ health_gate
 # config/pihole/adlists.txt is loaded. Skipped when step 4 already reports Pi-hole down or retrying.
 [[ -n "$PIHOLE_DOWN" || $PIHOLE == retry ]] || pihole_gate
 
+# 6d) Pi-hole lookup speed: times a cached and a new lookup; a slowdown only alerts
+[[ -n "$PIHOLE_DOWN" || $PIHOLE == retry ]] || pihole_speed
+
 # a Pi-hole update that couldn't be tested now (not a failed test): everything else is applied,
 # NEW isn't marked applied, so the next run tries again
 [[ -z "$PIHOLE_DOWN" ]] || fail "$PIHOLE_DOWN"
@@ -858,9 +1089,14 @@ health_gate
 # 7) report
 echo "$NEW" > "$APPLIED_FILE" 2>/dev/null || true
 rm -f "$STATE_DIR"/pi-deploy-before-*.json   # this update is done: its snapshot is no longer needed
-# the last commit that was applied and didn't fail the health check (kept across reboots)
-[[ -n "$HEALTH_FAILED" ]] || echo "$NEW" > "$GOOD_FILE" 2>/dev/null || true
+# the last commit that was applied and didn't fail the health check (kept across reboots); not one
+# the Pi was too busy to check. For DORA that one still counts as deployed: nothing showed it failed
+[[ -n "$HEALTH_FAILED$HEALTH_UNSURE" ]] || echo "$NEW" > "$GOOD_FILE" 2>/dev/null || true
 recovered
+# a deploy whose health check failed but that nothing rolled back (report mode, no snapshot) is a
+# change failure too, not one that went through
+if [[ -n "$HEALTH_FAILED" ]]; then dora record --result unhealthy --old "$OLD" --new "$NEW"
+else dora record --result ok --old "$OLD" --new "$NEW"; fi
 # The bot posts a "what's new" summary from this file (scripts/gsbot/deploynews.py);
 # if the bot isn't running, the short message below goes out instead.
 SUMMARY_OK=0

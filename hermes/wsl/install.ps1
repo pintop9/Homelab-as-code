@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  One command: Hermes on Windows, the same Hermes as on Pop!_OS (dual boot).
+  One command: Hermes on Windows, the same Hermes as on Omarchy (dual boot).
 
 .DESCRIPTION
   Run from the repo folder in an Administrator PowerShell:
@@ -28,7 +28,7 @@
 [CmdletBinding()]
 param(
   [string]$PiHost = "192.168.1.3",
-  [string]$PiUser = "pi",
+  [string]$PiUser = "admin",
   [string]$LanIp = "",
   [string]$Distro = "Debian",           # any existing WSL distro works (Debian, Ubuntu-24.04)
   [int]$WslMemoryGB = 0,
@@ -37,7 +37,7 @@ param(
   [int]$WslA2aPort = 18083,             # where Hermes listens inside WSL; Windows relays 8083 to it
   [int]$WslStatusPort = 18084,          # hermes-status inside WSL; Windows relays 8084 to it
   # -NpuAgent: the standby Hermes on the laptop (hermes/npu-agent/README.md): Phi-4-mini on the NPU through
-  # OVMS instead of Ollama, small minikube, nothing on the LAN, no Argo CD. Admin only for the firewall rule.
+  # OVMS instead of Ollama, small minikube, no Argo CD; on the LAN only OVMS, for the Pi. Admin only for the firewall rules.
   [switch]$NpuAgent,
   [string]$NpuRoot = (Join-Path $env:USERPROFILE "hermes-npu"),
   [int]$OvmsMaxPromptLen = 8192
@@ -119,15 +119,24 @@ if ($NpuAgent) {
 
   # Before OVMS starts: a program listening off-loopback with no rule makes Windows ask, and a prompt
   # answered without admin (or cancelled) leaves "Query User" Block rules for ovms.exe, which beat any Allow.
-  Say "4) firewall: OVMS from WSL only (it listens on the WSL adapter, never on the LAN)"
+  # OVMS listens on every address (start-ovms.ps1); these two rules are what let anyone in: WSL's adapter
+  # (the agent in minikube) and the Pi (the bot's daily backup check, scripts/gsbot/backup_check.py).
+  # The hand-made relay from before (a netsh portproxy on 8765 and its rule) would hold the port: removed.
+  Say "4) firewall: OVMS from WSL and the Pi ($PiHost) only"
   $fwCmd = "Get-NetFirewallRule -Name '*Query User*ovms.exe' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; " +
-           "Remove-NetFirewallRule -DisplayName 'NPU agent OVMS (WSL)' -ErrorAction SilentlyContinue; " +
+           "Remove-NetFirewallRule -DisplayName 'NPU agent OVMS (WSL)', 'NPU agent OVMS (Pi)', 'NPU agent OVMS (Pi backup check)' -ErrorAction SilentlyContinue; " +
            "New-NetFirewallRule -DisplayName 'NPU agent OVMS (WSL)' -Direction Inbound -Protocol TCP -LocalPort 8765 " +
-           "-Program '$ovmsExe' -InterfaceAlias (Get-NetAdapter -IncludeHidden | Where-Object Name -like 'vEthernet (WSL*').Name -Action Allow"
+           "-Program '$ovmsExe' -InterfaceAlias (Get-NetAdapter -IncludeHidden | Where-Object Name -like 'vEthernet (WSL*').Name -Action Allow; " +
+           "New-NetFirewallRule -DisplayName 'NPU agent OVMS (Pi)' -Direction Inbound -Protocol TCP -LocalPort 8765 " +
+           "-Program '$ovmsExe' -RemoteAddress $PiHost -Action Allow; " +
+           "@(netsh interface portproxy show v4tov4) -match '^\S+\s+8765\s' | ForEach-Object { " +
+           "netsh interface portproxy delete v4tov4 listenaddress=`$((`$_ -split '\s+')[0]) listenport=8765 }"
   $blocked = @(Get-NetFirewallRule -Name "*Query User*ovms.exe" -ErrorAction SilentlyContinue | Where-Object Action -eq Block)
-  $allowed = Get-NetFirewallRule -DisplayName "NPU agent OVMS (WSL)" -ErrorAction SilentlyContinue
-  if ($allowed -and -not $blocked) { Ok "rule exists" }
-  elseif ($isAdmin) { Invoke-Expression $fwCmd | Out-Null; Ok "rule 'NPU agent OVMS (WSL)' added$(if ($blocked) { ', Windows''s ovms.exe block rules removed' })" }
+  $allowed = (Get-NetFirewallRule -DisplayName "NPU agent OVMS (WSL)" -ErrorAction SilentlyContinue) -and
+             (Get-NetFirewallRule -DisplayName "NPU agent OVMS (Pi)" -ErrorAction SilentlyContinue)
+  $relay = @(netsh interface portproxy show v4tov4 2>$null) -match '^\S+\s+8765\s'
+  if ($allowed -and -not $blocked -and -not $relay) { Ok "rules exist" }
+  elseif ($isAdmin) { Invoke-Expression $fwCmd | Out-Null; Ok "rules 'NPU agent OVMS (WSL)' and 'NPU agent OVMS (Pi)' added$(if ($blocked) { ', Windows''s ovms.exe block rules removed' })" }
   else { Write-Host "! Not elevated: in an Administrator PowerShell run once:`n  $fwCmd" -ForegroundColor Yellow }
   Start-ScheduledTask -TaskName "NPU agent OVMS"
 
@@ -199,7 +208,7 @@ if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
   winget install --id Ollama.Ollama -e --accept-package-agreements --accept-source-agreements
   $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
 }
-# Listen on the network; flash attention + 8-bit KV cache so qwen3:8b at 16k context fits in 8 GB VRAM;
+# Listen on the network; flash attention + 8-bit KV cache so qwen3.5:9b at 24k context fits in 8 GB VRAM;
 # keep the model loaded for 24 h after its last use (Ollama's default is 5 min, so most chats started cold).
 $ollamaEnv = @{ OLLAMA_HOST = "0.0.0.0:11434"; OLLAMA_FLASH_ATTENTION = "1"; OLLAMA_KV_CACHE_TYPE = "q8_0"
                 OLLAMA_KEEP_ALIVE = "24h" }
@@ -291,7 +300,7 @@ if ($LASTEXITCODE) { Die "keep-wsl-running.ps1 couldn't keep WSL running (see ab
 
 Write-Host ""
 Ok "Install finished. Whether the Hermes agent is Ready is in step 8's lines above."
-Write-Host "  - the bot reaches it at http://${LanIp}:8083 (the same address as on Pop!_OS)"
+Write-Host "  - the bot reaches it at http://${LanIp}:8083 (the same address as on Omarchy)"
 Write-Host "  - kagent UI: http://localhost:8082"
 Write-Host "  - add the deploy key printed above on GitHub, so Argo CD keeps Windows equal to main"
 Write-Host "  - keep the PC awake when plugged in: Settings -> System -> Power -> Sleep -> Never"

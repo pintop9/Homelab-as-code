@@ -16,7 +16,11 @@ answers, that is all it does: five tiny HTTP requests, no Docker call, no AI.
 Only when an app doesn't answer does it ask Docker about that one container. It
 counts as frozen only when the container is running, not paused (the stream guard
 pauses some apps while you watch), not restarting, and up longer than FREEZE_GRACE
-seconds (it may still be starting). Jackett also needs the VPN (gluetun) healthy and
+seconds (it may still be starting). In the Pi's first FREEZE_BOOT_QUIET seconds nothing is
+restarted: after the power cut of 2026-12-25 Jellyfin took about 10 minutes to answer. The Pi has
+no clock battery, so its clock jumps at the first time sync and Docker's start time of a container
+that started before it is off by that jump: a container's age is capped at the Pi's uptime, which
+setting the time doesn't change. Jackett also needs the VPN (gluetun) healthy and
 Jackett on its current network, else the VPN guard (vpn.py) owns it. A stopped,
 paused, missing or scheduled container is never touched (autodiag, the scheduler and
 the stream guard own those).
@@ -36,6 +40,7 @@ Env
   FREEZE_TIMEOUT          seconds to wait for an answer (default 10)
   FREEZE_STRIKES          checks in a row without an answer before a restart (default 3)
   FREEZE_GRACE            seconds after a container starts before it's judged (default 300)
+  FREEZE_BOOT_QUIET       seconds after the Pi starts in which nothing is restarted (default 900)
   FREEZE_START_WAIT       seconds to wait for an answer after the restart (default 120)
   FREEZE_COOLDOWN_HOURS   at most one automatic restart per app in this time (default 6)
   FREEZE_MAX_AT_ONCE      more apps frozen together than this = no restarts, one alert (default 2)
@@ -54,6 +59,8 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+
+import statefile
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
@@ -84,6 +91,7 @@ INTERVAL = int(_num("FREEZE_INTERVAL", 120, 30, 3600))
 TIMEOUT = _num("FREEZE_TIMEOUT", 10, 2, 60)
 STRIKES = int(_num("FREEZE_STRIKES", 3, 1, 20))
 GRACE = _num("FREEZE_GRACE", 300, 0, 3600)
+BOOT_QUIET = _num("FREEZE_BOOT_QUIET", 900, 0, 7200)
 START_WAIT = _num("FREEZE_START_WAIT", 120, 10, 600)
 COOLDOWN = _num("FREEZE_COOLDOWN_HOURS", 6, 0.5, 168) * 3600
 MAX_AT_ONCE = int(_num("FREEZE_MAX_AT_ONCE", 2, 1, 10))
@@ -154,15 +162,38 @@ def _started(c: dict) -> float:
         return 0.0
 
 
-def container_view(c: dict | None, now: float) -> dict:
-    """What matters about a container that didn't answer."""
+def uptime() -> float | None:
+    """Seconds since the Pi started, on a clock that setting the time doesn't change (None: unknown)."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return None
+
+
+def host_uptime(name: str) -> float | None:
+    """uptime() for a container on this Pi; None for one on the media PC, whose start isn't the Pi's."""
+    import media_host
+    return None if media_host.on_media(name) else uptime()
+
+
+def container_view(c: dict | None, now: float, up: float | None = None) -> dict:
+    """What matters about a container that didn't answer. up: the Pi's uptime(), if known.
+    Docker's StartedAt is a time of day: a container started before the first time sync after a
+    power cut looks as old as the clock's jump. It can't be older than the Pi's uptime, so the
+    age is capped there."""
     if not c:
         return {"exists": False}
     if c.get("_unknown"):
         return {"exists": True, "unknown": True}
     st = c.get("State") or {}
-    return {"exists": True, "running": bool(st.get("Running")), "paused": bool(st.get("Paused")),
-            "restarting": bool(st.get("Restarting")), "age": now - _started(c) if _started(c) else 1e9}
+    age = now - _started(c) if _started(c) else 1e9
+    if up is not None:
+        age = min(age, up)
+    view = {"exists": True, "running": bool(st.get("Running")), "paused": bool(st.get("Paused")),
+            "restarting": bool(st.get("Restarting")), "age": age}
+    if up is not None:
+        view["uptime"] = up
+    return view
 
 
 def vpn_ok_for(c: dict | None) -> bool:
@@ -195,6 +226,8 @@ def frozen_reason(view: dict, vpn_ok: bool = True) -> str:
         return "paused"           # the stream guard paused it on purpose
     if view.get("age", 1e9) < GRACE:
         return "starting"
+    if view.get("uptime", 1e9) < BOOT_QUIET:
+        return "Pi just started"   # after a power cut everything starts at once: give it time
     if not vpn_ok:
         return "vpn"
     return ""
@@ -267,10 +300,11 @@ def _load() -> dict:
 
 
 def _save(state: dict) -> None:
+    # "last" (the time of the last look) only matters while an app has strikes: with none,
+    # a stale one resets nothing, so a quiet round leaves the file alone
+    quiet = not (state.get("strikes") or state.get("since"))
     try:
-        with open(f"{STATE_FILE}.tmp", "w") as f:
-            json.dump(state, f)
-        os.replace(f"{STATE_FILE}.tmp", STATE_FILE)
+        statefile.write_json(STATE_FILE, state, ignore=("last",) if quiet else ())
     except OSError:
         pass
 
@@ -294,7 +328,7 @@ def look(state: dict, now: float) -> dict:
         r = {"answered": answered, "detail": detail, "reason": ""}
         if not answered:
             c = inspect(APPS[app][1])
-            r["reason"] = frozen_reason(container_view(c, now),
+            r["reason"] = frozen_reason(container_view(c, now, host_uptime(APPS[app][1])),
                                         vpn_ok_for(c) if app == "jackett" else True)
         results[app] = r
     return results
@@ -310,7 +344,7 @@ def restart(app: str) -> tuple[bool, bool, str]:
         # another app's restart may have taken minutes: look again right before acting, so an app
         # that recovered meanwhile (say Plex in the middle of a film) is never cut off
         c = inspect(name)
-        reason = frozen_reason(container_view(c, time.time()), vpn_ok_for(c) if app == "jackett" else True)
+        reason = frozen_reason(container_view(c, time.time(), host_uptime(name)), vpn_ok_for(c) if app == "jackett" else True)
         if not reason and probe(app)[0]:
             reason = "answers again"
         if reason:

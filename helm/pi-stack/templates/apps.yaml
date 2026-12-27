@@ -46,6 +46,19 @@ spec:
       volumes:
         {{- $vols | nindent 8 }}
       {{- end }}
+{{- if $app.initScripts }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-init-scripts
+  labels:
+    {{- include "pistack.labels" $ | nindent 4 }}
+data:
+  # copy of qbittorrent/custom-cont-init.d/10-pool-links.sh (CI checks they match); POOL_LINKS in the app's env
+  10-pool-links.sh: |
+{{ $.Files.Get "files/10-pool-links.sh" | indent 4 }}
+{{- end }}
 {{- if and $app.ports (not $app.hostNetwork) }}
 ---
 apiVersion: v1

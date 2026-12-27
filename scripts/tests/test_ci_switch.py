@@ -1,9 +1,11 @@
 """Tests for scripts/ci_switch.py: when GitHub's runners and Codex's GitHub review count as out or back."""
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location(
@@ -92,6 +94,7 @@ class FakeRepo(cs.Repo):
         self._default_branch = "main"
         self._tmp = tempfile.TemporaryDirectory()
         self.pad_state = Path(self._tmp.name) / "pad-cancelled.json"
+        self.pc_state = Path(self._tmp.name) / "pc-cancelled.json"
 
     def mark_mine(self, *run_ids):
         self._save_pad_cancelled({str(i): "2099-01-01T00:00:00+00:00" for i in run_ids})
@@ -152,6 +155,29 @@ class Reruns(unittest.TestCase):
         r = self.repo([run(5, conclusion="success")], {5: [job(pc, jid=51, conclusion="success")]}, {51: []})
         self.assertEqual(r.rerun_candidates("deferred"), [])
 
+    def test_failed_main_run_that_waits_is_deferred_not_refused(self):
+        """hermes-image fails on main when it couldn't build; a run whose tests failed has no such note."""
+        pc = ["self-hosted", "linux", "pc-ci"]
+        waits, broken = [{"title": cs.DEFERRED_TITLE}, {"message": "not built"}], [{"message": "tests failed"}]
+
+        def main_run(jobs, ann, **kw):
+            kw = {"event": "push", "pr": None, "branch": "main", "sha": "m1", **kw}
+            return self.repo([run(6, **kw)], {6: jobs}, ann)
+
+        for event in ("push", "workflow_dispatch"):
+            r = main_run([job(pc, jid=61, steps=9), job(["ubuntu-latest"], jid=62, conclusion="skipped")],
+                         {61: waits}, event=event)
+            self.assertEqual([x["id"] for x in r.rerun_candidates("deferred")], [6], event)
+            self.assertEqual(r.rerun_candidates("refused"), [], event)
+        for name, r in {
+            "failed for another reason": main_run([job(pc, jid=61, steps=5)], {61: broken}),
+            "one of two failed jobs waits": main_run([job(pc, jid=61), job(pc, jid=62)], {61: waits, 62: broken}),
+            "cancelled": main_run([job(pc, jid=61, conclusion="cancelled")], {61: waits}, conclusion="cancelled"),
+            "a PR": main_run([job(pc, jid=61)], {61: waits}, event="pull_request", pr=7, sha="s1", branch="feat"),
+        }.items():
+            self.assertEqual(r.rerun_candidates("deferred"), [], name)
+            self.assertEqual(r.rerun_candidates("refused"), [], name)
+
 
 class Ticks(unittest.TestCase):
     def test_hosted_goes_off_on_a_refusal(self):
@@ -162,7 +188,9 @@ class Ticks(unittest.TestCase):
         r.hosted_evidence = lambda since: ("blocked", "2026-12-16T11:40:48Z")
         r.rerun_candidates = lambda kind: []
         cs.notify = lambda text, dry=False: None
-        cs.hosted_tick(r, status_only=False)
+        # The production fallback is 72 hours; pin it so this test doesn't expire as the calendar moves.
+        with mock.patch.object(cs, "iso_ago", return_value="2026-12-16T00:00:00Z"):
+            cs.hosted_tick(r, status_only=False)
         self.assertIn(("POST", "actions/variables", {"name": "HOSTED_CI", "value": "off"}), r.writes)
 
     def test_hosted_off_probes_when_due(self):
@@ -330,6 +358,243 @@ class PadSwitch(unittest.TestCase):
         r = self.repo(("off", "2026-12-18T00:00:00Z"), [runner("offline")], [old], {7: [pad_job(PAD)]})
         cs.pad_tick(r, status_only=False)
         self.assertEqual(r.writes, [])
+
+
+class PcSwitch(unittest.TestCase):
+    """PC_CI: with NpuLaptop off, the scripts check goes to the PC's pc-ci runners, not the Pi's one."""
+    PC = ["self-hosted", "linux", cs.PC_LABEL]
+
+    def setUp(self):
+        self.sent = []
+        cs.notify = lambda text, dry=False: self.sent.append(text)
+
+    def repo(self, pc_ci, runners, runs=(), jobs=None, maintenance=""):
+        routes = {"actions/runners": {"runners": list(runners)},
+                  "pulls?state=open": [{"number": 7, "head": {"sha": "s1"}}],
+                  f"actions/workflows/{cs.PAD_WORKFLOW}/runs": {"workflow_runs": list(runs)}}
+        for rid, js in (jobs or {}).items():
+            routes[f"actions/runs/{rid}/jobs"] = {"jobs": js}
+        r = FakeRepo(routes)
+        r.var = lambda name: (maintenance, "2026-12-18T00:00:00Z") if name == "MAINTENANCE" else pc_ci
+        r.wait_completed = lambda run_id, seconds=0: True
+        return r
+
+    def test_nothing_before_the_pc_has_runners(self):
+        r = self.repo(("", ""), [runner("online")])            # only NpuLaptop's
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [])
+
+    def test_dependabots_runners_do_not_count(self):
+        r = self.repo(("", ""), [runner("online", ("self-hosted", "linux", "pc-ci-dep"))])
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [])
+
+    def test_goes_on_when_a_pc_runner_is_online(self):
+        r = self.repo(("", ""), [runner("offline", self.PC), runner("online", self.PC)])
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [("POST", "actions/variables", {"name": "PC_CI", "value": "on"})])
+
+    def test_status_changes_nothing(self):
+        r = self.repo(("", ""), [runner("online", self.PC)])
+        cs.pc_tick(r, status_only=True)
+        self.assertEqual(r.writes, [])
+
+    def test_goes_off_and_moves_a_waiting_check_off_the_pc(self):
+        waiting = dict(run(3, conclusion=None), status="in_progress")
+        r = self.repo(("on", "2026-12-18T00:00:00Z"), [runner("offline", self.PC)], [waiting],
+                      {3: [pad_job(self.PC)]})
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [
+            ("PATCH", "actions/variables/PC_CI", {"name": "PC_CI", "value": "off"}),
+            ("POST", "actions/runs/3/cancel", None),
+            ("POST", "actions/runs/3/rerun", None)])
+        self.assertIn("Started 1", self.sent[-1])
+        self.assertEqual(r.pad_cancelled(), {})                # NpuLaptop's own list is untouched
+
+    def test_maintenance_pc_counts_as_away(self):
+        waiting = dict(run(3, conclusion=None), status="in_progress")
+        r = self.repo(("on", "2026-12-18T00:00:00Z"), [runner("online", self.PC)], [waiting],
+                      {3: [pad_job(self.PC)]}, maintenance="pc,hermes")
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes[0], ("PATCH", "actions/variables/PC_CI", {"name": "PC_CI", "value": "off"}))
+        self.assertIn(("POST", "actions/runs/3/rerun", None), r.writes)
+
+    def test_check_waiting_for_npulaptop_is_not_the_pcs_to_move(self):
+        waiting = dict(run(3, conclusion=None), status="in_progress")
+        r = self.repo(("off", "2026-12-18T00:00:00Z"), [runner("offline", self.PC)], [waiting],
+                      {3: [pad_job(PAD)]})
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [])
+
+    def test_waiting_lists_or_secrets_job_is_moved_too(self):
+        for name in ("secrets", "lists"):
+            waiting = dict(run(3, conclusion=None), status="in_progress")
+            job = dict(pad_job(self.PC), name=name)
+            done = {"name": "scripts", "labels": self.PC, "status": "completed", "conclusion": "success",
+                    "runner_name": "pc-ci-x-1", "id": 91}
+            r = self.repo(("on", "2026-12-18T00:00:00Z"), [runner("offline", self.PC)], [waiting], {3: [done, job]})
+            cs.pc_tick(r, status_only=False)
+            self.assertIn(("POST", "actions/runs/3/cancel", None), r.writes, name)
+            self.assertIn(("POST", "actions/runs/3/rerun", None), r.writes, name)
+
+    def test_npulaptop_still_only_rescues_scripts(self):
+        waiting = dict(run(3, conclusion=None), status="in_progress")
+        r = self.repo(("on", "2026-12-18T00:00:00Z"), [], [waiting], {3: [dict(pad_job(PAD), name="lists")]})
+        self.assertEqual(r.pad_stranded(), [])
+        self.assertEqual([st for _, st in r.pad_stranded(cs.PC_LABEL)], [])    # a pad-ci job isn't the PC's
+
+    def test_lists_and_secrets_follow_the_pc_switch(self):
+        text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pi-checks.yml").read_text()
+        for name in ("secrets", "lists"):
+            body = text.split(f"\n  {name}:\n", 1)[1]
+            line = next(ln for ln in body.splitlines() if ln.strip().startswith("runs-on:"))
+            self.assertIn("vars.PC_CI == 'on' && !contains(vars.MAINTENANCE, 'pc')", line, name)
+            self.assertNotIn("pad-ci", line, name)                 # NpuLaptop takes scripts only
+            self.assertLess(line.index('"pc-ci"'), line.rindex('"pi"'), name)
+            self.assertIn("pc-ci-dep", line, name)                 # Dependabot's PRs as before
+
+    def fallback_repo(self, run_, jobs, minutes_ago, pc_ci=("on", "2026-12-18T00:00:00Z"), online=False):
+        """A checks.yml run waiting for the PC: its helm job queued minutes_ago."""
+        when = (cs.dt.datetime.now(cs.dt.timezone.utc) - cs.dt.timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        routes = {"actions/runners": {"runners": [runner("online" if online else "offline", self.PC)]},
+                  "pulls?state=open": [{"number": 7, "head": {"sha": "s1"}}],
+                  "actions/workflows/checks.yml/runs": {"workflow_runs": [run_]}}
+        routes[f"actions/runs/{run_['id']}/jobs"] = {"jobs": [dict(j, created_at=when) for j in jobs]}
+        r = FakeRepo(routes)
+        r.var = lambda name: ("", "") if name == "MAINTENANCE" else pc_ci
+        r.wait_completed = lambda run_id, seconds=0: True
+        return r
+
+    def test_pc_only_check_waiting_15_minutes_moves_to_the_pi(self):
+        waiting = dict(run(21, conclusion=None), status="queued")
+        helm = dict(pad_job(self.PC, jid=211), name="helm")
+        r = self.fallback_repo(waiting, [helm], minutes_ago=20)
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [
+            ("PATCH", "actions/variables/PC_CI", {"name": "PC_CI", "value": "off"}),
+            ("POST", "actions/runs/21/cancel", None),
+            ("POST", "actions/runs/21/rerun", None)])
+        self.assertIn("Started 1", self.sent[-1])
+
+    def test_pc_only_check_waits_15_minutes_first(self):
+        waiting = dict(run(22, conclusion=None), status="queued")
+        r = self.fallback_repo(waiting, [dict(pad_job(self.PC), name="terraform")], minutes_ago=5,
+                               pc_ci=("off", "2026-12-18T00:00:00Z"))
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [])
+
+    def test_pc_only_check_waits_while_the_pc_is_online(self):
+        waiting = dict(run(23, conclusion=None), status="queued")
+        r = self.fallback_repo(waiting, [dict(pad_job(self.PC), name="helm")], minutes_ago=60, online=True)
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [])
+
+    def test_push_to_main_stays_on_the_pc(self):
+        waiting = dict(run(24, event="push", branch="main", pr=None, conclusion=None), status="queued")
+        r = self.fallback_repo(waiting, [dict(pad_job(self.PC), name="helm")], minutes_ago=60,
+                               pc_ci=("off", "2026-12-18T00:00:00Z"))
+        r._default_branch = "main"
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [])
+
+    def test_pwsh_is_not_moved(self):
+        waiting = dict(run(25, conclusion=None), status="queued")
+        r = self.fallback_repo(waiting, [dict(pad_job(self.PC), name="pwsh")], minutes_ago=60,
+                               pc_ci=("off", "2026-12-18T00:00:00Z"))
+        cs.pc_tick(r, status_only=False)
+        self.assertEqual(r.writes, [])
+
+    def test_pc_only_checks_follow_pc_ci_off_to_the_pi_on_prs(self):
+        wf = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        for f, name in (("checks.yml", "helm"), ("checks.yml", "terraform"), ("bot-check.yml", "compile"), ("checks.yml", "pwsh")):
+            body = (wf / f).read_text().split(f"\n  {name}:\n", 1)[1]
+            line = next(ln for ln in body.splitlines() if ln.strip().startswith("runs-on:"))
+            self.assertIn("pc-ci-dep", line, name)                    # Dependabot's PRs as before
+            if name == "pwsh":                                         # PowerShell is on the PC only
+                self.assertNotIn('"pi"', line)
+                continue
+            self.assertIn("github.event_name == 'pull_request' && vars.PC_CI == 'off'", line, name)
+            self.assertLess(line.index('"pi"'), line.rindex('"pc-ci"'), name)   # the PC stays the default
+            self.assertEqual(cs.PC_FALLBACK[f].count(name), 1)
+
+    def test_the_pis_runner_lets_the_pc_only_checks_in(self):
+        text = (Path(__file__).resolve().parents[1] / "ci" / "install-pi-runner.sh").read_text()
+        hook = text.split("<<'HOOKEOF'", 1)[1].split("\nHOOKEOF", 1)[0]
+        for f in cs.PC_FALLBACK:
+            self.assertIn(f'"$GITHUB_REPOSITORY/.github/workflows/{f}@"*) ;;', hook)
+        self.assertIn('*) echo "Pi runner: refused event', hook)            # still PRs and manual runs only
+
+    def test_workflow_tries_npulaptop_then_the_pc_then_the_pi(self):
+        text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pi-checks.yml").read_text()
+        line = next(ln for ln in text.splitlines() if "runs-on:" in ln and "PC_CI" in ln)
+        self.assertLess(line.index("pad-ci"), line.index('"pc-ci"'))
+        self.assertLess(line.index('"pc-ci"'), line.rindex('"pi"'))
+        self.assertIn("vars.PC_CI == 'on' && !contains(vars.MAINTENANCE, 'pc')", line)
+
+
+class NetworkBlips(unittest.TestCase):
+    """2026-12-26: one connection reset by GitHub ended the run as a failed service."""
+    RESET = 'Get "https://api.github.com/x": read: connection reset by peer'
+
+    def gh(self, *answers, method="GET", waits=(5, 15)):
+        """gh_api() against `gh` answers of (exit code, stdout, stderr); returns (result or error, calls, waits)."""
+        done = [mock.Mock(returncode=rc, stdout=out, stderr=err) for rc, out, err in answers]
+        with mock.patch.object(cs.subprocess, "run", side_effect=done) as run_, \
+                mock.patch.object(cs, "RETRY_WAITS", list(waits)), \
+                mock.patch.object(cs.time, "sleep") as sleep:
+            try:
+                got = cs.gh_api("x", method=method)
+            except cs.GhError as e:
+                got = e
+        return got, run_.call_count, [c.args[0] for c in sleep.call_args_list]
+
+    def test_a_read_is_tried_again(self):
+        self.assertEqual(self.gh((1, "", self.RESET), (0, '{"a": 1}', "")), ({"a": 1}, 2, [5]))
+
+    def test_it_gives_up_when_the_line_stays_down(self):
+        got, calls, waits = self.gh(*[(1, "", self.RESET)] * 3)
+        self.assertIsInstance(got, cs.GhError)
+        self.assertEqual((calls, waits), (3, [5, 15]))
+
+    def test_an_answer_from_github_or_a_write_is_not_repeated(self):
+        self.assertEqual(self.gh((1, "", "gh: Not Found (HTTP 404)"))[1:], (1, []))
+        self.assertEqual(self.gh((1, "", self.RESET), method="PATCH")[1:], (1, []))
+
+    def test_no_line_at_all_is_one_message_not_a_traceback(self):
+        with mock.patch.object(cs, "repo_slug", return_value="o/r"), \
+                mock.patch.object(cs, "gh_api", side_effect=cs.GhError(self.RESET)), \
+                mock.patch("sys.stderr") as err:
+            self.assertEqual(cs.main([]), 1)
+        self.assertIn("can't be reached", "".join(str(c.args[0]) for c in err.write.call_args_list))
+
+
+class Maintenance(unittest.TestCase):
+    WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+
+    def test_words(self):
+        self.assertEqual(cs.maintenance_words("pc, Hermes,,pad"), ["pc", "hermes", "pad"])
+        self.assertEqual(cs.maintenance_words(""), [])
+
+    def test_every_job_on_the_pcs_runners_can_be_paused(self):
+        # a job that can land on pc-ci (not only Dependabot's pc-ci-dep) must be skipped by MAINTENANCE=pc,
+        # or it waits in the queue for a PC that's being reinstalled. Read the job headers as text so this
+        # test needs no YAML package on the runner.
+        missing = []
+        job_re = re.compile(r"(?ms)^  ([A-Za-z0-9_-]+):\n((?:^(?:    |    #|\s*$).*\n?)*)")
+        for f in sorted(self.WORKFLOWS.glob("*.yml")):
+            for name, body in job_re.findall(f.read_text(encoding="utf-8")):
+                runs = re.search(r"(?m)^    runs-on:\s*(.+)$", body)
+                # "pc-ci-dep" is Dependabot's fresh runner, not the PC runner this check is about.
+                if not runs or not re.search(r"(?<![\w-])pc-ci(?![\w-])", runs.group(1)):
+                    continue
+                head = body.split("\n    steps:", 1)[0]
+                if "MAINTENANCE" not in head and not re.search(r"(?m)^    needs:", head):
+                    missing.append(f"{f.name}:{name}")
+        self.assertEqual(missing, [])
+
+    def test_hermes_health_and_pad_listen(self):
+        self.assertIn("'hermes'", (self.WORKFLOWS / "hermes-health.yml").read_text())
+        self.assertIn("MAINTENANCE, 'pad'", (self.WORKFLOWS / "pi-checks.yml").read_text())
 
 
 if __name__ == "__main__":

@@ -13,10 +13,14 @@ popular freeleech torrent on the seedbox is free ratio. /hunt (🏹 Freeleech hu
   • ranks the rest by popularity: most seeders first, then leechers (who you upload to), and
     shows the best HUNT_LIMIT
 It is the normal results list: tap a name to pick it, then 📥. Nothing is grabbed by itself.
+With PT_COOKIE set, the notes also show your PrivTracker account ratio (ratio.py, 📊 /ratio).
 
-Each grab goes to the seedbox only, in category pt-hunt (HUNT_CATEGORY). The seedbox sync treats
-that category as seed-only (SEEDBOX_SEED_ONLY): it's never copied to the Pi, and it leaves the
-seedbox by the PrivTracker clean-up rules once its hit-and-run is done.
+After 📥 the bot asks whether to copy it to the Pi (torrent2's copy question; 🌱 Seed only is the
+first button here). Seed only goes to the seedbox in category pt-hunt (HUNT_CATEGORY). The seedbox
+sync treats that category as seed-only (SEEDBOX_SEED_ONLY): it's never copied to the Pi, and it
+leaves the seedbox by the PrivTracker clean-up rules once its hit-and-run is done. 📥 Copy to the Pi
+sends it like any /dl grab (sb-movies / sb-shows / sb-other, by its PrivTracker category).
+DL_ASK_COPY=off skips the question: every Hunt grab only seeds.
 
 Freeleech can end at any time, and then the rest of a download counts. So the list is checked
 live when you open it, a grab from a list older than HUNT_FRESH_MIN (30) minutes is refused, and
@@ -92,8 +96,11 @@ def search(query: str) -> tuple[list[dict], int, str]:
     return t.merge_results(free, verbose=False), len(seen), ""   # the same torrent from two searches
 
 
+ROOM_MAX_AGE = 3 * 3600   # the sync measures every hour; older than this, it's not running
+
+
 def seedbox_room() -> tuple[float | None, float | None]:
-    """(free bytes, used %) from the seedbox sync's last disk check (at most an hour old),
+    """(free bytes, used %) from the seedbox sync's last disk check (hourly; ignored after ROOM_MAX_AGE),
     (None, None) when it isn't known."""
     try:
         here = os.path.dirname(os.path.abspath(__file__))
@@ -102,9 +109,10 @@ def seedbox_room() -> tuple[float | None, float | None]:
         sync = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sync)
         cfg = sync.Config(t.SEEDBOX_ENV)
-        used = (sync.load_state().get("usage") or {}).get("used")
-        if used is None or cfg.quota_gb <= 0:
-            return None, None
+        usage = sync.load_state().get("usage") or {}
+        used = usage.get("used")
+        if used is None or cfg.quota_gb <= 0 or time.time() - float(usage.get("at") or 0) > ROOM_MAX_AGE:
+            return None, None      # unknown, or old: the sync hasn't measured it lately (stopped?)
         quota = cfg.quota_gb * GB
         return max(0.0, quota - float(used)), float(used) * 100 / quota
     except Exception:  # noqa: BLE001 — the hunt still works without it
@@ -147,9 +155,18 @@ def find() -> dict:
     for r in picks:
         r["seedbox_category"] = HUNT_CATEGORY
         r["checked_at"] = now
-        r["save_path"] = ""
+        r["save_path"] = t._guess_save_path(r)   # where a copy goes if you pick 📥 Copy to the Pi
     return {"picks": picks, "free": len(free), "checked": checked, "too_big": too_big,
-            "no_room": no_room, "room": room, "pct": pct, "newest": newest}
+            "no_room": no_room, "room": room, "pct": pct, "newest": newest, "ratio": ratio_line()}
+
+
+def ratio_line() -> str:
+    """Your PrivTracker account ratio (📊 /ratio), when PT_COOKIE is set and it can be read."""
+    try:
+        import ratio
+        return ratio.hunt_line()
+    except Exception:  # noqa: BLE001 — the hunt still works without it
+        return ""
 
 
 def notes(found: dict) -> list[str]:
@@ -157,8 +174,12 @@ def notes(found: dict) -> list[str]:
              else "PrivTracker freeleech torrent(s) checked")
     head = (f"{found['free']} of {found['checked']} {where}." if found.get("newest")
             else f"{found['free']} {where}.")
-    out = [head + " Grabs only seed on the seedbox (never copied to the Pi) and leave it by the PrivTracker "
-           "clean-up rules."]
+    if t.DL_ASK_COPY:
+        out = [head + " After you pick, I ask: 🌱 seed only on the seedbox (never copied to the Pi), or "
+               "📥 copy to the Pi too. Either way it leaves the seedbox by the PrivTracker clean-up rules."]
+    else:
+        out = [head + " Grabs only seed on the seedbox (never copied to the Pi) and leave it by the "
+               "PrivTracker clean-up rules."]
     skipped = []
     if found["too_big"]:
         skipped.append(f"{found['too_big']} over {HUNT_MAX_GB:g} GB")
@@ -166,6 +187,8 @@ def notes(found: dict) -> list[str]:
         skipped.append(f"{found['no_room']} bigger than the seedbox's free room")
     if skipped:
         out.append("Left out: " + ", ".join(skipped) + ".")
+    if found.get("ratio"):
+        out.append(found["ratio"])
     if found["pct"] is not None:
         out.append(f"Seedbox {found['pct']:.0f}% full ({found['room'] / GB:.0f} GB free).")
     out.append(f"Freeleech can end: grab within {t.HUNT_FRESH_SECONDS // 60} min, or open 🏹 Hunt again.")
@@ -191,7 +214,7 @@ async def _run(msg, context: ContextTypes.DEFAULT_TYPE) -> None:
         await t._edit_msg(msg, f"❌ {html.escape(found['error'])}", parse_mode="HTML")
         return
     if not found["picks"]:
-        why = " ".join(notes(found)[1:2])
+        why = next((n for n in notes(found) if n.startswith("Left out:")), "")
         await t._edit_msg(msg, "🏹 No freeleech worth grabbing on PrivTracker right now"
                                f" ({found['checked']} checked, {found['free']} freeleech)."
                                + (f"\n<i>{html.escape(why)}</i>" if why else "")

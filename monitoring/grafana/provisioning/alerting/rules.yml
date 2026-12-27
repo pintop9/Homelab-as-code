@@ -1,0 +1,316 @@
+# Grafana's alert rules for the Pi, read from VictoriaMetrics. Sent to Telegram by telegram.yml.
+# Only plain number checks live here. Anything with buttons (log, restart, check again), the bot's
+# self-fixing jobs and deploy news stay in the bot (scripts/gsbot). Each rule waits its `for` before
+# it fires, and sends a "back to normal" message when it clears.
+# Every rule: A = the PromQL query, C = the threshold on it. scripts/tests/test_monitoring.py checks them.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: pi
+    folder: Raspberry Pi
+    interval: 1m
+    rules:
+      - uid: pi-disk-full
+        title: Disk almost full
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: '100 * (1 - node_filesystem_avail_bytes{fstype=~"ext4|ntfs3|fuseblk|fuse.mergerfs|btrfs|xfs", mountpoint=~"/|/mnt/.+|/storage(/.+)?"} / node_filesystem_size_bytes{fstype=~"ext4|ntfs3|fuseblk|fuse.mergerfs|btrfs|xfs", mountpoint=~"/|/mnt/.+|/storage(/.+)?"})'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [90]}
+        noDataState: OK
+        execErrState: OK
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          emoji: '💽'
+          summary: 'Disk almost full: {{ $labels.mountpoint }}'
+          description: '{{ $labels.mountpoint }} is {{ humanize $values.A.Value }}% full.'
+        isPaused: false
+      - uid: pi-disk-critical
+        title: Disk nearly out of space
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: '100 * (1 - node_filesystem_avail_bytes{fstype=~"ext4|ntfs3|fuseblk|fuse.mergerfs|btrfs|xfs", mountpoint=~"/|/mnt/.+|/storage(/.+)?"} / node_filesystem_size_bytes{fstype=~"ext4|ntfs3|fuseblk|fuse.mergerfs|btrfs|xfs", mountpoint=~"/|/mnt/.+|/storage(/.+)?"})'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [97]}
+        noDataState: OK
+        execErrState: OK
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          emoji: '🚨'
+          summary: 'Disk nearly out of space: {{ $labels.mountpoint }}'
+          description: '{{ $labels.mountpoint }} is {{ humanize $values.A.Value }}% full. Downloads and app data can fail to save.'
+        isPaused: false
+      - uid: pi-mount-readonly
+        title: Drive went read-only
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: 'node_filesystem_readonly{fstype=~"ext4|ntfs3|fuseblk|fuse.mergerfs|btrfs|xfs", mountpoint=~"/|/mnt/.+|/storage(/.+)?"}'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: OK
+        execErrState: OK
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          emoji: '🔒'
+          summary: 'Drive went read-only: {{ $labels.mountpoint }}'
+          description: '{{ $labels.mountpoint }} ({{ $labels.device }}) can''t be written to. It usually needs a disk check (/diag in the bot).'
+        isPaused: false
+      - uid: pi-hot
+        title: Pi running hot
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: 'max(node_thermal_zone_temp)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [75]}
+        noDataState: OK
+        execErrState: OK
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          emoji: '🔥'
+          summary: 'Pi running hot'
+          description: 'CPU at {{ humanize $values.A.Value }}°C for 5 minutes. The Pi slows itself down from about 80°C.'
+        isPaused: false
+      - uid: pi-low-memory
+        title: Pi low on memory
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: '100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [90]}
+        noDataState: OK
+        execErrState: OK
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          emoji: '🧠'
+          summary: 'Pi low on memory'
+          description: '{{ humanize $values.A.Value }}% of memory in use for 10 minutes. The biggest users are in Grafana''s Containers part, or /top in the bot.'
+        isPaused: false
+      - uid: pi-high-load
+        title: Pi overloaded
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: 'max(node_load5) / count(count by (cpu) (node_cpu_seconds_total{mode="idle"}))'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [1.5]}
+        noDataState: OK
+        execErrState: OK
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          emoji: '🐢'
+          summary: 'Pi overloaded'
+          description: 'Load is {{ humanize $values.A.Value }}× its CPU cores for 10 minutes, so everything on it is slow.'
+        isPaused: false
+      - uid: pi-collector-down
+        title: Monitoring stopped collecting
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: 'up'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        noDataState: Alerting
+        execErrState: Alerting
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          emoji: '📉'
+          summary: 'Monitoring stopped collecting: {{ $labels.job }}'
+          description: 'VictoriaMetrics can''t read {{ $labels.job }}, so the dashboards and these alerts miss its numbers.'
+        isPaused: false
+      - uid: pi-runner-queue-long
+        title: CI jobs waiting too long
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: 'max(pi_ci_job_wait_oldest_seconds)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [1800]}
+        noDataState: OK
+        execErrState: OK
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          emoji: '⏳'
+          summary: 'CI jobs waiting too long'
+          description: 'A job has been waiting {{ humanize $values.A.Value }}s ({{ humanizeDuration $values.A.Value }}) for a runner. Check if runners are offline or busy.'
+        isPaused: false
+      - uid: pi-runner-high-memory
+        title: CI low memory during runner jobs
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              # only while a Pi runner has a job: otherwise this is pi-low-memory again, a second message
+              expr: '(100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) and on() (sum(pi_ci_runner_busy{runner=~"pi-.*"}) > 0)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [85]}
+        noDataState: OK
+        execErrState: OK
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          emoji: '🧠'
+          summary: 'System low on memory during CI jobs'
+          description: 'System memory at {{ humanize $values.A.Value }}% — 5% lower threshold than pi-low-memory so CI jobs get early warning before hitting the 1GB MemoryMax limit.'
+        isPaused: false
+      - uid: pi-runner-offline
+        title: CI runner offline
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model:
+              refId: A
+              expr: 'sum(pi_ci_runner_online)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        noDataState: OK          # no runner list (token unset or not allowed to read runners): the tile says so; exporter down has its own alert
+        execErrState: OK
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          emoji: '🔴'
+          summary: 'CI runner offline'
+          description: 'No self-hosted runners are online. Jobs will queue until a runner connects.'
+        isPaused: false
+
+# Rules taken out of this file stay in Grafana's database until they're listed here. These sent a
+# second message for something another alert already covers:
+#   pi-ci-exporter-down, pi-seedbox-exporter-down   pi-collector-down above names every scrape job
+#   pi-container-restart-storm                       the bot's autodiag crash-loop message (log, restart)
+deleteRules:
+  - orgId: 1
+    uid: pi-ci-exporter-down
+  - orgId: 1
+    uid: pi-seedbox-exporter-down
+  - orgId: 1
+    uid: pi-container-restart-storm

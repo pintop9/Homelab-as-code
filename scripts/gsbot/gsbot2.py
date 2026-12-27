@@ -33,7 +33,7 @@ from telegram import (
     ReplyKeyboardMarkup,
     Update,
 )
-from telegram.error import NetworkError, TelegramError
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import (
     ApplicationBuilder,
     CallbackQueryHandler,
@@ -72,6 +72,10 @@ def _reload_dotenv() -> None:
 
 _reload_dotenv()
 
+if __name__ == "__main__":
+    import rescue
+    rescue.guard()       # 🛟 a crash while the bot starts opens rescue mode: /fix still answers
+
 import features
 features.apply_env()     # 🎛 /features: switches of the features you turned off, over .env (before the modules read them)
 
@@ -82,6 +86,7 @@ import watchlist as watch
 import downloads_view as dview
 import media_host
 import ready_watch
+import statefile
 import owner_gate
 
 try:
@@ -105,6 +110,9 @@ PLEX_CONTAINER   = _env("PLEX_CONTAINER", "plex")
 # Plex up/down: one `docker inspect` per check. 30 s is quick enough for an alert, and the
 # autodiag job checks every container each minute too.
 PLEX_CHECK_INTERVAL = int(_env("PLEX_CHECK_INTERVAL", "30") or "30")
+# Seconds Plex may be down before "🔴 Plex stopped" goes out: a recreate (deploy, update) takes
+# seconds, and is reported as "♻️ recreated" instead. 0 = alert at the first check that sees it down.
+PLEX_DOWN_GRACE = int(_env("PLEX_DOWN_GRACE", "120") or "120")
 CHECK_INTERVAL      = int(_env("ALERT_CHECK_INTERVAL", "60"))
 # New-video scan: a `find` over the whole library, which on a mergerfs pool costs real CPU
 # (every file is a FUSE call). New videos are only announced after VIDEO_GROUP_QUIET_SECONDS
@@ -216,13 +224,14 @@ HELP_TEXT = (
     "/trackers — private tracker logins\n"
     "/freeleech [name] — PrivTracker freeleech (downloads don't count against your ratio)\n"
     "/hunt — popular PrivTracker freeleech to seed on the seedbox: free upload for your ratio\n"
+    "/ratio — your private tracker ratio: the account's (from the tracker) and the seedbox's share\n"
     "/trtest — check Jackett, qBittorrent and the seedbox"
     "</blockquote>\n"
     "<b>📺 Watch</b>\n"
     "<blockquote expandable>"
     "/watchlist — followed shows · /follow &lt;show&gt; · /unfollow &lt;show&gt; · /checknow\n"
     "/stream — who's watching; downloads slow down meanwhile\n"
-    "/plexcheck — Plex not showing new files?\n"
+    "/mediacheck — Plex or Jellyfin not showing new files?\n"
     "/watchsync — copy watched + resume points between Plex and Jellyfin now\n"
     "/librarysort — puts downloads from outside the bot into Movies/Shows\n"
     "/brokenfiles — videos Plex and Jellyfin can't read\n"
@@ -233,20 +242,21 @@ HELP_TEXT = (
     "<blockquote expandable>"
     "/vpn — VPN status, reconnect · /vpn &lt;country&gt; to switch\n"
     "/dns — is Pi-hole answering and blocking?\n"
-    "/speedtest — home line and VPN · /speedtest device — phone/TV to the Pi"
+    "/speedtest — home line and VPN · device: phone/TV · seedbox: number link"
     "</blockquote>\n"
     "<b>🍓 Pi health</b>\n"
     "<blockquote expandable>"
     "/status — the Pi, and is every service it uses up · /docker — every container: log, errors, restart (/logs too) · /diag\n"
     "/services — every service checked now: containers, apps, PC, seedbox, internet\n"
     "/mounts · /temps · /top — typed only: Status already shows the first two\n"
-    "/fix — errors, log, update, restart, rollback · /fix &lt;what broke&gt; files a bug\n"
+    "/fix — errors, log, update, retry a deploy, restart, rollback · /fix &lt;what broke&gt; files a bug\n"
     "/whatsnew — what the last update brought\n"
     "/updates — safe container updates · /schedule — part-time containers\n"
     "/keys — every key and token, never the values · /apilogs — API calls and errors\n"
     "/ghr — your self-hosted GitHub runners: online, last run, failed step log\n"
+    "/uplink — router, internet, tunnel: state now, past incidents\n"
     "/whatsapp — the WhatsApp bot: connected?, restarts, restart, logs\n"
-    "/features — switch parts of the bot (seedbox, PrivTracker, Hermes…) and CI settings on or off\n"
+    "/features — switch parts of the bot (seedbox, PrivTracker, Hermes…) and CI settings on or off, pause CI on a machine\n"
     "/steps — sudo steps on the Pi that a merge needs: run each with one tap"
     "</blockquote>\n"
     "<b>🤖 Local AI &amp; Hermes</b>\n"
@@ -322,14 +332,10 @@ def load_json(path, default):
 
 def save_json(path, data):
     """Write to a temp file, then swap it in: a power cut mid-write leaves the old file whole
-    (a half-written one reads back as empty, e.g. every alert setting gone)."""
-    tmp = f"{path}.tmp"
+    (a half-written one reads back as empty, e.g. every alert setting gone). Skipped when the
+    file already holds exactly this (most alert rounds change nothing: statefile.py)."""
     try:
-        with open(tmp, "w") as f:
-            json.dump(data, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        statefile.write_json(path, data, indent=2, fsync=True)
     except Exception as e:
         print(f"[save_json] {path}: {e}")
 
@@ -1016,8 +1022,55 @@ def fmt_recent_alerts() -> str:
 # =============================================================
 # 📤 SEND HELPER
 # =============================================================
+# the tag name, then attributes only after a space: one way to match, so no slow backtracking
+_HTML_TAG = re.compile(r"<(/?)([A-Za-z][\w-]*)(?:\s[^<>]*)?>")
+
+
+def _html_cut(line: str, limit: int) -> int:
+    """Where to cut a line longer than limit: not inside a <tag> or an &entity;."""
+    cut = limit
+    if line.rfind("<", 0, cut) > line.rfind(">", 0, cut):
+        cut = line.rfind("<", 0, cut)
+    m = re.search(r"&#?\w*$", line[:cut])
+    if m:
+        cut = m.start()
+    return cut or limit
+
+
+def html_chunks(text: str, limit: int = 3800) -> list:
+    """Telegram HTML cut at line ends into parts Telegram accepts (it refuses text over 4096).
+    A tag still open at a cut is closed there and opened again at the start of the next part."""
+    if len(text) <= limit:
+        return [text]
+    units = []
+    for line in text.split("\n"):
+        while len(line) > limit:
+            cut = _html_cut(line, limit)
+            units.append(line[:cut])
+            line = line[cut:]
+        units.append(line + "\n")
+    units[-1] = units[-1][:-1]
+    chunks, cur, opened, has_text = [], "", [], False
+    for unit in units:
+        shown = _HTML_TAG.sub("", unit).strip()
+        if shown and has_text and len(cur) + len(unit) > limit:
+            chunks.append(cur.rstrip("\n") + "".join(f"</{name}>" for name, _ in reversed(opened)))
+            cur, has_text = "".join(tag for _, tag in opened), False
+        cur += unit
+        has_text = has_text or bool(shown)
+        for m in _HTML_TAG.finditer(unit):
+            name = m.group(2).lower()
+            if not m.group(1):
+                opened.append((name, m.group(0)))
+            elif any(n == name for n, _ in opened):
+                while opened.pop()[0] != name:
+                    pass
+    chunks.append(cur)
+    return chunks
+
+
 async def send_html(target, text: str, reply_markup=None):
-    chunks = [text[i:i + 3800] for i in range(0, len(text), 3800)] or [text]
+    chunks = html_chunks(text)
     for i, chunk in enumerate(chunks):
         await target.reply_text(
             chunk,
@@ -1033,7 +1086,7 @@ async def edit_or_send_html(query, text: str, reply_markup=None):
     If edit fails (stale callback / non-editable message), delete old message
     and send a fresh one so the chat still shows a single active window.
     """
-    chunks = [text[i:i + 3800] for i in range(0, len(text), 3800)] or [text]
+    chunks = html_chunks(text)
 
     if len(chunks) == 1:
         try:
@@ -1045,6 +1098,8 @@ async def edit_or_send_html(query, text: str, reply_markup=None):
             )
             return
         except Exception as e:
+            if "not modified" in str(e).lower():  # 🔄 Refresh with the same output: nothing to do
+                return
             dbg("cb", f"edit_message_text failed, will replace message: {e}")
 
     try:
@@ -1318,10 +1373,30 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if target:
         await send_help(target)
 
+# Seedbox only (torrent.seedbox_only): the lines of HELP_TEXT that speak of a qBittorrent on the Pi,
+# and what stands there instead ("" = the line goes: the command has nothing to work on).
+HELP_SEEDBOX_ONLY = [
+    ("/downloads — Pi and seedbox downloads, Sonarr/Radarr grabs\n",
+     "/downloads — seedbox downloads, Sonarr/Radarr grabs\n"),
+    ("/rename — episode naming and auto-rename\n", ""),
+    ("/trtest — check Jackett, qBittorrent and the seedbox", "/trtest — check Jackett and the seedbox"),
+    ("/stream — who's watching; downloads slow down meanwhile\n", "/stream — who's watching Plex and Jellyfin\n"),
+    ("/librarysort — puts downloads from outside the bot into Movies/Shows\n", ""),
+]
+
+
+def help_text() -> str:
+    text = HELP_TEXT
+    if torrent.seedbox_only():
+        for old, new in HELP_SEEDBOX_ONLY:
+            text = text.replace(old, new)
+    return text
+
+
 def help_chunks(limit: int = 3800) -> list:
-    """HELP_TEXT cut at line ends into parts Telegram accepts (it refuses text over 4096)."""
+    """The help text cut at line ends into parts Telegram accepts (it refuses text over 4096)."""
     chunks, cur = [], ""
-    for line in HELP_TEXT.split("\n"):
+    for line in help_text().split("\n"):
         if cur and len(cur) + len(line) + 1 > limit:
             chunks.append(cur.rstrip("\n"))
             cur = ""
@@ -1430,14 +1505,25 @@ def get_readonly_mounts() -> list:
             out.append(m.group(1))
     return sorted(set(out))
 
-def is_plex_up() -> bool:
+def plex_status() -> tuple[bool | None, str]:
+    """(running, container id). The id changes when the container is recreated (a deploy that
+    changed Plex's definition, safe-update), not when it's only restarted.
+    running is None when the check got no answer (the CLI timed out or said nothing)."""
     if not media_host.on_media(PLEX_CONTAINER):
         import autodiag
-        up = autodiag.container_running(PLEX_CONTAINER)  # Docker socket, no new process
-        if up is not None:
-            return up
-    raw = run_command(f"{media_host.docker_sh(PLEX_CONTAINER)} inspect -f '{{{{.State.Running}}}}' {PLEX_CONTAINER} 2>/dev/null")
-    return raw.strip().lower() == "true"
+        st = autodiag.container_state(PLEX_CONTAINER)  # Docker socket, no new process
+        if st is not None:
+            return st
+    raw = run_command(f"{media_host.docker_sh(PLEX_CONTAINER)} inspect -f "
+                      f"'{{{{.State.Running}}}} {{{{.Id}}}}' {PLEX_CONTAINER} 2>/dev/null")
+    parts = raw.split()
+    if not parts or parts[0].lower() not in ("true", "false"):
+        return None, ""   # no answer: a timeout, the media PC out of reach, or no such container
+    return parts[0].lower() == "true", (parts[1] if len(parts) > 1 else "")
+
+
+def is_plex_up() -> bool:
+    return plex_status()[0] is True
 
 _TRASH_PART = re.compile(r"/\.hermes-trash-\d{8}-")
 # Copies still in progress: the seedbox sync copies into .seedbox-incoming and moves the folder into
@@ -1453,7 +1539,9 @@ def scan_videos() -> dict | None:
     if not paths:
         return {}
     expr = " -o ".join(f"-iname '*{ext}'" for ext in VIDEO_EXTS)
-    cmd = f"find {paths} -type f \\( {expr} \\) -printf '%T@|%p\\n' 2>/dev/null"
+    # low priority (as brokenfiles' scan), inside the wrap so it also applies on the media PC
+    cmd = ("if command -v ionice >/dev/null 2>&1; then I='ionice -c3'; else I=''; fi; "
+           f"nice -n 19 $I find {paths} -type f \\( {expr} \\) -printf '%T@|%p\\n' 2>/dev/null")
     raw = run_command(media_host.wrap(cmd), timeout=max(CMD_TIMEOUT, 120))
     if "[TIMEOUT]" in raw:
         return None
@@ -1481,7 +1569,7 @@ def scan_videos() -> dict | None:
 # =============================================================
 # 🚨 ALERT JOBS
 # =============================================================
-_PLEX_STATE_KEYS = ("plex_up",)   # fast_plex_job's part of alert_state.json; the rest is slow_alert_job's
+_PLEX_STATE_KEYS = ("plex_up", "plex_id", "plex_down_since", "plex_down_alerted")   # fast_plex_job's part of alert_state.json; the rest is slow_alert_job's
 
 
 def save_alert_state(state: dict, mine) -> None:
@@ -1511,11 +1599,16 @@ _last_video_scan = 0.0   # check_videos runs every VIDEO_CHECK_INTERVAL, not eve
 
 async def slow_alert_job(context: ContextTypes.DEFAULT_TYPE):
     try:
-        dbg("job", "slow_alert_job tick — mounts/readonly/disks (+ videos every VIDEO_CHECK_INTERVAL)")
+        dbg("job", "slow_alert_job tick — mounts (+ readonly/disks unless Grafana sends them, + videos every VIDEO_CHECK_INTERVAL)")
         state = load_json(ALERT_STATE_FILE, {})
         # each check runs its commands in a thread with a time limit (run_command), so a
         # dead drive can slow one check down but never freezes the bot
-        checks = [check_mounts, check_readonly, check_disks]
+        checks = [check_mounts]
+        # disk use and read-only drives: Grafana's alert rules send these once its Telegram
+        # settings are filled in and it answers (grafana_alerts.py); until then the bot does
+        import grafana_alerts
+        if not await asyncio.to_thread(grafana_alerts.active):
+            checks += [check_readonly, check_disks]
         global _last_video_scan
         if time.time() - _last_video_scan >= VIDEO_CHECK_INTERVAL - 5:
             _last_video_scan = time.time()
@@ -1553,8 +1646,8 @@ async def availability_alert_job(context: ContextTypes.DEFAULT_TYPE):
 async def send_availability_alerts(context, pending: list, pi_containers: set | None = None) -> list:
     """One message per alert type, with a row of buttons per service still down (log and
     restart for a container, Check again for the rest). Returns the events to try again next
-    round: only when no chat got the message because Telegram couldn't be reached (a chat that
-    got it is never sent it twice). A refused message (blocked bot, bad chat) is not retried."""
+    round: only when no chat got the message because Telegram couldn't be reached or asked to wait
+    (flood limit; a chat that got it is never sent it twice). A refused message (blocked bot, bad chat) is not retried."""
     import availability_alerts as aa
     left = []
     for alert_type in (aa.ALERT_TYPE, aa.PC_ALERT_TYPE):
@@ -1573,7 +1666,9 @@ async def send_availability_alerts(context, pending: list, pi_containers: set | 
                 await context.bot.send_message(chat_id, text, parse_mode="HTML",
                                                disable_web_page_preview=True, reply_markup=kb)
                 delivered = True
-            except NetworkError as e:
+            except (BadRequest, Forbidden) as e:  # BadRequest is a NetworkError in PTB: refused, not unreachable
+                print(f"[AVAIL_ALERT] failed to {chat_id}: {e}")
+            except (NetworkError, RetryAfter) as e:  # incl. TimedOut and the flood limit: try next round
                 network_failed = True
                 print(f"[AVAIL_ALERT] Telegram not reachable for {chat_id}: {e}")
             except TelegramError as e:
@@ -1648,22 +1743,73 @@ async def check_disks(context, state):
             m_state.pop("emergency_ts", None)
         m_state["breached"] = sorted(breached)
 
+def _secs(s: float) -> str:
+    s = int(s)
+    return f"{s}s" if s < 120 else f"{s // 60} min"
+
+
 async def check_plex(context, state):
-    up = await asyncio.to_thread(is_plex_up)
+    """Plex stopped / started alerts. A stop is alerted only once Plex has been down for
+    PLEX_DOWN_GRACE seconds: a deploy that changes Plex's compose definition (or safe-update)
+    recreates the container, which takes it down for a few seconds. Back within
+    the grace with a new container id → one "♻️ recreated for an update" note; back with the same
+    id → it was restarted (crash, restart button, freeze watch) → one "🔄 restarted" alert."""
+    up, cid = await asyncio.to_thread(plex_status)
+    if up is None:
+        # No answer is not "down": skip the round. Only when there's been no answer for the whole
+        # grace is Plex counted as down (the container may be gone, which the CLI can't tell apart).
+        since = state.setdefault("plex_unknown_since", now_ts())
+        if now_ts() - since < PLEX_DOWN_GRACE or state.get("plex_up") is None:
+            return
+        up, cid = False, ""
+    else:
+        state.pop("plex_unknown_since", None)
     prev = state.get("plex_up")
     state["plex_up"] = up
     if prev is None:
+        if up:
+            state["plex_id"] = cid
         return
-    if prev and not up:
-        msg = (f"🔴 <b>PLEX STOPPED</b>\n\n"
-               f"Container <code>{PLEX_CONTAINER}</code> is no longer running.\n\n"
-               f"<i>{now_str()}</i>")
-        await broadcast(context, "plex_down", msg, "Plex stopped")
-    elif not prev and up:
+    now = now_ts()
+    if not up:
+        if prev:   # just went down: start the grace clock
+            state["plex_down_since"] = now
+            state["plex_down_alerted"] = False
+        since = state.get("plex_down_since")
+        if since is None or state.get("plex_down_alerted", True):
+            return   # already alerted (or down since before this version: alerted back then)
+        if now - since >= PLEX_DOWN_GRACE:
+            state["plex_down_alerted"] = True
+            took = f" for {_secs(now - since)}" if PLEX_DOWN_GRACE else ""
+            msg = (f"🔴 <b>PLEX STOPPED</b>\n\n"
+                   f"Container <code>{PLEX_CONTAINER}</code> hasn't been running{took}.\n\n"
+                   f"<i>{now_str()}</i>")
+            await broadcast(context, "plex_down", msg, "Plex stopped")
+        return
+    old_id = state.get("plex_id")
+    state["plex_id"] = cid
+    since = state.pop("plex_down_since", None)
+    alerted = state.pop("plex_down_alerted", True)
+    if prev:
+        return
+    if alerted or since is None:
         msg = (f"🟢 <b>PLEX STARTED</b>\n\n"
                f"Container <code>{PLEX_CONTAINER}</code> is up and running.\n\n"
                f"<i>{now_str()}</i>")
         await broadcast(context, "plex_up", msg, "Plex started")
+    elif old_id and cid and cid != old_id:
+        msg = (f"♻️ <b>PLEX RECREATED</b>\n\n"
+               f"Container <code>{PLEX_CONTAINER}</code> was replaced by a new one (an update: "
+               f"a deploy that changed its settings, or safe-update) and is running "
+               f"again after about {_secs(now - since)}. It may take a few minutes to answer "
+               f"while it updates itself.\n\n<i>{now_str()}</i>")
+        await broadcast(context, "plex_up", msg, "Plex recreated for an update")
+    else:
+        msg = (f"🔄 <b>PLEX RESTARTED</b>\n\n"
+               f"Container <code>{PLEX_CONTAINER}</code> stopped and came back after about "
+               f"{_secs(now - since)} (same container, so not an update: a crash or a restart).\n\n"
+               f"<i>{now_str()}</i>")
+        await broadcast(context, "plex_down", msg, "Plex restarted")
 
 VIDEO_GROUP_QUIET_SECONDS = int(_env("VIDEO_GROUP_QUIET_SECONDS", "600"))
 VIDEO_PENDING_FILE = _env("VIDEO_PENDING_FILE", "video_pending.json")
@@ -1704,11 +1850,23 @@ async def ready_watch_job(context: ContextTypes.DEFAULT_TYPE):
     "Ready to watch" once they list the file (ready_watch.py)."""
     try:
         await asyncio.to_thread(ready_watch.poll_arr)
+    except Exception as e:  # noqa: BLE001 — files already followed are still checked
+        print(f"[ready] history error: {e!r}")
+    try:
         for g in await asyncio.to_thread(ready_watch.step):
             msg, summary = ready_watch.message(g, human_bytes, html.escape, now_str())
             await broadcast(context, "new_video", msg, summary)
     except Exception as e:
         print(f"[ready] job error: {e!r}")
+
+
+def _note_video_scan():
+    """Tell /brokenfiles the scan ran: an unchanged list isn't rewritten, so its file time can't."""
+    try:
+        import brokenfiles
+        brokenfiles.note_video_scan()
+    except Exception as e:  # noqa: BLE001
+        print(f"[videos] brokenfiles note: {e!r}")
 
 
 async def check_videos(context, state):
@@ -1723,6 +1881,7 @@ async def check_videos(context, state):
     previous = load_json(VIDEO_SNAPSHOT_FILE, None)
     if previous is None:
         save_json(VIDEO_SNAPSHOT_FILE, current)
+        _note_video_scan()
         return
     # A library folder that suddenly has no videos at all is unmounted, not emptied:
     # keep its old list, or the whole library would be "new" once the drive is back.
@@ -1740,7 +1899,7 @@ async def check_videos(context, state):
     for p in sorted(set(current) - set(previous)):
         if _rn is not None and not _rn.should_announce(p):
             continue   # just renamed/organized by /rename, not a new download
-        if ready_watch.ENABLED and ready_watch.is_claimed(p):
+        if ready_watch.ENABLED and await asyncio.to_thread(ready_watch.is_claimed, p):
             continue   # Sonarr/Radarr's import: ready_watch announces it once Plex/Jellyfin list it
         key, title = _video_group(p)
         g = pending.setdefault(key, {"title": title, "files": [], "last": now})
@@ -1748,10 +1907,11 @@ async def check_videos(context, state):
             g["files"].append(p)
         g["last"] = now
     save_json(VIDEO_SNAPSHOT_FILE, current)
+    _note_video_scan()
 
     ready = [k for k, g in pending.items() if now - g["last"] >= VIDEO_GROUP_QUIET_SECONDS]
     if ready:
-        active = _active_download_names()
+        active = await asyncio.to_thread(_active_download_names)
         for k in ready:
             g = pending[k]
             words = _norm_words(g["title"])
@@ -2171,8 +2331,15 @@ def main():
     print(f"   • Plex container  : {PLEX_CONTAINER}")
 
     app = build_app()
+    import freezeguard
+    freezeguard.register(app)     # restarts the bot when its event loop hangs (here, so tgsim never gets it)
     print("Bot is running…")
-    app.run_polling()
+    # -1: wait for the internet as long as it takes. After a power cut the bot starts before the Pi's own
+    # DNS (Pi-hole) does; giving up at once made systemd start it 26 times in two minutes (2026-12-25).
+    try:
+        app.run_polling(bootstrap_retries=-1)
+    finally:
+        freezeguard.stop()
     fixer.maybe_reexec()   # /fix → Restart / Update land here
 
 
@@ -2227,7 +2394,7 @@ def build_app(bot=None):
     import renamer
     renamer.register(app)         # /rename + rn: callbacks (episode naming)
     import mediamounts
-    mediamounts.register(app)     # /plexcheck + mm: callbacks (Plex ↔ mergerfs sync)
+    mediamounts.register(app)     # /mediacheck + mm: callbacks (Plex, Jellyfin ↔ mergerfs sync)
     import vpn
     vpn.register(app)             # /vpn: VPN status, change location, reconnect, leak guard (vp:)
     import dnsguard
@@ -2238,6 +2405,8 @@ def build_app(bot=None):
     seedbox_view.register(app)    # /uploads + ul: callbacks (seedbox → Pi copies, live per file)
     import hunt
     hunt.register(app)            # /hunt: PT freeleech worth seeding (its list uses /dl's dl: buttons)
+    import ratio
+    ratio.register(app)           # /ratio + rto: (private tracker ratio: account + seedbox)
     import scheduler
     scheduler.register(app)       # /schedule + cs: callbacks + job (part-time containers run only in their window)
     import claude_chat
@@ -2251,6 +2420,10 @@ def build_app(bot=None):
     api_log.register(app)         # /apilogs + ak: callbacks
     import keys_view
     keys_view.register(app)       # /keys + ky: callbacks (key inventory: names, fingerprints, ages; never values)
+    import keys_alert
+    keys_alert.register(app)      # daily: a message before a key/token expires or when one stops working
+    import checkup
+    checkup.register(app)         # daily: what the check-up found that is new (no command: one message a day)
     import alerts_view
     alerts_view.register(app, ensure_user=ensure_user, set_alert=set_alert, is_snoozed=is_snoozed,
                          fmt_duration=fmt_duration, alert_types=ALERT_TYPES,
@@ -2279,6 +2452,10 @@ def build_app(bot=None):
     pcpower.register(app)         # /pc + pc: callbacks (which OS the PC runs, reboot into the other)
     import ghrunners
     ghrunners.register(app)       # /ghr + gr: callbacks (self-hosted GitHub runners: online, last job, failed step log)
+    import uplink
+    uplink.register(app)          # /uplink + upk: callbacks (uplink state, incidents and reports, tunnel self-heal, heartbeat)
+    import tunneltrace
+    tunneltrace.register(app)     # no command: records where data gets lost when the tunnel's connections die
     features.register(app)        # /features + ft: callbacks (switch bot features and CI settings on/off)
     import rootsteps
     rootsteps.register(app)       # /steps + rs: callbacks + job (sudo steps on the Pi after your tap)
@@ -2294,6 +2471,8 @@ def build_app(bot=None):
     av_interview.register(app)    # /avsetup: AI interview for the 🎯 My system profile (ax: callbacks)
     import speedtest
     speedtest.register(app)       # /speedtest + spd: callbacks (internet, VPN and device speed tests, on demand only)
+    import seedbox_speed
+    seedbox_speed.register(app)   # sbs: callbacks (/speedtest seedbox: speedtest.net result link that ends in a number)
     import library_sort
     library_sort.register(app)    # /librarysort + ls: callbacks + job (downloads from outside the bot → Movies/Shows)
     import brokenfiles

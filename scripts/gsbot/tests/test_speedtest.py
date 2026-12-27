@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import speedtest
 
-SAMPLE = """meta {"clientIp":"203.0.113.5","asOrganization":"ExampleNet","city":"Frankfurt","country":"DE"}
+SAMPLE = """meta {"clientIp":"203.0.113.5","asOrganization":"Example ISP","city":"Frankfurt","country":"DE"}
 ping 0.004 0.014
 ping 0.001 0.010
 ping 0.001 0.012
@@ -79,7 +79,7 @@ class Script(unittest.TestCase):
 class Parse(unittest.TestCase):
     def test_sample(self):
         r = speedtest.parse(SAMPLE)
-        self.assertEqual(r["meta"]["asOrganization"], "ExampleNet")
+        self.assertEqual(r["meta"]["asOrganization"], "Example ISP")
         self.assertEqual(r["ping_ms"], 9)          # best connect time minus DNS
         self.assertEqual(r["down"], 250.0)         # 100+100+50 Mbit/s side by side
         self.assertEqual(r["up"], 12.0)

@@ -54,10 +54,122 @@ class Duplicates(unittest.TestCase):
         groups = cl.find_duplicates([v(sonarr, 800 * MB), v(loose, 2000 * MB), v(f"{S}/Other/Other.S01E03.mkv")])
         self.assertEqual(len(groups), 1)
         keep, extras = cl.plan_group(groups[0], lambda p: {"app": "sonarr", "file_id": 7} if p == sonarr else None)
-        self.assertEqual(keep["path"], sonarr)            # Sonarr's copy stays, even when smaller
-        self.assertEqual([e["path"] for e in extras], [loose])
+        self.assertEqual(keep["path"], loose)             # the bigger copy stays, also over Sonarr's
+        self.assertEqual([e["path"] for e in extras], [sonarr])
+        same = cl.find_duplicates([v(sonarr, 800 * MB), v(loose, 800 * MB)])[0]
+        keep, _ = cl.plan_group(same, lambda p: {"app": "sonarr", "file_id": 7} if p == sonarr else None)
+        self.assertEqual(keep["path"], sonarr)            # same size: Sonarr's copy stays
         keep, _ = cl.plan_group(cl.find_duplicates([v(sonarr, 800 * MB), v(loose, 2000 * MB)])[0], lambda p: None)
         self.assertEqual(keep["path"], loose)             # nothing tracked: the biggest stays
+
+    def _lib(self, n=1, tracked=lambda p: None, torrents=()):
+        vids = []
+        for i in range(1, n + 1):
+            vids += [v(f"{S}/Show/Season 01/Show - S01E{i:02d}.mkv", 800 * MB),
+                     v(f"{S}/Show.S01.1080p/Show.S01E{i:02d}.1080p.mkv", 2000 * MB)]
+        data = {"videos": vids, "junk": [], "parts": [], "empty": []}
+        with patch("brokenfiles.host_path", side_effect=lambda p: p):
+            return cl.library_pass(data=data, torrents=list(torrents), tracked=tracked, arr_dirs=set())
+
+    def test_bigger_copy_stays_and_sonarrs_smaller_one_goes_through_sonarr(self):
+        lib = self._lib(tracked=lambda p: {"app": "sonarr", "file_id": 3} if "/Season 01/" in p else None)
+        g = lib["dups"][0]
+        self.assertIn("1080p", g["keep"]["path"])
+        self.assertEqual([f["do"] for f in g["extras"]], ["arr"])
+        text, _kb = cl.dup_confirm(lib)
+        self.assertIn("take the kept copy", text)          # says what Sonarr/Radarr do after
+
+    def test_switch_keeps_the_other_copy_and_back(self):
+        lib = self._lib()
+        g = lib["dups"][0]
+        big, small = g["keep"]["path"], g["extras"][0]["path"]
+        self.assertTrue(cl.switch_keeper(g))
+        self.assertEqual((g["keep"]["path"], [f["path"] for f in g["extras"]]), (small, [big]))
+        self.assertEqual(g["extras"][0]["do"], "file")      # the old keeper now has a plan too
+        self.assertEqual(cl.deletable_dups(lib["dups"])[0]["path"], big)
+        cl.switch_keeper(g)
+        self.assertEqual(g["keep"]["path"], big)
+
+    def test_switch_goes_round_three_copies(self):
+        vids = [v(f"{M}/A (2010)/A (2010).mkv", 900 * MB), v(f"{M}/A.2010.720p/A.2010.720p.mkv", 700 * MB),
+                v(f"{M}/A.2010.2160p/A.2010.2160p.mkv", 5000 * MB)]
+        lib = cl.library_pass(data={"videos": vids, "junk": [], "parts": [], "empty": []}, torrents=[],
+                              tracked=lambda p: None, arr_dirs=set())
+        g = lib["dups"][0]
+        seen = []
+        for _ in range(3):
+            seen.append(g["keep"]["path"])
+            self.assertEqual(len(g["extras"]), 2)
+            cl.switch_keeper(g)
+        self.assertEqual(len(set(seen)), 3)
+        self.assertIn("2160p", seen[0])
+        self.assertEqual(g["keep"]["path"], seen[0])
+
+    def test_switch_needs_a_plan_for_the_old_keeper(self):
+        g = {"keep": {"path": "a", "size": 2}, "extras": [{"path": "b", "size": 1, "do": "file"}]}
+        self.assertFalse(cl.switch_keeper(g))
+        self.assertEqual(g["keep"]["path"], "a")
+
+    def test_question_lists_pairs_with_a_switch_button_each(self):
+        lib = self._lib(n=8)
+        text, kb = cl.dup_confirm(lib)
+        data = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("Delete these 8 extra copies? (6.2 GB)", text)
+        self.assertIn("Page 1 of 2", text)
+        self.assertEqual([d for d in data if d.startswith("cln:sw:")], [f"cln:sw:{i}:0" for i in range(6)])
+        self.assertIn("cln:pg:1", data)
+        self.assertNotIn("cln:pg:-1", data)
+        self.assertEqual(data[-2:], ["cln:yes:dup", "cln:x"])
+        text2, kb2 = cl.dup_confirm(lib, 1)
+        data2 = [b.callback_data for row in kb2.inline_keyboard for b in row]
+        self.assertIn("<b>7.</b>", text2)
+        self.assertEqual([d for d in data2 if d.startswith("cln:sw:")], ["cln:sw:6:1", "cln:sw:7:1"])
+        self.assertIn("cln:pg:0", data2)
+        self.assertEqual(cl.dup_confirm(lib, 99)[0], text2)        # past the end: the last page
+
+    def test_question_follows_a_switch(self):
+        lib = self._lib(n=2)
+        cl.switch_keeper(lib["dups"][0])
+        text, _kb = cl.dup_confirm(lib)
+        self.assertIn("(2.7 GB)", text)                       # 2000 MB + 800 MB now
+        self.assertIn("<b>1.</b> keep <b>Show - S01E01.mkv</b>", text)
+
+    def test_no_yes_button_when_only_torrent_copies_are_left(self):
+        torrents = [{"save_path": S, "content_path": f"{S}/Show.S01.1080p"}]
+        lib = self._lib(torrents=torrents)                     # the big copy is in a torrent
+        g = lib["dups"][0]
+        self.assertEqual(g["extras"][0]["do"], "file")         # default: the small loose copy goes
+        cl.switch_keeper(g)                                    # keep the small one: the extra is the torrent's
+        text, kb = cl.dup_confirm(lib)
+        data = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("Nothing would be deleted", text)
+        self.assertNotIn("cln:yes:dup", data)
+        self.assertIsNone(cl._ask("dup", {"lib": lib}))
+
+    def test_taps_switch_and_turn_the_page(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        lib = self._lib(n=8)
+        big = lib["dups"][6]["keep"]["path"]
+
+        def tap(data):
+            q = SimpleNamespace(data=data, answer=AsyncMock(), edit_message_text=AsyncMock(),
+                                message=SimpleNamespace(reply_text=AsyncMock()))
+            ctx = SimpleNamespace(chat_data={"cln": {"lib": lib}})
+            with patch.object(cl, "_owner", return_value=True):
+                asyncio.run(cl.on_callback(SimpleNamespace(callback_query=q), ctx))
+            return q
+        q = tap("cln:pg:1")
+        self.assertIn("Page 2 of 2", q.edit_message_text.call_args.args[0])
+        q = tap("cln:sw:6:1")
+        self.assertNotEqual(lib["dups"][6]["keep"]["path"], big)
+        self.assertIn("Page 2 of 2", q.edit_message_text.call_args.args[0])      # stays on its page
+        q = tap("cln:sw:99:0")                                   # a stale button: nothing switched, no crash
+        q.message.reply_text.assert_not_called()
+        lib["dups"] = []
+        q = tap("cln:pg:0")
+        self.assertIn("/clean", q.edit_message_text.call_args.args[0])
 
     def test_two_tracked_copies_are_left_alone(self):
         data = {"videos": [v(f"{S}/Doctor Who/Season 01/Doctor Who - S01E01.mkv"),
@@ -224,6 +336,7 @@ class FakeSync:
 
 class Cfg:
     arr = {"tv-sonarr": "sonarr"}
+    seed_only = {"pt-hunt", "seed"}
 
 
 class Seedbox(unittest.TestCase):
@@ -237,7 +350,9 @@ class Seedbox(unittest.TestCase):
             {"hash": "pub2", "name": "Pub only here", "tracker": "udp://open.tracker:80", "size": 100, "progress": 0.4},
             {"hash": "arr1", "name": "Pub Sonarr", "tracker": "udp://open.tracker:80", "size": 100, "progress": 1,
              "category": "tv-sonarr"},
-            {"hash": "priv", "name": "Private", "tracker": "https://x", "private": True, "size": 1}],
+            {"hash": "priv", "name": "Private", "tracker": "https://x", "private": True, "size": 1},
+            {"hash": "seed1", "name": "Pub seed only", "tracker": "udp://open.tracker:80", "size": 100,
+             "progress": 1, "category": "seed"}],
             synced={"pub1": {"path": self.tmp.name}, "arr1": {"arr_import": True}})
         self.sb = (self.mod, Cfg(), self.mod)
 
@@ -245,6 +360,13 @@ class Seedbox(unittest.TestCase):
         items = cl.public_list(self.sb)
         self.assertEqual({i["hash"]: i["on_pi"] for i in items}, {"pub1": True, "pub2": False, "arr1": True})
         self.assertIn("3 public torrents", cl.public_text(items))
+
+    def test_a_copy_with_files_left_out_is_on_the_pi(self):
+        """The sync copies only the video of a movie or show (no sample, .nfo): 90 of 120 is all of it."""
+        self.mod.t[1]["size"] = 120
+        self.assertFalse({i["hash"]: i["on_pi"] for i in cl.public_list(self.sb)}["pub1"])
+        self.mod.synced["pub1"]["wanted"] = 90
+        self.assertTrue({i["hash"]: i["on_pi"] for i in cl.public_list(self.sb)}["pub1"])
 
     def test_delete_checks_again(self):
         items = cl.public_list(self.sb)
@@ -256,10 +378,17 @@ class Seedbox(unittest.TestCase):
         self.assertEqual(len(self.mod.logged), 2)
         changed.assert_called_once()
 
+    def test_seed_only_is_never_offered_or_deleted(self):
+        self.assertNotIn("seed1", [i["hash"] for i in cl.public_list(self.sb)])
+        with patch("torrent2._seedbox_changed"):
+            res = cl.delete_public([{"hash": "seed1", "name": "Pub seed only"}], self.sb)
+        self.assertEqual(self.mod.deleted, [])
+        self.assertEqual(res["failed"], [["Pub seed only", "seed only now: kept"]])
+
     def test_tl_list(self):
-        rows = cl.tl_list(self.sb)
+        rows = cl.pt_list(self.sb)
         self.assertEqual([r["hash"] for r in rows], ["tl1"])
-        text = cl.tl_text(rows)
+        text = cl.pt_text(rows)
         self.assertIn("1d 1h", text)
         self.assertIn("ratio 2.50", text)
 

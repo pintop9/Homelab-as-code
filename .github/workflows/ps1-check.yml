@@ -3,12 +3,6 @@
 # Parse every .ps1 with 5.1 itself, and keep them ASCII-only.
 name: PowerShell scripts parse
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  pull_request:
-#    paths:
-#      - "**.ps1"
-#      - .github/workflows/ps1-check.yml
 on:
   workflow_dispatch:   # by hand only, in the public copy
 
@@ -19,9 +13,10 @@ jobs:
   parse:
     # Windows on GitHub's runners, or the PC's Linux runners (PowerShell 7) while GitHub refuses jobs for
     # billing (repo variable HOSTED_CI=off, set by scripts/ci_switch.py on the Pi). There it checks ASCII,
-    # parses with PowerShell 7, flags syntax only PowerShell 7 reads and runs the firmware tests and the
-    # parse test with PowerShell 7; only the parse by Windows PowerShell 5.1 itself waits, and the switch
+    # parses with PowerShell 7, flags syntax only PowerShell 7 reads and runs the firmware, parse and
+    # auto-update tests with PowerShell 7; only the parse by Windows PowerShell 5.1 itself waits, and the switch
     # runs it again once GitHub's runners are back.
+    if: ${{ vars.HOSTED_CI != 'off' || !contains(vars.MAINTENANCE, 'pc') || github.event.pull_request.user.login == 'dependabot[bot]' }}   # MAINTENANCE=pc
     runs-on: ${{ vars.HOSTED_CI != 'off' && 'windows-latest' || (github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]')) }}
     steps:
       - uses: actions/checkout@v7
@@ -47,6 +42,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: .\pc\tests\parse.ps1
+      - name: Windows repo auto-update behavior
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\pc\tests\auto-update.tests.ps1
 
       - name: ASCII only, parse with PowerShell 7, no 7-only syntax (the PC's runner)
         if: runner.os != 'Windows'
@@ -85,6 +84,10 @@ jobs:
         if: runner.os != 'Windows'
         shell: pwsh
         run: ./pc/tests/parse.ps1
+      - name: Windows repo auto-update behavior (PowerShell 7, the PC's runner)
+        if: runner.os != 'Windows'
+        shell: pwsh
+        run: ./pc/tests/auto-update.tests.ps1
 
       - name: Waiting for GitHub's runners (no Windows on the PC)
         if: runner.os != 'Windows'

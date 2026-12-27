@@ -12,9 +12,11 @@ cd "$(dirname "$0")/../.."
 
 WAIT=${SMOKE_WAIT:-240}        # seconds a service gets to come up
 STABLE=${SMOKE_STABLE:-20}     # seconds it must then stay up without restarting
+CT=${SMOKE_CURL_TIMEOUT:-5}     # seconds one check's request may take (sandbox-test.sh: more, emulated)
 # SMOKE_PULL=0 uses images already on the machine (local runs).
 # Own project name, so `down` at the end can only ever remove what this script started.
-C=(docker compose -p pismoke -f docker-compose.yml -f scripts/ci/compose.ci.yml)
+# SMOKE_COMPOSE_EXTRA: one more override file on top (scripts/ci/sandbox-test.sh: memory room for emulation).
+C=(docker compose -p pismoke -f docker-compose.yml -f scripts/ci/compose.ci.yml ${SMOKE_COMPOSE_EXTRA:+-f "$SMOKE_COMPOSE_EXTRA"})
 
 prepare() {
   # Dummy env files from the templates (only on a runner: never overwrite real ones).
@@ -32,7 +34,9 @@ prepare() {
     mountpoint -q "$d" || sudo mount -t tmpfs -o size=64m tmpfs "$d"
     sudo mount --make-shared "$d"
   done
-  for d in /mnt/HDD/appdata /mnt/HDD/downloads /mnt/Giant /storage/shows /storage/movies \
+  # /storage/Giant: Plex mounts /mnt/Giant inside its read-only /storage, so the folder must exist
+  for d in /mnt/HDD/appdata /mnt/HDD/downloads /mnt/Giant /storage/shows /storage/movies /storage/Giant \
+           /mnt/HDD/appdata/grafana /mnt/HDD/appdata/victoriametrics \
            /qbittorrent/appdata /mnt/HDD/appdata/kometa; do
     sudo mkdir -p "$d"
   done
@@ -45,26 +49,38 @@ prepare() {
 # check <service>: 0 when it answers like it should.
 check() {
   case "$1" in
-    plex)         curl -fsS -m 5 http://localhost:32400/identity | grep -q MediaContainer ;;
-    jellyfin)     curl -fsS -m 5 http://localhost:8096/health | grep -q Healthy ;;
-    sonarr)       curl -fsS -m 5 http://localhost:8989/ping | grep -qi ok ;;
-    radarr)       curl -fsS -m 5 http://localhost:7878/ping | grep -qi ok ;;
+    plex)         curl -fsS -m "$CT" http://localhost:32400/identity | grep -q MediaContainer ;;
+    jellyfin)     curl -fsS -m "$CT" http://localhost:8096/health | grep -q Healthy ;;
+    sonarr)       curl -fsS -m "$CT" http://localhost:8989/ping | grep -qi ok ;;
+    radarr)       curl -fsS -m "$CT" http://localhost:7878/ping | grep -qi ok ;;
     bazarr)       http_ok http://localhost:6767/ ;;
     jackett)      http_ok http://localhost:9117/UI/Login ;;
-    flaresolverr) curl -fsS -m 5 http://localhost:8191/ | grep -qi ready ;;
+    flaresolverr) curl -fsS -m "$CT" http://localhost:8191/ | grep -qi ready ;;
     qbittorrent)  http_ok http://localhost:8080/ &&
                   docker exec qbittorrent test -L /shows_downloads &&
                   docker exec qbittorrent test -L /movies_downloads ;;
     pihole)       http_ok http://localhost:8053/admin/ &&
                   docker exec pihole dig +short +time=3 @127.0.0.1 pi.hole >/dev/null ;;
     gluetun)      [ "$(health gluetun)" = healthy ] ;;
+    socket-proxy-ro) [ "$(health "$1")" = healthy ] ;;
+    victoriametrics) curl -fsS -m "$CT" http://127.0.0.1:8428/health | grep -q OK ;;
+    grafana)      curl -fsS -m "$CT" http://127.0.0.1:3000/api/health | grep -q '"database": *"ok"' &&
+                  # login through a curl config on stdin, so the password stays out of `ps`
+                  printf 'user = "admin:%s"\n' "${GRAFANA_ADMIN_PASSWORD:-admin}" |
+                    curl -fsS -m "$CT" -K - "http://127.0.0.1:3000/api/dashboards/uid/pi-overview" |
+                    grep -q '"uid":"pi-overview"' ;;
+    # grep -c reads the whole page: grep -q stops at the first match, and with pipefail curl's write error
+    # then fails a check that found the line (seen when the page comes slowly, emulated)
+    node-exporter) curl -fsS -m "$CT" http://127.0.0.1:9100/metrics | grep -c '^node_cpu_seconds_total' >/dev/null ;;
+    docker-stats) curl -fsS -m 30 http://127.0.0.1:9101/metrics | grep -q '^pi_docker_stats_up 1' ;;
+    ci-runners)   curl -fsS -m 10 http://127.0.0.1:9102/metrics | grep -q '^pi_ci_token_set 0' ;;   # no token on CI
     kagent-db)    docker exec kagent-db pg_isready -U kagent -d kagent >/dev/null &&
                   docker exec kagent-db psql -U kagent -d kagent -tAc \
                     "CREATE EXTENSION IF NOT EXISTS vector; SELECT '[1,2]'::vector" >/dev/null ;;
-    *)            running "$1" ;;      # kometa, watchtower, watchsync: no port, must just stay up
+    *)            running "$1" ;;      # kometa, watchsync: no port, must just stay up
   esac
 }
-http_ok() { local c; c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$1"); [[ $c =~ ^(200|301|302|303|307|401)$ ]]; }
+http_ok() { local c; c=$(curl -s -o /dev/null -m "$CT" -w '%{http_code}' "$1"); [[ $c =~ ^(200|301|302|303|307|401)$ ]]; }
 state()   { docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null; }
 health()  { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$1" 2>/dev/null; }
 health_log(){ docker inspect -f '{{if .State.Health}}{{range .State.Health.Log}}{{.Output}}{{end}}{{end}}' "$1" 2>/dev/null | tail -c 300 | tr '\n' ' '; }
@@ -159,7 +175,8 @@ main() {
     fi
   done
   echo "_gluetun is a stand-in in CI: the VPN connection itself isn't tested._" >> "$summary"
-  "${C[@]}" down -v --remove-orphans >/dev/null 2>&1
+  # every profile: without it `down` leaves the containers it started (each service has a profile)
+  "${C[@]}" --profile '*' down -v --remove-orphans >/dev/null 2>&1
   exit $fail
 }
 

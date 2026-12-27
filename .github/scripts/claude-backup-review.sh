@@ -16,7 +16,8 @@
 #       optional CLAUDE_BIN, CLAUDE_BACKUP_MODEL (sonnet), CLAUDE_BACKUP_TIMEOUT_MIN (15),
 #       CLAUDE_BACKUP_MAX_DIFF_KB (300)
 # Exit: 0 clean review of HEAD_SHA (posted on the PR), 1 findings (posted; listed in CLAUDE_BACKUP_OUT),
-#       2 couldn't review (reason in CLAUDE_BACKUP_OUT). A result is posted once per commit and reused.
+#       2 couldn't review (reason in CLAUDE_BACKUP_OUT). A result is posted once per commit and reused,
+#       also for a later commit with the same changes (pr-diff-id.sh; REVIEW_REUSE=off stops that).
 set -uo pipefail
 
 API="repos/$REPO"
@@ -34,13 +35,23 @@ cant() { printf '%s\n' "$1" > "$OUT"; echo "Claude on the Pi: $1"; exit 2; }
 cli() { env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_BASE_URL -u CLAUDE_CODE_USE_BEDROCK \
             -u CLAUDE_CODE_USE_VERTEX "$@"; }
 
-# ---- an earlier gate run already reviewed this commit ----------------------------------------
+# ---- an earlier gate run already reviewed this commit, or one with the same changes ----------
+# Same changes: pr-diff-id.sh gives both commits the same id (main merged into the PR, the PR's own lines
+# untouched), so that review still covers this commit. REVIEW_REUSE=off: only this exact commit counts.
+diff_id=$(bash "$(dirname "$0")/pr-diff-id.sh" "$HEAD_SHA" 2>/dev/null || true)
 prev=$(gh api --paginate "$API/issues/$PR/comments?per_page=100" \
-  | jq -rs --arg who "$POSTER" --arg m "<!-- $MARK sha=$HEAD_SHA " \
-      '[add // [] | .[] | select(.user.login == $who and (.body | startswith($m)))] | last | .body // ""')
+  | jq -rs --arg who "$POSTER" --arg m "<!-- $MARK " --arg sha "$HEAD_SHA" --arg id "$diff_id" '
+      [add // [] | .[] | select(.user.login == $who and (.body | startswith($m))) | .body
+       | (split("\n")[0] | capture("sha=(?<s>[^ ]+) verdict=(?<v>[a-z]+)( diff=(?<d>[0-9a-f]+))?") // {}) as $h
+       | select($h.s == $sha or ($id != "" and $h.d == $id))] | last // ""')
 if [ -n "$prev" ]; then
-  echo "Claude on the Pi already reviewed ${HEAD_SHA:0:7}; reusing it."
-  if grep -q "^<!-- $MARK sha=$HEAD_SHA verdict=clean -->" <<<"$prev"; then exit 0; fi
+  prev_sha=$(sed -nE "1s/^<!-- $MARK sha=([^ ]+) .*/\1/p" <<<"$prev")
+  if [ "$prev_sha" = "$HEAD_SHA" ]; then
+    echo "Claude on the Pi already reviewed ${HEAD_SHA:0:7}; reusing it."
+  else
+    echo "Claude on the Pi reviewed ${prev_sha:0:7}, and ${HEAD_SHA:0:7} has the same changes (only main merged in); reusing it."
+  fi
+  if grep -qE "^<!-- $MARK sha=[^ ]+ verdict=clean( diff=[0-9a-f]+)? -->" <<<"$prev"; then exit 0; fi
   sed -n '/^- /p' <<<"$prev" > "$OUT"; exit 1
 fi
 
@@ -102,8 +113,13 @@ rc=0
 # a usage limit can come back as an error result with exit 0, so read the answer either way
 is_err=$(jq -r 'if type == "object" then (.is_error // false) else true end' "$work/out.json" 2>/dev/null || echo true)
 if [ "$rc" != 0 ] || [ "$is_err" = true ]; then
-  if cat "$work/out.json" "$work/err.log" 2>/dev/null | grep -qiE 'usage limit|limit reached|hit your limit|rate limit|quota'; then
-    cant "Claude's plan allowance is used up too (the 5-hour or weekly limit)."
+  # older CLIs: "Claude AI usage limit reached|<time>"; newer: "api_error":"usage_limit_reached" with
+  # "You've hit your weekly limit · resets Dec 22, 8pm (Etc/UTC) · out of usage credits"
+  if cat "$work/out.json" "$work/err.log" 2>/dev/null \
+       | grep -qiE 'usage[ _]limit|limit[ _]reached|hit your ([a-z0-9-]+ )?limit|rate[ _]limit|quota|out of (usage )?credits'; then
+    resets=$(jq -r 'if type == "object" then (.result // "" | tostring) else empty end' "$work/out.json" 2>/dev/null \
+               | grep -oiE 'resets [^·|`"]{1,60}' | head -n 1 | sed -E 's/[[:space:]]+$//')
+    cant "Claude's plan allowance is used up too (the 5-hour or weekly limit${resets:+; it $resets})."
   fi
   # only the answer's text and stderr: the result JSON's token counts, costs and ids hold numbers too
   if { jq -r 'if type == "object" then (.result // "" | tostring) else empty end' "$work/out.json" 2>/dev/null \
@@ -133,7 +149,7 @@ if [ "$verdict" = clean ]; then
 else
   head_line="**Claude review on the Pi** of \`${HEAD_SHA:0:7}\`: $(grep -c '^- ' <<<"$findings") possible issue(s)."
 fi
-body="<!-- $MARK sha=$HEAD_SHA verdict=$verdict -->
+body="<!-- $MARK sha=$HEAD_SHA verdict=$verdict${diff_id:+ diff=$diff_id} -->
 $head_line
 
 Codex couldn't review this commit, on GitHub or on the Pi (usage limits), so Claude Code ran on the Pi from your Claude plan ($MODEL). It saw the diff only.

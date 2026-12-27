@@ -101,7 +101,7 @@ def downloads_text(dv, items: list[dict]) -> str:
 
 
 def downloads_report(dv, torrent) -> str:
-    if not torrent.qbit_is_configured():
+    if not torrent.downloads_ready():
         return "⬇️ *Downloads*\n\n_qBittorrent isn't set up in the Telegram bot._"
     try:
         items = dv.fetch_torrents()

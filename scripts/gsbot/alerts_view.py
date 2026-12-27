@@ -61,15 +61,34 @@ GROUPS = [
 ]
 
 
+GRAFANA_KEYS = {"disk_full", "mount_readonly", "hermes_load", "hermes_storage"}
+
+
+def _by_grafana() -> bool:
+    try:
+        import grafana_alerts
+        return grafana_alerts.cached()[0]
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _desc(key: str) -> str:
+    text = _desc_plain(key)
+    if key in GRAFANA_KEYS and _by_grafana():
+        part = "disk use, heat, RAM and load" if key.startswith("hermes_") else "this alert"
+        text += f" · 📈 Grafana sends {part} now (ALERTS_VIA_GRAFANA)"
+    return text
+
+
+def _desc_plain(key: str) -> str:
     th = API.get("disk_thresholds") or []
     paths = API.get("video_paths") or []
     return {
         "disk_full": f"at {', '.join(f'{t}%' for t in th)}, emergency {API.get('disk_emergency', '?')}%",
         "mount_missing": "a drive or pool under /, /mnt, /storage goes away",
         "mount_readonly": "a drive switches to read-only (often a failing disk)",
-        "plex_down": "the Plex container stops",
-        "plex_up": "Plex is back",
+        "plex_down": "Plex stays down, or crashes and restarts",
+        "plex_up": "Plex is back, or was recreated by an update",
         "new_video": "a finished movie/season in " + ", ".join(paths)[:60],
         "hermes_crash": "a container crashes: Hermes looks into it first",
         "hermes_storage": "drive / pool problems: Hermes looks into it first",
@@ -125,6 +144,11 @@ def watchers() -> list[dict]:
         rename_on = bool(renamer.load_settings().get("auto"))
     except Exception:  # noqa: BLE001
         rename_on = _env("RENAME_AUTO", "on").lower() not in ("0", "off", "false", "no")
+    try:      # seedbox only: nothing is renamed, the check doesn't run
+        import torrent2
+        rename_on = rename_on and not torrent2.seedbox_only()
+    except Exception:  # noqa: BLE001
+        pass
     stream_alerts = _env("STREAM_ALERTS", "remote").lower()
     return [
         {"src": "diag", "name": "🩺 Auto-diagnose", "what": "missing drives, stopped containers",
@@ -137,8 +161,8 @@ def watchers() -> list[dict]:
          "every": int(_env("STREAM_CHECK_SECONDS", "30") or 0) if stream_alerts != "off" else 0, "cmd": "/stream"},
         {"src": "downloads", "name": "📡 Download monitor", "what": "stuck or dead downloads",
          "every": int(_env("AI_DL_MONITOR_INTERVAL", "900") or 0), "cmd": "/downloads"},
-        {"src": "plexcheck", "name": "🧩 Plex ↔ pools", "what": "Plex/Jellyfin can't see part of /storage",
-         "every": int(_env("MEDIA_CHECK_INTERVAL", "600") or 0), "cmd": "/plexcheck"},
+        {"src": "plexcheck", "name": "🧩 Media ↔ pools", "what": "Plex or Jellyfin can't see part of /storage",
+         "every": int(_env("MEDIA_CHECK_INTERVAL", "600") or 0), "cmd": "/mediacheck"},
         {"src": "watch", "name": "🔭 Followed shows", "what": "new episodes grabbed, or given up",
          "every": max(5, int(_env("WATCH_POLL_MINUTES", "30") or 30)) * 60, "cmd": "/watchlist"},
         {"src": "rename", "name": "✏️ Auto-rename", "what": "files renamed after a download",
@@ -147,6 +171,8 @@ def watchers() -> list[dict]:
          "every": 86400 if _env("HERMES_BACKUP_URL") else 0, "cmd": "/hermes status"},
         {"src": "wa", "name": "💬 WhatsApp bot", "what": "restarted, frozen (restarts it), stopped, needs linking",
          "every": _wa_every(), "cmd": "/whatsapp"},
+        {"src": "keys", "name": "🔑 Key expiry", "what": "a key or token expires soon, expired, or stopped working",
+         "every": 86400 if _env("KEYS_ALERT", "on").lower() not in ("off", "0", "no", "false") else 0, "cmd": "/keys check"},
         {"src": "updates", "name": "🛟 Safe updates", "what": "container updated, rolled back, still broken, download failed",
          "every": -1, "cmd": "/updates"},
         {"src": "errors", "name": "🐞 Bot errors", "what": "something failed inside the bot",
@@ -233,10 +259,10 @@ def home_kb(chat_id: int) -> InlineKeyboardMarkup:
 
 
 SRC_NAMES = {"sub": "📬 Subscriptions", "diag": "🩺 Auto-diagnose", "vpn": "🛡 VPN", "dns": "🧱 Pi-hole", "stream": "🎬 Streams",
-             "downloads": "📡 Downloads", "plexcheck": "🧩 Plex ↔ pools", "watch": "🔭 Followed shows",
+             "downloads": "📡 Downloads", "plexcheck": "🧩 Media ↔ pools", "watch": "🔭 Followed shows",
              "rename": "✏️ Rename", "errors": "🐞 Errors", "deploy": "🚀 Deploy", "hermes": "🤖 Hermes",
              "updates": "🛟 Updates", "backup": "🧯 Backup Hermes",
-             "wa": "💬 WhatsApp bot"}
+             "wa": "💬 WhatsApp bot", "keys": "🔑 Keys"}
 
 
 def _src_name(src: str) -> str:

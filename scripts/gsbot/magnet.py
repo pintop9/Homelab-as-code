@@ -207,7 +207,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if dest not in DESTINATIONS:
         await q.answer()
         return
-    if not torrent.qbit_is_configured():
+    if not torrent.downloads_ready():
         await q.answer()
         await q.edit_message_text("⚠️ qBittorrent isn't configured (QBIT_URL / QBIT_USER / QBIT_PASS).")
         return

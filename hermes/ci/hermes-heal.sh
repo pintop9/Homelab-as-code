@@ -12,6 +12,7 @@
 #      relay     systemctl --user restart hermes-ollama-relay   (as the user from heal.conf)
 #      redirect  systemctl restart hermes-ollama-redirect
 #      ollama    schtasks.exe /Run /TN "Hermes Ollama"          (Windows, through WSL interop)
+#      host      systemctl restart ollama.service               (native Linux: Ollama runs here)
 #  Answer: one line, "ok <what it did>" or "error <why>". The same fix runs at most once per
 #  HERMES_HEAL_COOLDOWN seconds (600), so a stuck check can't restart a service in a loop.
 #
@@ -32,8 +33,8 @@ word=""
 IFS= read -r -t 5 -n 32 word || true
 word=${word%$'\r'}
 case "$word" in
-  relay|redirect|ollama) ;;
-  *) answer "error unknown request (only relay, redirect, ollama)" ;;
+  relay|redirect|ollama|host) ;;
+  *) answer "error unknown request (only relay, redirect, ollama, host)" ;;
 esac
 
 mkdir -p "$STATE" 2>/dev/null || true
@@ -58,6 +59,12 @@ case "$word" in
       answer "ok restarted hermes-ollama-redirect"
     fi
     answer "error systemctl restart hermes-ollama-redirect failed: $(out <<<"$msg")"
+    ;;
+  host)
+    if msg=$(systemctl restart ollama.service 2>&1); then
+      answer "ok restarted ollama.service"
+    fi
+    answer "error systemctl restart ollama failed: $(out <<<"$msg")"
     ;;
   relay)
     user=$(sed -n 's/^HEAL_USER=\([a-z_][a-z0-9_-]*\)[[:space:]]*$/\1/p' "$CONF" 2>/dev/null | head -n1)

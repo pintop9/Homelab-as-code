@@ -1,5 +1,5 @@
 # The NPU agent's model server: OpenVINO Model Server (OVMS) on Windows, Phi-4-mini on the laptop's NPU.
-# OVMS listens only on Windows's WSL adapter, never on the LAN (npu/start-ovms.ps1). Inside WSL a relay
+# OVMS lets in only Windows's WSL adapter and the Pi, by firewall rules (ovms/start-ovms.ps1). Inside WSL a relay
 # (npu-ovms-relay, wsl/setup.sh) listens on minikube's bridge 192.168.49.1:8765 and forwards to it,
 # so the cluster always finds the model at the same address, as with Ollama in the main Hermes.
 apiVersion: v1

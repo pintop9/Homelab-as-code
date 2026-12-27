@@ -71,6 +71,9 @@ volumeMounts:
     {{- with $v.propagation }}
     mountPropagation: {{ . }}
     {{- end }}
+    {{- if $v.readOnly }}
+    readOnly: true          # compose: :ro
+    {{- end }}
 {{- end }}
 {{- if $app.gpu }}
   - name: {{ $name }}-dri
@@ -85,9 +88,15 @@ volumeMounts:
 {{- if $app.gpu }}
 securityContext:
   privileged: true   # /dev/dri for hardware transcoding (or use the Intel GPU device plugin instead)
-{{- else if not $app.allowPrivilegeEscalation }}
+{{- else if or (not $app.allowPrivilegeEscalation) $app.capDrop }}
 securityContext:
+  {{- if not $app.allowPrivilegeEscalation }}
   allowPrivilegeEscalation: false   # compose: no-new-privileges
+  {{- end }}
+  {{- with $app.capDrop }}
+  capabilities:
+    drop: {{ toJson . }}   # compose: cap_drop
+  {{- end }}
 {{- end }}
 {{- with $app.probe }}
 startupProbe:            # compose: start_period, then 3 failed checks 30s apart before unhealthy

@@ -13,15 +13,6 @@
 # and the runner's hook lets only main's copy of this file run there. It checks out main, never a PR.
 name: issue-first-look
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  issues:
-#    types: [opened]
-#  workflow_dispatch:
-#    inputs:
-#      issue:
-#        description: "Number of an open issue you opened"
-#        required: true
 on:
   workflow_dispatch:   # by hand only, in the public copy
 

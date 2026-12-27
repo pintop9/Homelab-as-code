@@ -84,7 +84,7 @@ class DemoSource:
                              mem=mem)
         containers = [
             c("gluetun", "qmcgaw/gluetun", "network", status="Up 3 days (healthy)",
-              ports="0.0.0.0:8080->8080/tcp, 0.0.0.0:9117->9117/tcp, 0.0.0.0:8191->8191/tcp", mem="38MiB / 256MiB"),
+              ports="0.0.0.0:8080->8080/tcp, 0.0.0.0:9117->9117/tcp, 127.0.0.1:8191->8191/tcp", mem="38MiB / 256MiB"),
             c("pihole", "pihole/pihole:latest", "network", status="Up 3 days (healthy)",
               ports="0.0.0.0:53->53/tcp, 0.0.0.0:53->53/udp, 0.0.0.0:8053->8053/tcp", mem="61MiB / 256MiB"),
             c("cloudflared", "cloudflare/cloudflared", "network", mem="18MiB / 128MiB"),
@@ -98,7 +98,6 @@ class DemoSource:
             c("sonarr", "linuxserver/sonarr", "misc", ports="0.0.0.0:8989->8989/tcp", mem="160MiB / 512MiB"),
             c("radarr", "linuxserver/radarr", "misc", ports="0.0.0.0:7878->7878/tcp", mem="150MiB / 512MiB"),
             c("bazarr", "linuxserver/bazarr", "misc", ports="0.0.0.0:6767->6767/tcp", mem="110MiB / 512MiB"),
-            c("watchtower", "containrrr/watchtower", "misc", mem="12MiB / 64MiB"),
         ]
         services = [
             Service("gsbot.service", "loaded", "active", "running", "GS Telegram bot", custom=True),
@@ -151,7 +150,7 @@ class DemoSource:
             Listener("tcp", "0.0.0.0", 8053, owner="pihole"),
             Listener("tcp", "0.0.0.0", 8080, owner="gluetun"),
             Listener("tcp", "0.0.0.0", 8096, "jellyfin", 2210, "jellyfin"),
-            Listener("tcp", "0.0.0.0", 8191, owner="gluetun"),
+            Listener("tcp", "127.0.0.1", 8191, owner="gluetun"),
             Listener("tcp", "0.0.0.0", 8989, owner="sonarr"),
             Listener("tcp", "0.0.0.0", 9117, owner="gluetun"),
             Listener("tcp", "0.0.0.0", 32400, "Plex Media Server", 1880, "plex"),

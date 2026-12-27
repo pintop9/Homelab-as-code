@@ -16,8 +16,12 @@
 #    3.  Re-deploy containers via docker compose (zero-downtime rolling update),
 #        or, in safe mode, one container at a time with checks and rollback
 #        (scripts/safe-update.sh; see SAFE_UPDATE below)
-#    4.  Prune dangling images, stopped containers, unused volumes
+#    4.  Prune stopped containers (not the compose stack's own), old unused images and build cache, unused networks (volumes only
+#        with PRUNE_VOLUMES); the space it freed goes into the Telegram message
 #    5.  Check & remount any unmounted fstab drives
+#    5b. SD card clean-up (scripts/sd_cleanup.py): old rotated logs and the GitHub runners' diagnostic
+#        logs gzipped into /opt/logs/archive, apt download cache cleared, systemd journal trimmed,
+#        pip caches and old crash reports deleted, the 3 biggest files reported (see SD_CLEANUP below)
 #    6.  Rotate old log files
 #    7.  Send a summary report (to syslog / optional email / optional Telegram)
 # ==============================================================================
@@ -45,17 +49,27 @@ EXCLUDED_UPDATE_SERVICES=("kometa" "pihole")
 #    a time, least critical first and gluetun/cloudflared/pihole last; each one is checked
 #    (running, healthcheck, ports, DNS through Pi-hole, VPN IP, tunnel) and a broken one is put
 #    back on its old image, the run stops there, and you get a Telegram message.
-#    SAFE_UPDATE=ask  (default) asks you when you run this script by hand; the scheduled
-#                     (cron) run has no one to ask, so it updates the old way
+#    SAFE_UPDATE=ask  (default) asks you when you run this script by hand (Enter or no answer in
+#                     2 minutes = safe mode); the scheduled (cron) run has no one to ask: safe mode
 #    SAFE_UPDATE=yes  always safe mode, the cron run too (or run this script with --safe)
-#    SAFE_UPDATE=no   the old way, never ask (or --no-safe)
+#    SAFE_UPDATE=no   the old way (all at once), never ask (or --no-safe)
 SAFE_UPDATE="${SAFE_UPDATE:-ask}"
 # safe-update.sh sits next to this script in the repo
 SAFE_UPDATE_SCRIPT="${SAFE_UPDATE_SCRIPT:-$REPO_DIR/scripts/safe-update.sh}"
 LOG_MAX_LINES=2000          # Truncate log after this many lines
-PRUNE_IMAGES=true           # Remove old/unused Docker images after update
+PRUNE_IMAGES=true           # Remove old/unused Docker images and build cache after update
 PRUNE_IMAGE_MAX_AGE="168h" # Keep only images used in last N hours (7 days)
 PRUNE_VOLUMES=false         # WARNING: enabling this removes unnamed volumes
+
+# ── SD card clean-up (step 5b, scripts/sd_cleanup.py, which reads these from the settings file below):
+#    SD_CLEANUP=on, LOG_ARCHIVE_DAYS=7, LOG_ARCHIVE_DIR=/opt/logs/archive, LOG_ARCHIVE_KEEP_DAYS=0
+#    (0 = keep the archive forever), LOG_ARCHIVE_SOURCES="...", JOURNAL_MAX_SIZE=200M,
+#    RUNNER_DIAG_DIRS="..." (the runners' _diag folders; off = none), SD_CACHES=on (pip caches,
+#    crash reports older than 7 days), SD_BIG_FILES=on (report the 3 biggest files, never deletes).
+#    See what it would do: sudo python3 <repo>/scripts/sd_cleanup.py --dry-run
+SD_CLEANUP_SCRIPT="$REPO_DIR/scripts/sd_cleanup.py"
+SD_LINE=""
+DOCKER_LINE=""
 
 # ── Optional: Email notification (requires mailutils / ssmtp installed)
 ENABLE_EMAIL=false
@@ -114,6 +128,21 @@ ok()   { echo -e "${GREEN}  ✔  $*${NC}"  | tee -a "$LOGFILE"; SUMMARY+=("✔  
 warn() { echo -e "${YELLOW}  ⚠  $*${NC}" | tee -a "$LOGFILE"; SUMMARY+=("⚠  $*"); WARNINGS=$((WARNINGS+1)); }
 err()  { echo -e "${RED}  ✘  $*${NC}"   | tee -a "$LOGFILE"; SUMMARY+=("✘  $*"); ERRORS=$((ERRORS+1)); }
 
+# Bytes used on the filesystem that holds $1 (empty when df can't tell)
+used_bytes() { df -P -B1 "$1" 2>/dev/null | awk 'NR==2 {print $3}' || true; }
+# 1234567 → "1.2 MB" (like sd_cleanup.py's sizes)
+human_bytes() {
+    awk -v b="$1" 'BEGIN { split("B KB MB GB", u, " "); i = 1
+        while (b >= 1024 && i < 4) { b /= 1024; i++ }
+        printf (i <= 2 ? "%.0f %s" : "%.1f %s"), b, u[i] }'
+}
+# Telegram's Markdown: _ * ` [ in plain text (paths) must be escaped, or the message is refused
+md_escape() {
+    local s=$1
+    s=${s//_/\\_}; s=${s//\*/\\*}; s=${s//\`/\\\`}; s=${s//\[/\\[}
+    printf '%s' "$s"
+}
+
 run_cmd() {
     if eval "$@" >> "$LOGFILE" 2>&1; then
         return 0
@@ -143,8 +172,10 @@ case "$SAFE_UPDATE" in
             echo "  Update containers in SAFE MODE? One at a time, each one checked, and a broken"
             echo "  one goes back to its old image (Pi-hole, Gluetun and cloudflared last)."
             answer=""
-            read -r -t 120 -p "  Use safe mode? [y/N] (No in 2 min) " answer || echo ""
-            [[ "$answer" =~ ^[Yy] ]] && SAFE_MODE=true
+            read -r -t 120 -p "  Use safe mode? [Y/n] (Yes in 2 min) " answer || echo ""
+            [[ "$answer" =~ ^[Nn] ]] || SAFE_MODE=true
+        else
+            SAFE_MODE=true   # cron: no one to ask
         fi ;;
 esac
 if $SAFE_MODE && [[ ! -f "$SAFE_UPDATE_SCRIPT" ]]; then
@@ -304,7 +335,22 @@ else
             continue
         fi
 
-        SERVICE_LIST="${SERVICES_TO_UPDATE[*]}"
+        # Only services with a running container (a parked qBittorrent, Kometa outside its hours stay off)
+        mapfile -t RUNNING_SERVICES < <(docker compose -f "$compose_file" ps --services --status running 2>/dev/null || true)
+        RUNNING_TO_UPDATE=()
+        for svc in "${SERVICES_TO_UPDATE[@]}"; do
+            for running in "${RUNNING_SERVICES[@]}"; do
+                [[ "$svc" == "$running" ]] && { RUNNING_TO_UPDATE+=("$svc"); break; }
+            done
+        done
+        SERVICES_TO_UPDATE=("${RUNNING_TO_UPDATE[@]}")
+        if [[ ${#SERVICES_TO_UPDATE[@]} -eq 0 ]]; then
+            warn "No running services to update in $compose_file — skipping"
+            continue
+        fi
+
+        # IFS is newline+tab here: join with spaces so all services are arguments of one command
+        SERVICE_LIST=$(IFS=' '; echo "${SERVICES_TO_UPDATE[*]}")
 
         # Pull latest images for selected services only
         log "  Running: docker compose pull ($compose_file) [services: $SERVICE_LIST]"
@@ -335,11 +381,18 @@ fi
 log "STEP 4 ▸ Docker cleanup"
 
 if command -v docker &>/dev/null; then
+    # What the step frees, from the drive Docker keeps its data on (other writes meanwhile are noise)
+    DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+    [[ -d "$DOCKER_ROOT" ]] || DOCKER_ROOT=/var/lib/docker
+    DOCKER_USED_BEFORE=$(used_bytes "$DOCKER_ROOT")
+    DOCKER_PRUNED=("stopped containers")
 
-    # Remove stopped containers
-    STOPPED=$(docker ps -aq --filter status=exited --filter status=created | wc -l)
+    # Remove stopped containers, but not the stack's own (qBittorrent is parked, Kometa runs at night)
+    # (docker ps has no "label!=" filter, only prune does: count the ones with an empty project label)
+    STOPPED=$(docker ps -a --filter status=exited --filter status=created \
+        --format '{{.Label "com.docker.compose.project"}}' | grep -c '^$' || true)
     if [[ "$STOPPED" -gt 0 ]]; then
-        run_cmd "docker container prune -f"
+        run_cmd "docker container prune -f --filter 'label!=com.docker.compose.project'"
         ok "Docker: removed $STOPPED stopped container(s)"
     else
         ok "Docker: no stopped containers to remove"
@@ -349,6 +402,11 @@ if command -v docker &>/dev/null; then
     if $PRUNE_IMAGES; then
         run_cmd "docker image prune -a -f --filter 'until=${PRUNE_IMAGE_MAX_AGE}'"
         ok "Docker: pruned old/unused images (older than ${PRUNE_IMAGE_MAX_AGE})"
+        # Build cache left by `docker build` / compose builds (unused for that long)
+        if run_cmd "docker builder prune -f --filter 'until=${PRUNE_IMAGE_MAX_AGE}'"; then
+            ok "Docker: pruned build cache (unused for ${PRUNE_IMAGE_MAX_AGE})"
+        fi
+        DOCKER_PRUNED+=("old images" "build cache")
     fi
 
     # Remove unused volumes (optional — disabled by default)
@@ -356,6 +414,7 @@ if command -v docker &>/dev/null; then
         warn "Pruning unused Docker volumes — this is irreversible!"
         run_cmd "docker volume prune -f"
         ok "Docker: unused volumes pruned"
+        DOCKER_PRUNED+=("unused volumes")
     fi
 
     # Remove unused networks
@@ -365,6 +424,13 @@ if command -v docker &>/dev/null; then
     # Disk usage summary
     DOCKER_DISK=$(docker system df 2>/dev/null | tail -n +2 | awk '{print $1, $4}' | paste -sd ', ' || true)
     ok "Docker disk usage: $DOCKER_DISK"
+
+    DOCKER_USED_AFTER=$(used_bytes "$DOCKER_ROOT")
+    if [[ "$DOCKER_USED_BEFORE" =~ ^[0-9]+$ && "$DOCKER_USED_AFTER" =~ ^[0-9]+$ ]]; then
+        DOCKER_FREED=$(( DOCKER_USED_BEFORE > DOCKER_USED_AFTER ? DOCKER_USED_BEFORE - DOCKER_USED_AFTER : 0 ))
+        DOCKER_LINE="Docker: freed $(human_bytes "$DOCKER_FREED") ($(IFS=,; echo "${DOCKER_PRUNED[*]}" | sed 's/,/, /g'))"
+        ok "$DOCKER_LINE"
+    fi
 fi
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -394,6 +460,30 @@ done <<< "$FSTAB_MOUNTS"
 
 if [[ $MOUNT_ERRORS -eq 0 ]]; then
     ok "Drive mounts: all OK ($REMOUNTED remounted)"
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
+# STEP 5b — SD CARD CLEAN-UP (before the disk report, so that shows the result)
+# ──────────────────────────────────────────────────────────────────────────────
+log "STEP 5b ▸ SD card clean-up (old logs → archive, apt cache, journal)"
+
+if ! command -v python3 &>/dev/null; then
+    warn "SD card clean-up skipped: python3 not installed"
+elif [[ ! -f "$SD_CLEANUP_SCRIPT" ]]; then
+    warn "SD card clean-up skipped: $SD_CLEANUP_SCRIPT is missing (update the repo)"
+else
+    set +e
+    SD_OUT=$(PI_MAINTENANCE_SETTINGS="$SETTINGS_FILE" python3 "$SD_CLEANUP_SCRIPT" 2>&1)
+    SD_RC=$?
+    set -e
+    echo "$SD_OUT" >> "$LOGFILE"
+    SD_LINE=$(tail -n 1 <<<"$SD_OUT")
+    if [[ $SD_RC -eq 0 ]]; then
+        ok "$SD_LINE"
+    else
+        warn "SD card clean-up had problems (exit $SD_RC): $SD_LINE (details in $LOGFILE)"
+        SD_LINE="SD card clean-up had problems, see the maintenance log"   # plain text for Telegram
+    fi
 fi
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -491,13 +581,15 @@ Host: \`${HOSTNAME}\`
 Duration: ${DURATION_FMT}
 Errors: ${ERRORS} | Warnings: ${WARNINGS}
 Temp: $(vcgencmd measure_temp 2>/dev/null || echo 'N/A')
-Uptime: $(uptime -p)"
+Uptime: $(uptime -p)${DOCKER_LINE:+
+$(md_escape "$DOCKER_LINE")}${SD_LINE:+
+$(md_escape "$SD_LINE")}"
 
-    curl -s -X POST \
+    curl -s -m 20 -X POST \
         "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
         -d chat_id="${TELEGRAM_CHAT_ID}" \
         -d parse_mode="Markdown" \
-        -d text="${SHORT_REPORT}" >> "$LOGFILE" 2>&1 \
+        --data-urlencode text="${SHORT_REPORT}" >> "$LOGFILE" 2>&1 \
         && log "  Telegram notification sent" \
         || warn "  Telegram notification failed"
 fi

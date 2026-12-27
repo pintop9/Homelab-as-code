@@ -14,7 +14,8 @@
 #       "ran codex" when the CLI answered, for backup-signin-check.sh)
 #       optional CODEX_BIN, CODEX_BACKUP_MODEL, CODEX_BACKUP_TIMEOUT_MIN (15), CODEX_BACKUP_MAX_DIFF_KB (300)
 # Exit: 0 clean review of HEAD_SHA (posted on the PR), 1 findings (posted; listed in CODEX_BACKUP_OUT),
-#       2 couldn't review (reason in CODEX_BACKUP_OUT). A result is posted once per commit and reused.
+#       2 couldn't review (reason in CODEX_BACKUP_OUT). A result is posted once per commit and reused,
+#       also for a later commit with the same changes (pr-diff-id.sh; REVIEW_REUSE=off stops that).
 set -uo pipefail
 
 API="repos/$REPO"
@@ -28,13 +29,23 @@ POSTER="github-actions[bot]"   # the gate's GITHUB_TOKEN; results from anyone el
 SIGNIN_ERR='(api error|status|http)[: ]*401|unauthori[sz]ed|not logged in|logged out|log ?in again|sign ?in again|run /login|please (re)?log ?in|(access|oauth|refresh)[ _]token.{0,40}(expired|invalid|revoked)|token_expired|invalid_grant|authentication_error|invalid api key|could not be refreshed'
 cant() { printf '%s\n' "$1" > "$OUT"; echo "Codex on the Pi: $1"; exit 2; }
 
-# ---- an earlier gate run already reviewed this commit ----------------------------------------
+# ---- an earlier gate run already reviewed this commit, or one with the same changes ----------
+# Same changes: pr-diff-id.sh gives both commits the same id (main merged into the PR, the PR's own lines
+# untouched), so that review still covers this commit. REVIEW_REUSE=off: only this exact commit counts.
+diff_id=$(bash "$(dirname "$0")/pr-diff-id.sh" "$HEAD_SHA" 2>/dev/null || true)
 prev=$(gh api --paginate "$API/issues/$PR/comments?per_page=100" \
-  | jq -rs --arg who "$POSTER" --arg m "<!-- $MARK sha=$HEAD_SHA " \
-      '[add // [] | .[] | select(.user.login == $who and (.body | startswith($m)))] | last | .body // ""')
+  | jq -rs --arg who "$POSTER" --arg m "<!-- $MARK " --arg sha "$HEAD_SHA" --arg id "$diff_id" '
+      [add // [] | .[] | select(.user.login == $who and (.body | startswith($m))) | .body
+       | (split("\n")[0] | capture("sha=(?<s>[^ ]+) verdict=(?<v>[a-z]+)( diff=(?<d>[0-9a-f]+))?") // {}) as $h
+       | select($h.s == $sha or ($id != "" and $h.d == $id))] | last // ""')
 if [ -n "$prev" ]; then
-  echo "Codex on the Pi already reviewed ${HEAD_SHA:0:7}; reusing it."
-  if grep -q "^<!-- $MARK sha=$HEAD_SHA verdict=clean -->" <<<"$prev"; then exit 0; fi
+  prev_sha=$(sed -nE "1s/^<!-- $MARK sha=([^ ]+) .*/\1/p" <<<"$prev")
+  if [ "$prev_sha" = "$HEAD_SHA" ]; then
+    echo "Codex on the Pi already reviewed ${HEAD_SHA:0:7}; reusing it."
+  else
+    echo "Codex on the Pi reviewed ${prev_sha:0:7}, and ${HEAD_SHA:0:7} has the same changes (only main merged in); reusing it."
+  fi
+  if grep -qE "^<!-- $MARK sha=[^ ]+ verdict=clean( diff=[0-9a-f]+)? -->" <<<"$prev"; then exit 0; fi
   sed -n '/^- /p' <<<"$prev" > "$OUT"; exit 1
 fi
 
@@ -93,15 +104,18 @@ args=(exec --ephemeral --skip-git-repo-check --sandbox read-only -c 'approval_po
 [ -z "${CODEX_BACKUP_MODEL:-}" ] || args+=(-m "$CODEX_BACKUP_MODEL")
 echo "Codex on the Pi: reviewing ${HEAD_SHA:0:7} (${size_kb} KB diff)..."
 if ! timeout "${TIMEOUT_MIN}m" "$codex" "${args[@]}" - < "$work/prompt.txt" > "$work/codex.log" 2>&1; then
-  if grep -qiE 'usage limit|rate limit|quota' "$work/codex.log"; then
+  # Codex's own lines only: the log also echoes the prompt, and with it the PR's diff, which can say
+  # "rate limit" or "quota" itself (a gate PR often does) and would hide a lapsed sign-in as a limit
+  grep -vxFf "$work/prompt.txt" "$work/codex.log" > "$work/codex-own.log" || true
+  if grep -qiE 'usage limit|rate limit|quota' "$work/codex-own.log"; then
     cant "Codex's plan allowance is used up too (the 5-hour or weekly limit)."
   fi
-  # only Codex's own error lines: the log also echoes the prompt, and with it the PR's diff
-  if grep -iE '^(\[[^]]*\] *)?(error|fatal)\b' "$work/codex.log" | grep -qiE "$SIGNIN_ERR"; then
+  # and of those, only its error lines
+  if grep -iE '^(\[[^]]*\] *)?(error|fatal)\b' "$work/codex-own.log" | grep -qiE "$SIGNIN_ERR"; then
     [ -z "${BACKUP_SIGNIN_STATE:-}" ] || echo "lapsed codex" >> "$BACKUP_SIGNIN_STATE"
     cant "Codex's sign-in on the Pi has expired (run \`sudo bash scripts/ci/install-gate-codex.sh\` on the Pi)."
   fi
-  cant "the Codex run failed or took over ${TIMEOUT_MIN} min: \`$(tail -c 300 "$work/codex.log" | tr '\n' ' ' | sed 's/`//g')\`"
+  cant "the Codex run failed or took over ${TIMEOUT_MIN} min: \`$(tail -c 300 "$work/codex-own.log" | tr '\n' ' ' | sed 's/`//g')\`"
 fi
 [ -z "${BACKUP_SIGNIN_STATE:-}" ] || echo "ran codex" >> "$BACKUP_SIGNIN_STATE"
 jq -e 'type == "object" and (.verdict == "clean" or .verdict == "issues") and (.findings | type == "array")' \
@@ -120,7 +134,7 @@ if [ "$verdict" = clean ]; then
 else
   head_line="**Codex review on the Pi** of \`${HEAD_SHA:0:7}\`: $(grep -c '^- ' <<<"$findings") possible issue(s)."
 fi
-body="<!-- $MARK sha=$HEAD_SHA verdict=$verdict -->
+body="<!-- $MARK sha=$HEAD_SHA verdict=$verdict${diff_id:+ diff=$diff_id} -->
 $head_line
 
 Codex's GitHub review couldn't do this commit (usage limit or ask budget), so Codex ran on the Pi from the plan's general allowance. It saw the diff only.

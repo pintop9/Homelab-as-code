@@ -41,7 +41,9 @@ fi
 
 mkdir "$LOCK" 2>/dev/null || { say "already running"; exit 0; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/save-backup.XXXXXX") || { rmdir "$LOCK"; exit 1; }
-trap 'rm -rf "$WORK"; rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+trap 'rm -rf "$WORK"; rmdir "$LOCK" 2>/dev/null' EXIT
+# stop on Ctrl-C or a shutdown's TERM (a trap that only cleans up would let the loop go on)
+trap 'exit 1' INT TERM
 
 # every byte as %XX, so any game name survives the trip in a header
 urlencode() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
@@ -55,7 +57,8 @@ http_get() {
 # post FILE PATH-HEADER -> the Pi's JSON answer on stdout; non-zero on failure
 post_file() {
 	if [ "$HTTP" = curl ]; then
-		curl -fsS -m 300 -X POST -H "X-Token: $PI_TOKEN" -H "X-Device: $DEVICE" \
+		# no "Expect: 100-continue": the Pi never answers it, so curl would wait 1 s on every file over 1 MB
+		curl -fsS -m 300 -X POST -H "Expect:" -H "X-Token: $PI_TOKEN" -H "X-Device: $DEVICE" \
 			-H "X-Save-Path: $2" -H "Content-Type: application/octet-stream" \
 			--data-binary "@$1" "$PI_URL/api/saves/upload"
 	else

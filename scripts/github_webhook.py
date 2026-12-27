@@ -5,9 +5,12 @@ A signed push to main runs scripts/pi-deploy.sh within seconds. The same process
 self-healing fallback: every PI_DEPLOY_FALLBACK_SECONDS (default 300, 0 turns it off) it asks
 GitHub for main's commit with one `git ls-remote` and runs the deploy only when the Pi is behind,
 for example after a missed webhook or a power cut. Both paths share one lock, so two deploys
-never overlap, and a commit whose deploy failed is retried at most once an hour. A push that arrives
+never overlap, and a commit whose deploy failed is retried at most once an hour (a deploy that only
+couldn't reach GitHub, exit 4, is retried at the next check instead). A push that arrives
 while a deploy runs is accepted and queued: one more deploy runs as soon as the current one ends
-(several queued pushes need only one, since pi-deploy.sh pulls main's newest commit).
+(several queued pushes need only one, since pi-deploy.sh pulls main's newest commit). A deploy that
+runs longer than PI_DEPLOY_MAX_SECONDS (default 2700) is stopped with everything it started and counts
+as failed, so a hang can't hold up later pushes.
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ import hmac
 import json
 import logging
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -29,33 +33,122 @@ DEPLOY = REPO / "scripts" / "pi-deploy.sh"
 MAX_BODY = 1024 * 1024
 FALLBACK_SECONDS = int(os.environ.get("PI_DEPLOY_FALLBACK_SECONDS", "300") or 0)
 FAILED_RETRY_SECONDS = 3600
+# pi-deploy.sh exits with this when its download from GitHub failed or timed out: nothing was
+# changed and the cause is the line, so the next fallback round tries again
+UNREACHABLE_EXIT = 4
+# the longest a deploy may take (they take 2 minutes at most), and how long a stopped one gets to end
+# by itself before it's killed
+MAX_SECONDS = int(os.environ.get("PI_DEPLOY_MAX_SECONDS", "2700") or 0)
+if MAX_SECONDS <= 0:
+    MAX_SECONDS = 2700
+STOP_GRACE = 20
+OVERRUN_EXIT = 124
 _seen_lock = threading.Lock()
 _deploy_lock = threading.Lock()
 _seen: set[str] = set()
 # delivery that arrived while a deploy ran (guarded by _seen_lock); at most one is kept
 _pending: list[str] = []
-# (commit or "" when not known yet, time) of the last deploy that failed
-_last_failure: list[tuple[str, float]] = []
+# (commit or "" when not known yet, time, seconds to wait before retrying) of the last deploy that failed
+_last_failure: list[tuple] = []
+# where scripts/pi-deploy.sh notes the last commit it fully applied (the same rule as its STATE_DIR)
+APPLIED_FILE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "pi-deploy-applied"
+# the commit whose deploy looked unfinished at the last fallback round, and the last one finished here
+_unfinished_seen: list[str] = []
+_resumed: list[str] = []
+
+
+def session_pids(sid: int) -> list[int]:
+    """Every running process of session sid, its leader first."""
+    pids = []
+    for f in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, _ppid, _pgrp, session = f.read_text(errors="replace").rpartition(")")[2].split()[:4]
+        except (OSError, ValueError):
+            continue
+        if int(session) == sid and state not in ("Z", "X"):
+            pids.append(int(f.parent.name))
+    return sorted(pids, key=lambda p: (p != sid, p))
+
+
+def stop_session(sid: int) -> bool:
+    """End all of session sid: TERM, then KILL after STOP_GRACE. By session, not by process group:
+    `timeout` in pi-deploy.sh gives its command a group of its own. False if something is left."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        deadline = time.monotonic() + STOP_GRACE
+        sent: set[int] = set()
+        while pids := session_pids(sid):
+            if time.monotonic() >= deadline:
+                break
+            for pid in pids:
+                if pid not in sent:
+                    sent.add(pid)
+                    try:
+                        os.kill(pid, sig)
+                    except OSError:
+                        pass  # gone meanwhile, or root's (sudo)
+            time.sleep(0.1)
+        else:
+            return True
+    return False
+
+
+def notify_failure(text: str) -> None:
+    """Telegram to the owner with the bot's own .env, like fail() in pi-deploy.sh: the same failure
+    once, and again after 6 h. It shares that script's note, so its "works again" follows."""
+    note = APPLIED_FILE.with_name("pi-deploy-last-error")
+    sig = hashlib.md5(text.encode()).hexdigest()[:16]
+    try:
+        last = note.read_text().split()
+        if last[0] == sig and time.time() - int(last[1]) <= 21600:
+            return
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        env: dict[str, str] = {}
+        for line in (REPO / "scripts" / "gsbot" / ".env").read_text().splitlines():
+            key, _, value = line.partition("=")
+            env.setdefault(key, value.strip(" \"'\r"))
+        token, chat = env.get("TELEGRAM_BOT_TOKEN"), env.get("TELEGRAM_ALLOWED_USER_ID")
+        if token and chat:
+            subprocess.run(["curl", "-s", "-m", "15", f"https://api.telegram.org/bot{token}/sendMessage",
+                            "--data-urlencode", f"chat_id={chat}", "--data-urlencode", f"text={text}"],
+                           stdout=subprocess.DEVNULL, timeout=30, check=False)
+        note.write_text(f"{sig} {int(time.time())}\n")
+    except (OSError, subprocess.SubprocessError) as e:
+        # never the exception itself: a timeout's text has the command, and the token with it
+        logging.warning("couldn't tell the owner on Telegram (%s)", type(e).__name__)
 
 
 def run_deploy_script(reason: str) -> int:
     """Run pi-deploy.sh once. The caller holds _deploy_lock. Returns its exit code."""
     logging.info("%s: starting deploy", reason)
+    overran = False
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             ["/bin/bash", str(DEPLOY)],
             cwd=REPO,
             env={**os.environ, "PI_REPO_DIR": str(REPO)},
-            check=False,
+            start_new_session=True,
         )
-        code = result.returncode
+        try:
+            code = proc.wait(timeout=MAX_SECONDS)
+        except subprocess.TimeoutExpired:
+            overran, code = True, OVERRUN_EXIT
+            logging.error("%s: deploy still running after %ss, stopping it", reason, MAX_SECONDS)
+            if not stop_session(proc.pid):
+                logging.error("%s: part of the deploy couldn't be stopped", reason)
+            proc.poll()
     except Exception:
         logging.exception("%s: deploy failed to start", reason)
         code = -1
     logging.info("%s: deploy exited %s", reason, code)
     _last_failure.clear()
     if code != 0:
-        _last_failure.append(("", time.time()))
+        _last_failure.append(("", time.time(), 0 if code == UNREACHABLE_EXIT else FAILED_RETRY_SECONDS))
+    if overran:
+        notify_failure(f"🚀❌ Pi auto-update failed: the deploy hung, so it was stopped after {MAX_SECONDS // 60} min. "
+                       "It's tried again within about an hour, or on the next push.\n"
+                       "Log: journalctl -u pi-github-webhook -n 50")
     return code
 
 
@@ -102,17 +195,61 @@ def local_has(commit: str) -> bool:
         return False
 
 
-def fallback_due(remote: str, head: str, failure: tuple[str, float] | None, now: float) -> bool:
-    """Should the fallback deploy now? Pure, so it is easy to test."""
+def deploy_running() -> bool:
+    """Is a pi-deploy.sh running, started by hand or by the bot?"""
+    for f in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            args = f.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if any(a.endswith(b"pi-deploy.sh") for a in args[:3]):
+            return True
+    return False
+
+
+def unfinished_deploy(head: str) -> bool:
+    """The code is at head, but pi-deploy.sh never noted head as applied: it was cut off after its pull.
+    On 2026-12-25 the Pi lost power during a deploy. The code was already at main, so every round said
+    "up to date", and the new container was never created. A Pi with no note yet is left alone."""
+    try:
+        applied = APPLIED_FILE.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    if len(applied) != 40 or applied == head:
+        return False
+    try:
+        return git("merge-base", "--is-ancestor", applied, head).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def resume_due(remote: str, head: str) -> bool:
+    """Finish a cut-off deploy of head now? Only once it looked unfinished two rounds in a row (one started
+    by hand is unfinished while it runs), with none running, and once per commit: a deploy that ends
+    well but can't write its note must not run again every round."""
+    if remote != head or head in _resumed or not unfinished_deploy(head):
+        _unfinished_seen.clear()
+        return False
+    if _unfinished_seen != [head]:
+        _unfinished_seen[:] = [head]
+        return False
+    return not deploy_running()
+
+
+def fallback_due(remote: str, head: str, failure: tuple | None, now: float) -> bool:
+    """Should the fallback deploy now? Pure, so it is easy to test.
+    failure is (commit, when) or (commit, when, seconds to wait); without the third, an hour."""
     if not remote or remote == head:
         return False
-    if failure and failure[0] == remote and now - failure[1] < FAILED_RETRY_SECONDS:
+    wait = failure[2] if failure and len(failure) > 2 else FAILED_RETRY_SECONDS
+    if failure and failure[0] == remote and now - failure[1] < wait:
         return False
     return True
 
 
 def fallback_check() -> bool:
-    """One fallback round: deploy if the Pi is behind GitHub's main. Returns True if it deployed."""
+    """One fallback round: deploy if the Pi is behind GitHub's main, or if the deploy of the commit it is
+    on was cut off (see unfinished_deploy). Returns True if it deployed."""
     remote = remote_main()
     if not remote:
         return False
@@ -122,16 +259,24 @@ def fallback_check() -> bool:
         return False
     if _last_failure and not _last_failure[0][0]:
         # a deploy just failed: it was for the commit main is on now
-        _last_failure[0] = (remote, _last_failure[0][1])
+        _last_failure[0] = (remote, *_last_failure[0][1:])
     failure = _last_failure[0] if _last_failure else None
-    if not fallback_due(remote, head, failure, time.time()) or local_has(remote):
+    if remote == head:
+        # "" as the Pi's commit: a failure of this commit still waits its hour, the rest is resume_due's
+        if not resume_due(remote, head) or not fallback_due(remote, "", failure, time.time()):
+            return False
+        reason = f"fallback check: the deploy of {head[:7]} was cut off, finishing it"
+    elif not fallback_due(remote, head, failure, time.time()) or local_has(remote):
         return False
+    else:
+        reason = f"fallback check: Pi at {head[:7]}, GitHub main at {remote[:7]}"
     if not _deploy_lock.acquire(blocking=False):
         return False  # a webhook deploy is running; it brings the same commit
     try:
-        run_deploy_script(f"fallback check: Pi at {head[:7]}, GitHub main at {remote[:7]}")
+        if run_deploy_script(reason) == 0 and remote == head:
+            _resumed[:] = [head]
         if _last_failure:
-            _last_failure[0] = (remote, _last_failure[0][1])
+            _last_failure[0] = (remote, *_last_failure[0][1:])
     finally:
         finish_deploys()
     return True

@@ -1,5 +1,12 @@
 # Auto detect text files and perform LF normalization.
-# eol=lf: check out with LF on Windows too. The scripts here run in Linux (the Pi, WSL, Pop!_OS),
+# eol=lf: check out with LF on Windows too. The scripts here run in Linux (the Pi, WSL, Omarchy),
 # often straight from a Windows checkout through /mnt/c, and bash reads a CRLF line as
 # "set: pipefail\r: invalid option". PowerShell reads LF files fine.
 * text=auto eol=lf
+
+# .env.example files: PRs mostly add a setting at the end, so two of them used to conflict there.
+# merge=union keeps the new lines from both sides (git merges here and in .github/scripts/pr-update.py;
+# GitHub's own conflict check may not use it, so pr-update.py also sets it in its clone).
+# It also keeps both lines when both sides change the same setting: pr-update.py checks for that and stops.
+.env.example merge=union
+*.env.example merge=union

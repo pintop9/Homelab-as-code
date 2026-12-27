@@ -13,7 +13,11 @@
 • ⬆️ Update pulls the latest code from GitHub (main, or the test branch where
   fixes land before merge), compiles every .py first, backs up the running
   files, then restarts. If the new code doesn't compile, nothing changes.
-  ⏪ Rollback restores the backup.
+  ⏪ Rollback goes back one update: to the commit the checkout was on before its
+  latest update, whether a merge's deploy or ⬆️ Update made it (the confirm
+  screen shows both commits). Outside a git checkout it restores the backup.
+• 🔁 Retry the deploy (only there when main's newest commit isn't fully applied: rolled back, or cut
+  off halfway) runs scripts/pi-deploy.sh again, health check included.
 • Bug reports go to bug_reports/*.md, and to a GitHub issue when
   GITHUB_TOKEN + GSBOT_GITHUB_REPO are set.
 
@@ -25,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import fcntl
 import glob
 import html
 import json
@@ -43,6 +48,8 @@ from datetime import datetime
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
+
+import freezeguard
 
 try:
     import alert_log as _alert_log
@@ -326,7 +333,189 @@ def apply_update(branch: str) -> tuple[bool, str]:
     return True, f"✅ Updated to <code>{html.escape(build_info())}</code> (backup: {os.path.basename(backup)})"
 
 
+def _state_dir() -> str:
+    """Where scripts/pi-deploy.sh keeps its state (the same rule as its STATE_DIR)."""
+    return os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+
+
+def rollback_target(root: str) -> dict | None:
+    """The commit the checkout was on before its latest update, however that update arrived
+    (a merge deployed by scripts/pi-deploy.sh, or ⬆️ Update here): the newest earlier position of
+    HEAD that is older than where it is now. None when there is none.
+    Until 2026-12-24 ⏪ went to the backup of the last ⬆️ Update tap, which was 254 commits and
+    36 hours back, because deploys after a merge never made a backup."""
+    rc, head = _run(["git", "rev-parse", "HEAD"], root)
+    if rc != 0:
+        return None
+    head = head.strip()
+    rc, out = _run(["git", "reflog", "-200", "--format=%H"], root)
+    if rc != 0:
+        return None
+    seen = set()
+    for sha in out.split():
+        if sha == head or sha in seen:
+            continue
+        seen.add(sha)
+        if _run(["git", "merge-base", "--is-ancestor", sha, head], root)[0] != 0:
+            continue                       # newer or on another branch: that would not be going back
+        _, count = _run(["git", "rev-list", "--count", f"{sha}..{head}"], root)
+        _, was = _run(["git", "log", "-1", "--format=%h %s", sha], root)
+        _, now = _run(["git", "log", "-1", "--format=%h %s", head], root)
+        return {"sha": sha, "head": head, "commits": int(count.strip() or 0) if count.strip().isdigit() else 0,
+                "was": was.strip()[:80], "now": now.strip()[:80]}
+    return None
+
+
+def _hold_deploys(root: str, target: str) -> None:
+    """Tell scripts/pi-deploy.sh the Pi runs target on purpose: main's newest commit is marked as
+    rolled back, so the automatic deploy waits for a newer merge instead of pulling it again within
+    minutes (the mark its own health check uses). Never fails the rollback."""
+    try:
+        rc, main = _run(["git", "rev-parse", f"origin/{MAIN_BRANCH}"], root)
+        d = _state_dir()
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "pi-deploy-applied"), "w") as fh:
+            fh.write(target + "\n")
+        if rc == 0 and main.strip() and main.strip() != target:
+            with open(os.path.join(d, "pi-deploy-rejected"), "w") as fh:
+                fh.write(main.strip() + "\n")
+    except OSError as e:
+        print(f"[fix] couldn't mark the rollback for the deploy: {e}")
+
+
+def _read_state(name: str) -> str:
+    try:
+        with open(os.path.join(_state_dir(), name)) as fh:
+            return fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def _deploy_running(root: str) -> bool:
+    """Does a scripts/pi-deploy.sh hold its lock (on the repo folder itself)?"""
+    try:
+        fd = os.open(root, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)                       # lets go of the lock too
+
+
+def pending_deploy() -> dict | None:
+    """main's newest commit when scripts/pi-deploy.sh hasn't fully applied it: rolled back, or cut off
+    halfway (⬆️ Update after a rollback only brings the code). None when there's nothing to retry, or
+    this Pi never deployed by itself."""
+    root, _ = _repo()
+    applied = _read_state("pi-deploy-applied")
+    if not root or not applied:
+        return None
+    rc, main = _run(["git", "rev-parse", f"origin/{MAIN_BRANCH}"], root)
+    main = main.strip()
+    if rc != 0 or main == applied:
+        return None
+    if _run(["git", "merge-base", "--is-ancestor", applied, main], root)[0] != 0:
+        return None
+    _, what = _run(["git", "log", "-1", "--format=%h %s", main], root)
+    _, was = _run(["git", "log", "-1", "--format=%h %s", applied], root)
+    return {"root": root, "sha": main, "what": what.strip()[:80], "was": was.strip()[:80],
+            "rejected": _read_state("pi-deploy-rejected") == main}
+
+
+def retry_ask() -> tuple[bool, str]:
+    """(can retry, the question for the confirm screen)."""
+    p = pending_deploy()
+    if not p:
+        return False, "✅ Nothing to retry: main's newest commit is fully applied."
+    if _deploy_running(p["root"]):
+        return False, "⏳ A deploy is running right now. You get a message when it ends."
+    why = "It was rolled back." if p["rejected"] else "Its deploy didn't finish."
+    return True, (f"🔁 Deploy main's newest commit again?\n\n"
+                  f"retry: <code>{html.escape(p['what'])}</code>\n"
+                  f"fully applied now: <code>{html.escape(p['was'])}</code>\n\n"
+                  f"<i>{why} This is the full update: code, containers and whatever needs a restart, this bot "
+                  "included. The health check stays on, so it rolls back again if something breaks.</i>")
+
+
+def retry_deploy() -> tuple[bool, str]:
+    """Run scripts/pi-deploy.sh again for the commit it rolled back or didn't finish. It runs as a unit of
+    its own: a deploy restarts the bot, and systemd then kills everything the bot started."""
+    can, text = retry_ask()
+    if not can:
+        return False, text
+    p = pending_deploy()
+    if not p:
+        return False, "✅ Nothing to retry: main's newest commit is fully applied."
+    # without these marks the script tries the commit again, and reports a failure it already sent once
+    held = {}
+    for name in ("pi-deploy-rejected", "pi-deploy-last-error"):
+        held[name] = _read_state(name)
+        try:
+            os.remove(os.path.join(_state_dir(), name))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            return False, f"Couldn't clear the rollback mark: {html.escape(str(e))}"
+    cmd = ["env", f"XDG_RUNTIME_DIR=/run/user/{os.getuid()}",
+           "systemd-run", "--user", "--quiet", "--collect", "--unit=pi-deploy-retry", "--nice=10",
+           "-p", "UMask=0022", "-p", "RuntimeMaxSec=2700", f"--working-directory={p['root']}",
+           f"--setenv=PI_REPO_DIR={p['root']}"]
+    if os.environ.get("XDG_STATE_HOME"):
+        cmd.append(f"--setenv=XDG_STATE_HOME={os.environ['XDG_STATE_HOME']}")
+    rc, out = _run([*cmd, "/bin/bash", os.path.join(p["root"], "scripts", "pi-deploy.sh")], p["root"])
+    if rc != 0:
+        for name, value in held.items():
+            if value:
+                with open(os.path.join(_state_dir(), name), "w") as fh:
+                    fh.write(value + "\n")
+        return False, f"❌ Couldn't start the deploy:\n<pre>{html.escape(redact(out)[-600:])}</pre>"
+    return True, (f"🔁 Deploying <code>{html.escape(p['what'])}</code> again. It takes a few minutes, and the bot "
+                  "may restart. You get a message with the result.\n"
+                  "<i>Log: journalctl --user -u pi-deploy-retry</i>")
+
+
+def rollback_ask() -> tuple[bool, str]:
+    """(can roll back, the question for the confirm screen)."""
+    root, _ = _repo()
+    if root:
+        t = rollback_target(root)
+        if not t:
+            return False, "Nothing to go back to: this checkout has no earlier update on record."
+        return True, (f"⏪ Go back <b>{t['commits']} commit(s)</b>, to the code before the last update?\n\n"
+                      f"now: <code>{html.escape(t['now'])}</code>\n"
+                      f"back to: <code>{html.escape(t['was'])}</code>\n\n"
+                      "<i>Only the code changes, then the bot restarts; containers stay as they are. "
+                      "Automatic updates wait for the next merge. ⬆️ Update brings the newest code back.</i>")
+    backups = sorted(glob.glob(os.path.join(BACKUP_DIR, "*")))
+    if not backups:
+        return False, "No backup yet — one is made before every ⬆️ update."
+    return True, f"⏪ Restore the code from <b>{os.path.basename(backups[-1])}</b> and restart?"
+
+
 def rollback() -> tuple[bool, str]:
+    root, _ = _repo()
+    if root:                                # a git checkout: one update back, whoever made that update
+        t = rollback_target(root)
+        if not t:
+            return False, "Nothing to go back to: this checkout has no earlier update on record."
+        rc, out = _run(["git", "status", "--porcelain", "--untracked-files=no"], root)
+        if out.strip():
+            return False, ("Local code changes on the Pi block the rollback:\n"
+                           f"<pre>{html.escape(out[:600])}</pre>Commit or stash them first.")
+        rc, out = _run(["git", "reset", "--hard", t["sha"]], root)
+        if rc != 0:
+            return False, f"git reset failed:\n<pre>{html.escape(out[-600:])}</pre>"
+        _, src_dir = _repo()
+        if os.path.realpath(src_dir) != os.path.realpath(BOT_DIR):   # the bot runs from a copy of the files
+            for f in _bot_files(src_dir):
+                shutil.copy2(f, BOT_DIR)
+        _hold_deploys(root, t["sha"])
+        return True, (f"⏪ Rolled back {t['commits']} commit(s), to <code>{html.escape(t['was'])}</code>. "
+                      "Automatic updates wait for the next merge.")
     backups = sorted(glob.glob(os.path.join(BACKUP_DIR, "*")))
     if not backups:
         return False, "No backup yet — backups are made before every ⬆️ update."
@@ -350,11 +539,17 @@ def self_test() -> list[str]:
     import torrent2 as torrent
     out = []
     try:
-        v = torrent._get_qbit().version()
-        n = len(torrent.qbit_downloads(category=""))
-        out.append(f"✅ qBittorrent {html.escape(v)} · {n} torrent(s)")
+        if torrent.seedbox_only():      # the seedbox's qBittorrent is the one to test
+            v = torrent._get_seedbox_qbit().version()
+            n = len(torrent.qbit_downloads(category=""))
+            out.append(f"✅ Seedbox qBittorrent {html.escape(v)} · {n} torrent(s)")
+        else:
+            v = torrent._get_qbit().version()
+            n = len(torrent.qbit_downloads(category=""))
+            out.append(f"✅ qBittorrent {html.escape(v)} · {n} torrent(s)")
     except Exception as e:
-        out.append(f"❌ qBittorrent: {html.escape(redact(str(e))[:150])}")
+        out.append(f"❌ {'Seedbox ' if torrent.seedbox_only() else ''}qBittorrent: "
+                   f"{html.escape(redact(str(e))[:150])}")
     try:
         ok, msg = torrent.jackett_ping()
         out.append(("✅" if ok else "❌") + f" Jackett: {html.escape(redact(msg)[:150])}")
@@ -480,6 +675,11 @@ def _menu() -> tuple[str, InlineKeyboardMarkup]:
     ]
     if TEST_BRANCH:
         rows[2].append(InlineKeyboardButton("🧪 Test branch", callback_data="fx:u:t"))
+    pending = pending_deploy()
+    if pending:
+        lines.insert(3, f"⚠️ {'Rolled back' if pending['rejected'] else 'Not fully applied'}: "
+                        f"<code>{html.escape(pending['what'])}</code>")
+        rows.insert(0, [InlineKeyboardButton("🔁 Retry the deploy", callback_data="fx:D")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
@@ -526,10 +726,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     parts = (query.data or "").split(":")
     act = parts[1] if len(parts) > 1 else "M"
     errs = list(_ERRORS)
-    danger = act in ("u", "U", "R", "B", "BB")
+    danger = act in ("u", "U", "R", "B", "BB", "D", "DD")
     if danger and not OWNER_ID:
         await _edit(query, "⚠️ Set <code>TELEGRAM_ALLOWED_USER_ID</code> first — "
-                           "update/restart/rollback are owner-only.", _back())
+                           "update/retry/restart/rollback are owner-only.", _back())
         return
 
     if act == "M":
@@ -623,13 +823,21 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _edit(query, "🔄 Restarting… back in ~15s.")
         request_restart(context)
     elif act == "B":
-        backups = sorted(glob.glob(os.path.join(BACKUP_DIR, "*")))
-        if not backups:
-            await _edit(query, "No backup yet — one is made before every ⬆️ update.", _back())
+        can, question = await asyncio.to_thread(rollback_ask)
+        if not can:
+            await _edit(query, question, _back())
             return
-        await _edit(query, f"⏪ Restore the code from <b>{os.path.basename(backups[-1])}</b> and restart?",
+        await _edit(query, question,
                     InlineKeyboardMarkup([[InlineKeyboardButton("✅ Roll back", callback_data="fx:BB"),
                                            InlineKeyboardButton("↩️ No", callback_data="fx:M")]]))
+    elif act == "D":
+        can, question = await asyncio.to_thread(retry_ask)
+        await _edit(query, question, InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Yes, deploy it", callback_data="fx:DD"),
+             InlineKeyboardButton("↩️ No", callback_data="fx:M")]]) if can else _back())
+    elif act == "DD":
+        _, text = await asyncio.to_thread(retry_deploy)
+        await _edit(query, text, _back())
     elif act == "BB":
         ok, text = await asyncio.to_thread(rollback)
         if not ok:
@@ -735,25 +943,27 @@ def maybe_reexec() -> None:
             time.sleep(1)
 
 
-async def _announce_back(context) -> None:
+async def _announce_back(context) -> bool | None:
     flag = os.path.join(BOT_DIR, ".fix_restarted")
     if not os.path.exists(flag):
         return
-    try:
-        os.remove(flag)
-    except OSError:
-        pass
     if OWNER_ID:
         try:
             await context.bot.send_message(OWNER_ID, f"✅ Bot is back · <code>{html.escape(build_info())}</code>",
                                            parse_mode="HTML")
-        except TelegramError:
-            pass
+        except TelegramError as e:
+            print(f"[fix] \"Bot is back\" not sent: {e}")
+            return False              # the flag stays: tried again
+    try:
+        os.remove(flag)
+    except OSError:
+        pass
+    return None
 
 
 def register(app) -> None:
     app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^fx:"))
     app.add_handler(CommandHandler("fix", fix_cmd))
     if app.job_queue:
-        app.job_queue.run_once(_announce_back, when=3)
+        freezeguard.run_at_start(app.job_queue, _announce_back, when=3, name="fix_back")
     print(f"✅ /fix registered  (owner={OWNER_ID or 'unset'}, build={build_info()})")

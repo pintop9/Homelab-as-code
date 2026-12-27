@@ -4,7 +4,7 @@
 
 Windows logs in as the same user as /pc (an Administrator; its key line is in
 administrators_authorized_keys) with the Ansible key; cmd stays sshd's default shell, so /pc's
-forced command is untouched. Pop!_OS logs in as the pc-ansible user that pc/install-ansible-linux.sh
+forced command is untouched. Omarchy logs in as the pc-ansible user that pc/install-ansible-linux.sh
 makes (sudo without a password, key only, only from the Pi).
 """
 from __future__ import annotations

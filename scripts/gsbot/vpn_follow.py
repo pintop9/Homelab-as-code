@@ -154,7 +154,7 @@ COUNTRY_ALIASES = {
 
 
 def norm(name: str) -> str:
-    """'Türkiye' → 'turkiye', 'Korea, Republic of' → 'south korea', 'Bad-Homburg' → 'bad homburg'."""
+    """'Türkiye' → 'turkiye', 'Korea, Republic of' → 'south korea', 'Frankfurt' → 'frankfurt'."""
     t = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
     t = " ".join(re.sub(r"[^a-z0-9]+", " ", t).split())
     return COUNTRY_ALIASES.get(t, t)
@@ -218,7 +218,7 @@ def pick(here: dict, places: dict | None, use_city: bool = True) -> tuple[str, s
 
 def is_current(env: dict, country: str, city: str) -> bool:
     """Is vpn.env already set to this place? Only a different city in the same country isn't.
-    SERVER_CITIES can be a list ("Frankfurt,Munich"): being one of them counts as already there."""
+    SERVER_CITIES can be a list ("Frankfurt,Haifa"): being one of them counts as already there."""
     countries = [norm(c) for c in (env.get("SERVER_COUNTRIES") or "").split(",") if c.strip()]
     if countries != [norm(country)]:
         return False

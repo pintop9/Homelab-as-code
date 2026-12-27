@@ -23,9 +23,9 @@ function Get-LinuxFirmwareEntryId {
     if (-not $entry) {
       throw "configured Linux boot entry $id is missing from the firmware list"
     }
-    if ($entry.Text -match '(?i)(systemd-bootx64|shimx64|grubx64)\.efi') { return $id }
-    if ($entry.Text -notmatch '(?i)\\EFI\\(systemd|ubuntu|pop_os|linux)[^\\]*\\(systemd-bootx64|shimx64|grubx64)\.efi' -and
-        $entry.Text -notmatch '(?i)Pop!?_?OS|Linux Boot Manager|systemd-boot|ubuntu') {
+    if ($entry.Text -match '(?i)(systemd-bootx64|limine_x64|shimx64|grubx64)\.efi') { return $id }
+    if ($entry.Text -notmatch '(?i)\\EFI\\(systemd|limine|linux)[^\\]*\\(systemd-bootx64|limine_x64|shimx64|grubx64)\.efi' -and
+        $entry.Text -notmatch '(?i)Omarchy|Limine|Linux Boot Manager|systemd-boot') {
       throw "configured firmware entry $id is not recognized as a Linux loader"
     }
     return $id
@@ -34,9 +34,9 @@ function Get-LinuxFirmwareEntryId {
   # Prefer the EFI loader path, which is independent of the Windows display language.
   # Descriptions are a fallback for firmware that omits its EFI path.
   $candidates = @($entries | Where-Object {
-    $_.Text -match '(?i)(systemd-bootx64|shimx64|grubx64)\.efi' -or
-    $_.Text -match '(?i)\\EFI\\(systemd|ubuntu|pop_os|linux)[^\\]*\\(systemd-bootx64|shimx64|grubx64)\.efi' -or
-    $_.Text -match '(?i)Pop!?_?OS|Linux Boot Manager|systemd-boot|ubuntu'
+    $_.Text -match '(?i)(systemd-bootx64|limine_x64|shimx64|grubx64)\.efi' -or
+    $_.Text -match '(?i)\\EFI\\(systemd|limine|linux)[^\\]*\\(systemd-bootx64|limine_x64|shimx64|grubx64)\.efi' -or
+    $_.Text -match '(?i)Omarchy|Limine|Linux Boot Manager|systemd-boot'
   })
   if ($candidates.Count -eq 0) {
     throw "no Linux firmware entry was recognized; pass -LinuxBootEntryId with its identifier from bcdedit /enum firmware"

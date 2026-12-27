@@ -107,9 +107,15 @@ zip="$DEST/pihole-teleporter-$STAMP.zip"
 # Teleporter writes into the current directory and prints notes on stdout: make it in a fresh
 # folder inside the container, stream only the zip out, and remove the folder.
 # Written under a temporary name and renamed at the end, so a half-written file never looks like a backup
-docker exec "$CONTAINER" sh -c \
+# A time limit well inside the unit's TimeoutStartSec (10 min): on 2026-12-20 Docker was busy recreating a
+# container every few seconds, this hung, and systemd killed the backup without a word to Telegram.
+EXPORT_TIMEOUT=${PIHOLE_BACKUP_EXPORT_TIMEOUT:-300}
+rc=0
+timeout "$EXPORT_TIMEOUT" docker exec "$CONTAINER" sh -c \
   'd=$(mktemp -d) && cd "$d" && pihole-FTL --teleporter >/dev/null && cat "$d"/*.zip; rc=$?; rm -rf "$d"; exit $rc' \
-  > "$zip.part" || { rm -f "$zip.part"; fail "pihole-FTL --teleporter failed"; }
+  > "$zip.part" || rc=$?   # set -e: keep going to report it
+if ((rc == 124)); then rm -f "$zip.part"; fail "the export took over ${EXPORT_TIMEOUT}s (Docker busy?); the next run tries again"; fi
+((rc == 0)) || { rm -f "$zip.part"; fail "pihole-FTL --teleporter failed"; }
 [[ -s "$zip.part" ]] || { rm -f "$zip.part"; fail "the export is empty"; }
 why=$(check_zip "$zip.part" 2>&1) || { rm -f "$zip.part"; fail "the export isn't a good zip: $why"; }
 mv -f "$zip.part" "$zip"

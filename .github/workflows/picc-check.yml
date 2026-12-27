@@ -4,12 +4,6 @@
 # Dependabot's PRs bring outside code and run on the PC's throwaway runners (label pc-ci-dep). Python 3.11 comes from uv.
 name: picc
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  pull_request:
-#    paths:
-#      - picc/**
-#      - .github/workflows/picc-check.yml
 on:
   workflow_dispatch:   # by hand only, in the public copy
 

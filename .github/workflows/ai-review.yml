@@ -11,7 +11,9 @@
 # Telegram is optional: secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (same bot as gsbot).
 # Opt a PR out of auto-merge with the label "no-automerge".
 # Runs on the Pi's gate runner (scripts/ci/install-pi-gate-runner.sh, label pi-gate), which is always on,
-# so PRs still get reviewed and merged while the PC is off. Event pull_request_target: the workflow always
+# so PRs still get reviewed and merged while the PC is off. It's the only gate runner, so the gate doesn't wait on
+# it for checks still queued on the Pi: it ends with the commit status `ai-review-gate` pending, and ci-alert.yml
+# re-runs the gate job when one of those checks finishes (repo variable GATE_PARK=off: it waits on the runner). Event pull_request_target: the workflow always
 # comes from main, so a PR can't change what runs on the Pi (the runner's hook takes nothing else), and
 # no job here checks out or runs the PR's code. Dependabot's PRs use the pull_request event on the PC's
 # throwaway runners (label pc-ci-dep), as before.
@@ -21,16 +23,16 @@
 # model finds false, with the reason as a reply; on the owner's own PRs only).
 # CODEX_REASK=off stops the gate commenting "@codex review" itself when a risky PR gets a new commit after
 # Codex's last review (once per commit, within CODEX_MAX_REQUESTS, never while Codex is at its limit).
+# REVIEW_REUSE=off: a review of an older commit with the same changes (main merged in since, .github/scripts/
+# pr-diff-id.sh) no longer counts for the new one, so Codex is asked again and the Pi reviews again.
 # CODEX_SILENT_MINUTES (default 15): when the checks wait ends with only Codex missing and Codex hasn't started
 # on the commit for that long (no limit notice either), the review on the Pi stands in for it.
+# DOCS_FAST_MERGE=off stops the gate merging the owner's docs-only PRs (Markdown, and text or pictures under docs/;
+# not agent instructions, skills, Hermes's playbooks or .github/) as soon as the secret scan passed; they then
+# take the normal path. GATE_NEEDS_YOU=off stops the "PR needs you" Telegram messages (the PR comment that
+# mentions you stays). Both are switches in the bot's 🎛 Features screen.
 name: ai-review
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  pull_request_target:
-#    types: [opened, reopened, ready_for_review, synchronize]
-#  pull_request:   # Dependabot's PRs only (see the jobs' if)
-#    types: [opened, reopened, ready_for_review, synchronize]
 on:
   workflow_dispatch:   # by hand only, in the public copy
 
@@ -60,11 +62,38 @@ jobs:
       pull-requests: write
       issues: write
     outputs:
-      review: ${{ steps.pragent.outputs.review }}
+      review: ${{ steps.pragent.outputs.review || steps.pragent_retry.outputs.review }}
     steps:
+      # One review gets 6 minutes (nearly all take 1 to 4; three hung for 12 to 20 minutes in Dec 2026, which
+      # sent the PR to the owner as "the AI review didn't finish" until it was re-run by hand). A review
+      # that fails, runs out of time or ends without a result is tried once more, the same way; still no
+      # result -> the gate says so (it reads either try's result).
       - name: PR-Agent review
         id: pragent
         continue-on-error: true   # a failed review must block the merge, not crash the gate
+        timeout-minutes: 6
+        # The same pinned release from PyPI, through uv (no Docker on the runners).
+        run: uv run --no-project --python 3.12 --with 'pr-agent[github]==0.50.0' python -m pr_agent.servers.github_action_runner
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Free-tier Gemini models (ai.google.dev/gemini-api/docs/pricing). gemini-3.1-flash doesn't exist.
+          config.model: ${{ vars.PR_AGENT_MODEL || 'gemini/gemini-3.1-flash-lite' }}
+          config.fallback_models: '["gemini/gemini-3.5-flash"]'
+          config.custom_model_max_tokens: '1048576'   # these ids aren't in PR-Agent's built-in table
+          config.max_model_tokens: '64000'            # stay well inside free-tier tokens/minute
+          config.num_retries: '2'
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          github_action_config.auto_review: 'true'
+          github_action_config.auto_describe: 'false'
+          github_action_config.auto_improve: 'false'
+          github_action_config.enable_output: 'true'
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'
+          pr_reviewer.require_security_review: 'true'
+      - name: PR-Agent review (second try)
+        id: pragent_retry
+        if: steps.pragent.outcome == 'failure' || steps.pragent.outputs.review == ''
+        continue-on-error: true
+        timeout-minutes: 6
         # The same pinned release from PyPI, through uv (no Docker on the runners).
         run: uv run --no-project --python 3.12 --with 'pr-agent[github]==0.50.0' python -m pr_agent.servers.github_action_runner
         env:
@@ -98,7 +127,7 @@ jobs:
       pull-requests: write   # merge + comment
       issues: write          # comment
       checks: read           # wait for the other checks
-      statuses: read
+      statuses: write        # read other checks' statuses; set its own "ai-review-gate" status while it waits
       actions: write         # re-run push-only workflows after a bot merge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
@@ -134,4 +163,12 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CODEX_TRIAGE: ${{ vars.CODEX_TRIAGE }}               # empty = on; "off" = never answer
           CODEX_TRIAGE_MODEL: ${{ vars.CODEX_TRIAGE_MODEL }}   # empty = gemini-3.5-flash
+          DOCS_FAST_MERGE: ${{ vars.DOCS_FAST_MERGE }}         # empty = on: docs-only PRs merge once the secret scan passed
+          GATE_NEEDS_YOU: ${{ vars.GATE_NEEDS_YOU }}           # empty = on; "off" = no "PR needs you" Telegram (the PR comment stays)
+          PR_UPDATE: ${{ vars.PR_UPDATE }}   # "off": a PR in conflict goes to you, not to pr-update.yml
+          REVIEW_REUSE: ${{ vars.REVIEW_REUSE }}   # empty = on: a review of the same changes (only main merged in since) counts
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          # empty = on: end the job while Pi checks wait in line; ci-alert.yml re-runs it (not Dependabot's: its gate runs on the PC)
+          GATE_PARK: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'off' || vars.GATE_PARK }}
+          RUN_ID: ${{ github.run_id }}
         run: bash .github/scripts/ai-review-gate.sh

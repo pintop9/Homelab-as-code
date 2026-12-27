@@ -1,7 +1,7 @@
 # Where the cluster finds Ollama: ollama.ollama.svc.cluster.local:11434 (01-modelconfig.yaml,
 # 02-ssh-mcp.yaml) is a DNS alias for host.minikube.internal, the minikube host (docker driver:
 # the bridge 192.168.49.1). minikube puts that name in CoreDNS itself on every start.
-#   Pop!_OS: Ollama listens on the host.
+#   Omarchy: Ollama listens on the host.
 #   WSL:     hermes-ollama-relay (hermes/wsl/ollama-relay.sh) listens there and forwards to Ollama on Windows.
 # It used to be a Service + an EndpointSlice with the IP. Argo CD skips EndpointSlices by default, so
 # that one only existed where someone had applied it by hand, and a rebuilt cluster had none

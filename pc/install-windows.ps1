@@ -5,7 +5,7 @@
 #      powershell -ExecutionPolicy Bypass -File pc\install-windows.ps1            set up (safe to re-run)
 #      powershell -ExecutionPolicy Bypass -File pc\install-windows.ps1 -Remove    undo
 #
-#  1. OpenSSH Server on port 2222 (Pop!_OS uses 22 on the same address), firewall: only the Pi
+#  1. OpenSSH Server on port 2222 (Omarchy uses 22 on the same address), firewall: only the Pi
 #  2. C:\ProgramData\pc-power\pc-power.ps1, writable only by Administrators
 #  3. the bot's key (made on the Pi, fetched through WSL's Hermes SSH key) in
 #     administrators_authorized_keys, locked to pc-power.ps1 and to the Pi's address
@@ -13,7 +13,7 @@
 # ==============================================================================
 param(
   [string]$PiHost = '192.168.1.3',
-  [string]$PiUser = 'pi',
+  [string]$PiUser = 'admin',
   [int]$Port = 2222,
   [string]$WslDistro = 'Debian',
   [string]$LinuxBootEntryId = '',

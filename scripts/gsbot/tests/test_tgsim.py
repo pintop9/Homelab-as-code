@@ -8,12 +8,18 @@ import unittest
 import tgsim
 
 BOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# the same limit and reason as tests/test_help_menu.py
+SIM_TIMEOUT = int(os.environ.get("TGSIM_TEST_TIMEOUT") or 600)
 
 
 def sim(*args):
     """Run tgsim in its own process (it imports the bot from a temp copy). → (exit code, result)."""
-    p = subprocess.run([sys.executable, os.path.join(BOT_DIR, "tgsim.py"), "--json", *args],
-                       capture_output=True, text=True, timeout=300)
+    try:
+        p = subprocess.run([sys.executable, os.path.join(BOT_DIR, "tgsim.py"), "--json", *args],
+                           capture_output=True, text=True, timeout=SIM_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"tgsim didn't finish within {SIM_TIMEOUT} s: the machine is overloaded "
+                             "(check its load), or the bot hangs at start") from None
     try:
         return p.returncode, json.loads(p.stdout)
     except ValueError:

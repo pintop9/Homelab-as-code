@@ -2,15 +2,14 @@
 # a PR that is already merged. That's how you hear about an optional check the merge gate skipped
 # while the PC was off (.github/scripts/ai-review-gate.sh) and that failed once the PC was back.
 # Runs on the Pi's gate runner (scripts/ci/install-pi-gate-runner.sh, label pi-gate), always from
-# main's copy of this file (workflow_run), and checks out nothing.
+# main's copy of this file (workflow_run). The alert checks out nothing; resume-gate checks out main's .github/scripts.
 # Telegram: secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (same bot as gsbot); without them it only logs.
+# Second job, resume-gate: the merge gate (.github/scripts/ai-review-gate.sh) doesn't hold the Pi's only gate runner
+# while a PR's crucial checks wait in the Pi's queue. It ends with the commit status `ai-review-gate` pending.
+# When one of the Pi's check workflows finishes on a PR commit with that status, this re-runs the gate job of the
+# commit's finished ai-review run (the review's result is kept), and the gate decides again.
 name: ci-alert
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  workflow_run:
-#    workflows: [checks, Bot compiles, Compose smoke test, hermes-image, PowerShell scripts parse]
-#    types: [completed]
 on:
   workflow_dispatch:   # by hand only, in the public copy
 
@@ -18,7 +17,10 @@ permissions: {}
 
 jobs:
   alert:
-    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_repository.full_name == github.repository
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      contains(fromJSON('["checks", "Bot compiles", "Compose smoke test", "hermes-image", "PowerShell scripts parse", "WhatsApp bot tests", "Pi-hole deploy test"]'), github.event.workflow_run.name)
     runs-on: [self-hosted, linux, pi-gate]
     timeout-minutes: 5
     permissions:
@@ -39,7 +41,8 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT" == push && "$BRANCH" == "$DEFAULT_BRANCH" ]]; then
+          # workflow_dispatch: the merge gate starts hermes-image that way after a merge
+          if [[ ( "$EVENT" == push || "$EVENT" == workflow_dispatch ) && "$BRANCH" == "$DEFAULT_BRANCH" ]]; then
             where="on main (${SHA:0:7})"
           elif [[ "$EVENT" == pull_request ]]; then
             prs=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null) | "#\(.number)"] | join(", ")')
@@ -59,3 +62,33 @@ jobs:
             --data-urlencode "text=${text}" \
             --data-urlencode "disable_web_page_preview=true" \
             || echo "::warning::Telegram message failed"
+
+  resume-gate:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: [self-hosted, linux, pi-gate]
+    timeout-minutes: 5
+    # one per commit: several check workflows finishing together wake the gate once
+    concurrency:
+      group: resume-gate-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    permissions:
+      actions: write    # re-run the gate job
+      contents: read    # main's .github/scripts
+      statuses: read
+      # "is this commit still the head of an open PR?" (commits/<sha>/pulls). Without it that call
+      # answered 403 and no waiting gate was ever woken: PRs sat green and unmerged (2026-12-23, #569).
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          ref: ${{ github.event.repository.default_branch }}   # main's script, never the PR's
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Re-run a waiting merge gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: bash .github/scripts/resume-gate.sh

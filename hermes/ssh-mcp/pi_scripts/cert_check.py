@@ -41,8 +41,8 @@ def analyze(cert, now, verify_error=None, host=""):
         start = ssl.cert_time_to_seconds(cert["notBefore"])
         end = ssl.cert_time_to_seconds(cert["notAfter"])
         days = (end - now) / 86400
-        lines.append(f"valid from {time.strftime('%Y-%m-%d', time.gmtime(start))} "
-                     f"to {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(end))}")
+        lines.append(f"valid from {time.strftime('%Y-%m-%d', time.localtime(start))} "
+                     f"to {time.strftime('%Y-%m-%d %H:%M', time.localtime(end))} (the Pi's local time)")
     except (KeyError, ValueError):
         lines.append("valid dates: unknown")
         start = None

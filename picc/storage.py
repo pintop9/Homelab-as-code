@@ -7,6 +7,7 @@ run with `nice`/`ionice` so Plex and the downloads don't stutter while you look.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import time
 from dataclasses import dataclass, field
@@ -242,7 +243,7 @@ def parse_smart(text: str) -> Smart:
         if "not found" in low or "command not found" in low:
             return Smart(error="Drive health needs smartmontools: sudo apt install smartmontools")
         if "password" in low or "sudo" in low:
-            return Smart(error="Drive health needs root (sudo).")
+            return Smart(error=SMART_FIX)
         return Smart(error="This drive doesn't report its health.")
     s = Smart()
     st = j.get("smart_status")
@@ -367,10 +368,29 @@ CLEANUP_SCRIPT = ("docker system df --format '{{json .}}' 2>/dev/null; "
                   f"echo '{SEP}'; du -sk /var/cache/apt/archives 2>/dev/null")
 
 
+# Drive health without full sudo: `picc/install.sh --smart` adds a sudoers rule for exactly these
+# commands on exactly these disk names. Keep both in step with the rule there (a test compares them).
+SMARTCTL = "/usr/sbin/smartctl"
+SMART_ARGS = ("-j -H -A -i", "-j -d sat -H -A -i")     # USB enclosures often only answer with -d sat
+_RULE_DISK = re.compile(r"/dev/(sd[a-z]|nvme[0-9]n[0-9])")
+SMART_FIX = "Drive health needs root. Run once on the Pi: picc/install.sh --smart"
+
+
+def smart_cmds(disk: str, full_sudo: bool) -> list[str]:
+    """The commands to try for one disk, in order."""
+    if full_sudo:
+        pre = "sudo -n smartctl"
+    elif _RULE_DISK.fullmatch(disk):
+        pre = f"sudo -n {SMARTCTL}"      # full path: sudo then never depends on the PATH (SSH has a short one)
+    else:
+        pre = "smartctl"                 # a disk the rule doesn't cover (the SD card): try as we are
+    return [f"{pre} {args} {shlex.quote(disk)} 2>&1" for args in SMART_ARGS]
+
+
 class StorageSource:
     def __init__(self, runner, sudo: bool | None = None):
         self.runner = runner
-        self._sudo = sudo          # passwordless sudo works (for SMART); None = find out on first use
+        self._sudo = sudo          # root or full passwordless sudo; None = find out on first use
 
     @property
     def sudo(self) -> bool:
@@ -387,17 +407,16 @@ class StorageSource:
     def smart(self, disk: str) -> Smart:
         if not disk:
             return Smart(error="Not a physical drive.")
-        q = shlex.quote(disk)
-        pre = "sudo -n " if self.sudo else ""
         # smartctl's exit code is a bit mask (non-zero even when it answered), so judge by the output.
-        # USB enclosures often only answer with -d sat.
         out = ""
-        for extra in ("", "-d sat "):
-            out = self.runner.run(f"{pre}smartctl -j {extra}-H -A -i {q} 2>&1", timeout=20).out
+        for cmd in smart_cmds(disk, self.sudo):
+            out = self.runner.run(cmd, timeout=20).out
             if '"smart_status"' in out or '"power_on_time"' in out:
                 break
+            if "password is required" in out:        # no sudoers rule yet: the second try can't work either
+                return Smart(error=SMART_FIX)
         if not self.sudo and "permission denied" in out.lower():
-            return Smart(error="Drive health needs root: run picc as a user with passwordless sudo.")
+            return Smart(error="Drive health needs root, and picc's rule doesn't cover this drive.")
         return parse_smart(out)
 
     def details(self, d: Drive) -> str:

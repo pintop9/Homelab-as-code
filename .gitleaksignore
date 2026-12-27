@@ -6,3 +6,6 @@
 d24fbcf7fca7fd6c488ff9265aa9552d48d39a53:config/kometa/config.yml:generic-api-key:14
 d24fbcf7fca7fd6c488ff9265aa9552d48d39a53:config/kometa/config.yml:generic-api-key:20
 d24fbcf7fca7fd6c488ff9265aa9552d48d39a53:config/kometa/config.yml:generic-api-key:6
+# Not a key: PR 418's smoke check passed the Grafana login on the command line from the
+# GRAFANA_ADMIN_PASSWORD variable (default: Grafana's own); the next commit moved it to stdin.
+7aea1699a61993cc7df297d31a227bf00037082c:scripts/ci/smoke.sh:curl-auth-user:64

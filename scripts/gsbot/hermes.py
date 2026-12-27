@@ -88,6 +88,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import (ApplicationHandlerStop, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
+import freezeguard
 import hermes_jobs as jobs
 import hermes_quick
 
@@ -125,7 +126,8 @@ PING_EVERY = int(_env("HERMES_JOB_PING_MIN", "5") or "5") * 60    # "still worki
 HEARTBEAT = 12                    # seconds before the progress box shows up, even with no steps yet
 RESUME_MAX = int(_env("HERMES_JOB_RESUME_MIN", "120") or "120") * 60   # pick jobs up after a restart
 HITL = "https://kagent.dev/extensions/hitl/v1"
-# Quick asks ("is jellyfin up?", "what's downloading?") skip qwen3's thinking step (hermes_quick.py):
+# Quick asks ("is jellyfin up?", "what's downloading?") skip the model's thinking step (hermes_quick.py;
+# qwen3 reads the mark itself, qwen3.5 through hermes/think-switch):
 # on the 8 GB GPU the thinking is most of a reply's time. off = always think.
 NO_THINK = _env("HERMES_NO_THINK", "on").lower() != "off"
 PENDING_TTL = 30 * 60          # approval buttons expire after 30 minutes
@@ -526,11 +528,17 @@ def _agent_table() -> list[tuple[str, str, int]]:
     """[(namespace/name, model, num_ctx)] for each Hermes Agent in git, which is what Argo CD runs on the
     PC. Agent → AgentTemplate → ModelConfig, read with regexes (the bot has no YAML parser).
     num_ctx is 0 when the ModelConfig doesn't set it. HERMES_AGENT comes first when it isn't one of them."""
+    return [(a, m, c) for a, m, c, _ in _agent_rows()]
+
+
+def _agent_rows() -> list[tuple[str, str, int, str]]:
+    """_agent_table's rows plus each ModelConfig's Ollama host ("" when not set)."""
     models, templates, out = {}, {}, []
     for d in _manifest_docs("01-modelconfig.yaml"):
         if _one(d, r"^kind:\s*(\S+)") == "ModelConfig":
             ctx = _one(d, r"^\s+num_ctx:\s*\"?(\d+)")
-            models[_one(d, r"^  name:\s*(\S+)")] = (_one(d, r"^  model:\s*(\S+)"), int(ctx) if ctx else 0)
+            models[_one(d, r"^  name:\s*(\S+)")] = (_one(d, r"^  model:\s*(\S+)"), int(ctx) if ctx else 0,
+                                                      _one(d, r"^\s+host:\s*(\S+)"))
     for d in _manifest_docs("04-agenttemplate.yaml"):
         if _one(d, r"^kind:\s*(\S+)") == "AgentTemplate":
             templates[_one(d, r"^  name:\s*(\S+)")] = _one(d, r"^  modelConfig:\s*\n\s+name:\s*(\S+)")
@@ -539,10 +547,10 @@ def _agent_table() -> list[tuple[str, str, int]]:
             ns = _one(d, r"^  namespace:\s*(\S+)") or "kagent"
             ref = _one(d, r"^    ref:\s*\n\s+name:\s*(\S+)")
             name = _one(d, r"^  name:\s*(\S+)")
-            model, ctx = models.get(templates.get(ref, ""), ("", 0))
-            out.append((f"{ns}/{name}", model or "?", ctx))
-    if all(a != AGENT for a, _, _ in out):
-        out.insert(0, (AGENT, "?", 0))
+            model, ctx, host = models.get(templates.get(ref, ""), ("", 0, ""))
+            out.append((f"{ns}/{name}", model or "?", ctx, host))
+    if all(a != AGENT for a, _, _, _ in out):
+        out.insert(0, (AGENT, "?", 0, ""))
     return out
 
 
@@ -708,16 +716,24 @@ def _agent_now() -> str:
     return _TURN_AGENT.get() or current_agent()
 
 
+def _has_switch(agent: str) -> bool:
+    """Whether a "/no_think" mark reaches this agent's model as a switch: qwen3 reads it itself; any model
+    behind think-switch (hermes/think-switch, its ModelConfig host) gets it as Ollama's "think": false.
+    The Coder talks to Ollama directly on qwen3.5, which would only see the mark as text."""
+    for a, model, _, host in _agent_rows():
+        if a == agent:
+            return model.lower().startswith("qwen3:") or "think-switch" in host
+    return False
+
+
 def quick_ask(text: str | None, agent: str | None = None) -> bool | None:
-    """Which qwen3 switch an ask of the owner's gets (for _message's quick): True = "/no_think" for a quick
+    """Which thinking switch an ask of the owner's gets (for _message's quick): True = "/no_think" for a quick
     route (hermes_quick.py), False = "/think" for any other, so a "/no_think" earlier in the
     conversation doesn't carry over. None (no switch) when HERMES_NO_THINK=off or the agent's model
-    isn't qwen3 (the Coder's qwen3.5 has no such switch)."""
+    can't take one (_has_switch: the Coder's qwen3.5 straight to Ollama)."""
     if not NO_THINK:
         return None
-    agent = agent or _agent_now()
-    model = next((m for a, m in agents() if a == agent), "")
-    if not model.lower().startswith("qwen3:"):
+    if not _has_switch(agent or _agent_now()):
         return None
     return hermes_quick.is_quick(text)
 
@@ -1003,9 +1019,10 @@ WAKE_ROW = [InlineKeyboardButton("▶️ Wake Hermes (start WSL)", callback_data
 
 
 def _status_view(ags: list[tuple[str, str]], up: list[bool], loaded: list[str] | None,
-                 cluster: dict | None | bool = False, head: str = ""):
+                 cluster: dict | None | bool = False, head: str = "", backup: str = ""):
     """/hermes status: each agent with its model, which one gets your messages, and Ollama's memory.
-    cluster: hermes-status's JSON (None = no answer, False = not asked) for minikube / pods / Argo CD."""
+    cluster: hermes-status's JSON (None = no answer, False = not asked) for minikube / pods / Argo CD.
+    backup: backup_check.status_line(), the backup model's last daily check ("" = leave it out)."""
     cur = current_agent()
     lines = []
     if cluster is not False:
@@ -1024,6 +1041,8 @@ def _status_view(ags: list[tuple[str, str]], up: list[bool], loaded: list[str] |
         lines.append("🧠 Ollama on the PC: no answer")
     else:
         lines.append("🧠 Ollama on the PC now: " + (", ".join(loaded) or "nothing loaded (loads with the next message)"))
+    if backup:
+        lines.append(backup)
     rows = []
     if len(ags) > 1:
         rows.append([
@@ -1040,7 +1059,13 @@ async def _status_now():
     up, loaded, cluster, head = await asyncio.gather(
         asyncio.gather(*(asyncio.to_thread(is_up, a) for a, _ in ags)),
         asyncio.to_thread(ollama_loaded), asyncio.to_thread(cluster_status), asyncio.to_thread(_pi_head))
-    return _status_view(ags, list(up), loaded, cluster if STATUS_URL else False, head)
+    try:      # /alerts lists the backup check with /hermes status as where to see it
+        import backup_check
+        backup = backup_check.status_line()
+    except Exception as e:  # noqa: BLE001 — the status matters more than this line
+        print(f"[HERMES] backup check line: {type(e).__name__}: {e}")
+        backup = ""
+    return _status_view(ags, list(up), loaded, cluster if STATUS_URL else False, head, backup)
 
 
 # =============================================================
@@ -1067,13 +1092,13 @@ async def _say(bot, chat_id: int, head: str, body: str = "", markup=None, foot: 
     text = f"<b>{html.escape(head)}</b>"
     if body:
         tag = "blockquote expandable" if len(body) > 700 else "blockquote"
-        text += f"\n<{tag}>{html.escape(body[:3500])}</blockquote>"
+        text += f"\n<{tag}>{html.escape(body[:CARD_MAX])}</blockquote>"
     if foot:
         text += f"\n<i>{html.escape(foot)}</i>"
     try:
         return await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
     except TelegramError:
-        return await bot.send_message(chat_id, f"{head}\n{body[:3500]}\n{foot}".strip(), reply_markup=markup)
+        return await bot.send_message(chat_id, f"{head}\n{body[:CARD_MAX]}\n{foot}".strip(), reply_markup=markup)
 
 
 REPLY_HINT = "↩️ Reply to this message to answer {who} or give it the next step."
@@ -1103,6 +1128,10 @@ def _step_label(name: str, args) -> str:
         return f"reading {a.get('path', 'a log')}"
     if name in ("ssh_run", "ssh_confirm"):
         return f"running: {str(a.get('command', ''))[:80]}"
+    if name in ("web_read", "http_request", "web_confirm", "browser_navigate"):
+        return f"opening {str(a.get('url', '?'))[:80]}"
+    if name == "http_send":
+        return f"sending {str(a.get('method', '?'))[:7]} to {str(a.get('url', '?'))[:80]}"
     if name == "restart_container":
         return f"restarting {a.get('container', '?')}"
     if name == "storage_diagnose":
@@ -1371,17 +1400,41 @@ class _Progress:
                 await self.flush()
 
 
+# What decides where a request goes or what runs is shown first and in full, up to these lengths. The tool
+# server refuses longer ones (MAX_URL, MAX_COMMAND in hermes/ssh-mcp/server.py).
+_CARD_FULL = {"url": 300, "method": 20, "headers": 400, "host": 100, "command": 1200}
+CARD_MAX = 3500       # _say shows this much
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else f"{text[:limit]}… ({len(text) - limit} more characters not shown)"
+
+
 def _fmt_args(args) -> str:
+    """The arguments of a request on its approval card: the destination first, Hermes's reason last."""
     if not isinstance(args, dict):
-        return str(args)[:600]
+        return _cut(str(args), 600)
     lines = []
-    for k in ("host", "command", "reason"):
+    for k, limit in _CARD_FULL.items():
         if k in args:
-            lines.append(f"{k}: {args[k]}")
-    for k, v in args.items():
-        if k not in ("host", "command", "reason"):
-            lines.append(f"{k}: {v}")
-    return "\n".join(lines)[:1500]
+            v = str(args[k])
+            if k == "url":        # a look-alike or right-to-left character must not pass for a plain one
+                v = v.encode("ascii", "backslashreplace").decode()
+            lines.append(f"{k}: " + _cut(v.replace("\n", " ⏎ "), limit))
+    rest = [f"{k}: " + _cut(str(v), 600).replace("\n", "\n  ") for k, v in args.items()
+            if k not in _CARD_FULL and k != "reason"]
+    if rest:
+        lines.append(_cut("\n".join(rest), 1000))
+    if "reason" in args:
+        lines.append("reason: " + _cut(" ".join(str(args["reason"]).split()), 400))
+    return "\n".join(lines)
+
+
+def _card_hides(tools: list, body: str) -> bool:
+    """True if the card can't show the whole destination or command of every request."""
+    return len(body) > CARD_MAX or any(
+        len(str(t["args"].get(k, ""))) > limit for t in tools if isinstance(t.get("args"), dict)
+        for k, limit in _CARD_FULL.items())
 
 
 def _job_set(**fields) -> None:
@@ -1401,8 +1454,12 @@ DENY_REPEATS = 2      # repeats of a denied request answered automatically befor
 
 
 def _sig(tool: dict) -> str:
-    """Same tool with the same arguments = the same request."""
-    return f"{tool.get('name')}:{json.dumps(tool.get('args') or {}, sort_keys=True, default=str)}"
+    """Same tool with the same arguments = the same request. The tool server gives every held request a new
+    request_id, so that one doesn't count."""
+    args = tool.get("args") or {}
+    if isinstance(args, dict):
+        args = {k: v for k, v in args.items() if k != "request_id"}
+    return f"{tool.get('name')}:{json.dumps(args, sort_keys=True, default=str)}"
 
 
 async def _handle(bot, app, chat_id: int, chat_data: dict, task: dict, t0: float) -> None:
@@ -1443,9 +1500,13 @@ async def _handle(bot, app, chat_id: int, chat_data: dict, task: dict, t0: float
             "tools": req.get("tools") or [], "ts": time.time(), "t0": t0, "agent": _agent_now(),
             "job": _TURN_JOB.get()}
         body = "\n\n".join(f"🔧 {t.get('name')}\n{_fmt_args(t.get('args'))}" for t in req.get("tools") or [])
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Allow", callback_data=f"hm:a:{key}"),
-                                    InlineKeyboardButton("❌ Deny", callback_data=f"hm:d:{key}")]])
-        await _say(bot, chat_id, f"🤖 {_who()} wants to run this. {req.get('hint') or ''}".strip(), body, kb)
+        row = [InlineKeyboardButton("✅ Allow", callback_data=f"hm:a:{key}"),
+               InlineKeyboardButton("❌ Deny", callback_data=f"hm:d:{key}")]
+        foot = ""
+        if _card_hides(tools, body):      # never offer Allow for something you can't read in full
+            row, foot = row[1:], "⚠️ Too long to show in full, so it can only be denied. Ask for a shorter one."
+        await _say(bot, chat_id, f"🤖 {_who()} wants to run this. {req.get('hint') or ''}".strip(), body,
+                   InlineKeyboardMarkup([row]), foot)
         _job_set(state="waiting", task_id=task.get("id"), ctx=task.get("contextId"),
                  result="waiting for ✅ Allow: " + ", ".join(str(t.get("name")) for t in req.get("tools") or []))
         return
@@ -1790,6 +1851,8 @@ async def _queued(bot, app, chat_id: int, chat_data: dict, build, ack=None,
     ack_text now, or with a queue notice if Hermes is busy. job: the 🧾 job it continues
     (default: a new job file, or the waiting job of the same kagent task). kw goes to _run."""
     kw["job"] = job or _job_for(chat_id, chat_data, build, app, kw.get("agent"), kw.get("attach"))
+    if kw["job"]:
+        _taken.add(kw["job"])
     if kw["job"] and isinstance(build, dict) and build.get("taskId"):
         try:    # your answer / ✅ for a waiting task: kept until it is sent, so a restart replays it
             jobs.update(kw["job"], state="queued", next_msg=build)
@@ -2681,18 +2744,26 @@ def _resume_plan(active: list[dict], now: float) -> list[tuple[dict, str]]:
     return plan
 
 
-async def resume_jobs(app) -> None:
-    """At start-up: carry on with the jobs the last run of the bot left unfinished."""
+# Jobs this run of the bot has taken up itself: resume_jobs, also when tried again, leaves them alone.
+_taken: set[str] = set()
+_resume_notes: list[tuple[str, bool]] = []      # its messages not sent yet: (text, silent)
+
+
+async def resume_jobs(app) -> bool:
+    """At start-up: carry on with the jobs the last run of the bot left unfinished. Safe to run
+    again: False = something failed (a job file, the message), and only that is done next time."""
     if not URL:
-        return
+        return True
     # a job that waited for you past the buttons' life ends now, so no stale ✅ request comes back
     await asyncio.to_thread(_expire_waiting)
     plan = await asyncio.to_thread(_resume_plan, jobs.active(), time.time())
-    if not plan:
-        return
-    picked, dropped = [], []
+    picked, dropped, ok = [], [], True
     for j, how in plan:
         jid, chat_id = j["id"], int(j.get("chat_id") or OWNER_ID)
+        if jid in _taken:
+            continue
+        if how != "drop":
+            _taken.add(jid)
         chat_data = _chat_data(app, chat_id) if j.get("source") == "chat" else {}
         if how == "attach":
             task_id = j.get("task_id") or (j.get("msg") or {}).get("taskId")
@@ -2711,7 +2782,12 @@ async def resume_jobs(app) -> None:
                                                            quick=_was_quick(m)),
                                     job=jid, agent=j.get("agent")))
         else:
-            jobs.update(jid, state="interrupted", error="the bot restarted while it ran")
+            try:
+                jobs.update(jid, state="interrupted", error="the bot restarted while it ran")
+            except OSError as e:
+                print(f"[hermes] job file: {e}")
+                ok = False
+                continue
             dropped.append(j)
     lines = ["♻️ The bot restarted."]
     if picked:
@@ -2720,17 +2796,25 @@ async def resume_jobs(app) -> None:
     if dropped:
         lines.append("Couldn't pick up: " + ", ".join(f"#{j['id']}" for j in dropped)
                      + ". Tap 🔁 Retry in /hermes jobs to send them again.")
-    try:
-        await app.bot.send_message(OWNER_ID, "\n".join(lines), disable_notification=not dropped)
-    except TelegramError:
-        pass
+    if picked or dropped:
+        _resume_notes.append(("\n".join(lines), not dropped))
+    while _resume_notes:
+        text, silent = _resume_notes[0]
+        try:
+            await app.bot.send_message(OWNER_ID, text, disable_notification=silent)
+        except TelegramError as e:
+            print(f"[hermes] resume message failed: {e}")
+            return False
+        _resume_notes.pop(0)
+    return ok
 
 
-async def _resume_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _resume_job(context: ContextTypes.DEFAULT_TYPE) -> bool:
     try:
-        await resume_jobs(context.application)
+        return await resume_jobs(context.application)
     except Exception as e:  # noqa: BLE001
         print(f"[hermes] resuming jobs failed: {type(e).__name__}: {e}")
+        return False
 
 
 # =============================================================
@@ -2779,23 +2863,100 @@ def _on_drives(path: str) -> bool:
     return path.startswith(("/storage", "/mnt"))
 
 
-def _temp_c() -> float | None:
-    out = _sh("vcgencmd measure_temp 2>/dev/null", 5)
+# The health watch runs every minute, so it reads the kernel's own files instead of starting
+# programs (vcgencmd, df): on a Pi 4 each started program costs more CPU than the reading itself.
+_SYS_TEMP = "/sys/class/thermal/thermal_zone0/temp"
+_THROTTLED_GLOBS = ("/sys/devices/platform/soc/soc:firmware/get_throttled",
+                    "/sys/devices/platform/*/*firmware*/get_throttled",
+                    "/sys/devices/platform/*firmware*/get_throttled")
+_throttled_file: str | None = None
+_throttled_looked = False
+_has_vcgencmd: bool | None = None
+_statvfs_busy: set[str] = set()     # paths whose last read hasn't returned (a drive not answering)
+
+
+def _read_sys(path: str) -> str | None:
     try:
-        if "temp=" in out:
-            return float(out.split("=")[1].split("'")[0])
-        with open("/sys/class/thermal/thermal_zone0/temp") as f:
-            return int(f.read().strip()) / 1000
-    except Exception:  # noqa: BLE001
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
         return None
 
 
-def _throttled_now() -> int:
-    out = _sh("vcgencmd get_throttled 2>/dev/null", 5)
+def _vcgencmd(arg: str) -> str:
+    """vcgencmd, only when the kernel file isn't there; never started again once it's missing."""
+    global _has_vcgencmd
+    if _has_vcgencmd is None:
+        _has_vcgencmd = shutil.which("vcgencmd") is not None
+    return _sh(f"vcgencmd {arg} 2>/dev/null", 5) if _has_vcgencmd else ""
+
+
+def _temp_c() -> float | None:
+    raw = _read_sys(_SYS_TEMP)
     try:
-        return int(out.split("=")[1], 16) & 0xF       # bits 0-3: happening right now
-    except Exception:  # noqa: BLE001
+        if raw:
+            return int(raw) / 1000
+        out = _vcgencmd("measure_temp")
+        if "temp=" in out:
+            return float(out.split("=")[1].split("'")[0])
+    except (ValueError, IndexError):
+        pass
+    return None
+
+
+def _throttled_path() -> str | None:
+    """The firmware's get_throttled file (the same bits as `vcgencmd get_throttled`), found once."""
+    global _throttled_file, _throttled_looked
+    if not _throttled_looked:
+        _throttled_looked = True
+        import glob
+        for pattern in _THROTTLED_GLOBS:
+            hits = sorted(glob.glob(pattern))
+            if hits:
+                _throttled_file = hits[0]
+                break
+    return _throttled_file
+
+
+def _throttled_now() -> int:
+    path = _throttled_path()
+    raw = _read_sys(path) if path else None
+    try:
+        if raw is not None:
+            return int(raw, 16) & 0xF                  # bits 0-3: happening right now
+        return int(_vcgencmd("get_throttled").split("=")[1], 16) & 0xF
+    except (ValueError, IndexError):
         return 0
+
+
+def _local_disk_pct(path: str, timeout: float = 5.0) -> float | None:
+    """df's Use% (used / (used + available), rounded up) from statvfs, with df's time limit:
+    a drive that doesn't answer gives None, and its stuck read isn't started again until it returns."""
+    if path in _statvfs_busy:
+        return None
+    box: dict = {}
+
+    def read() -> None:
+        try:
+            box["st"] = os.statvfs(path)
+        except OSError:
+            pass
+        finally:
+            _statvfs_busy.discard(path)
+
+    _statvfs_busy.add(path)
+    import threading
+    t = threading.Thread(target=read, daemon=True, name=f"statvfs {path}")
+    t.start()
+    t.join(timeout)
+    st = box.get("st")
+    if st is None:
+        return None
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    total = used + st.f_bavail * st.f_frsize
+    if total <= 0:
+        return None
+    return float(-(-100 * used // total))       # rounded up, as df does
 
 
 def _mem_avail_pct() -> float | None:
@@ -2811,8 +2972,11 @@ def _mem_avail_pct() -> float | None:
 
 
 def _disk_pct(path: str) -> float | None:
-    cmd = f"timeout 5 df -P {shlex.quote(path)} 2>/dev/null | tail -n 1"
-    out = (_msh(cmd, 12) if _on_drives(path) else _sh(cmd, 8)).split()
+    import media_host
+    if not (_on_drives(path) and media_host.remote()):
+        return _local_disk_pct(path)
+    cmd = f"timeout 5 df -P {shlex.quote(path)} 2>/dev/null | tail -n 1"      # drives on the media PC
+    out = _msh(cmd, 12).split()
     try:
         return float(out[4].rstrip("%"))
     except Exception:  # noqa: BLE001
@@ -2911,6 +3075,8 @@ def _stream_state() -> str:
         if err:
             lines.append(f"(couldn't ask: {err})")
         try:
+            if not sg._local_qbit():
+                raise LookupError("no qBittorrent on the Pi")
             lines.append(f"qBittorrent slow mode: {'on' if sg._slow_mode_on() else 'off'}"
                          f", qBittorrent upload {sg._qbit_up_mbps() or 0:.1f} Mbit/s"
                          f" of {sg.UPLOAD_MBPS} Mbit/s internet upload")
@@ -3010,27 +3176,40 @@ def _sustained(key: str, bad: bool) -> bool:
     return _streak[key] == SUSTAIN          # fire once when it becomes sustained
 
 
+def _grafana_sends_numbers() -> bool:
+    """Grafana's alert rules send load, RAM, heat and disk use (grafana_alerts.py), so the
+    watch skips those checks; under-voltage, container crashes and OOM kills stay here."""
+    try:
+        import grafana_alerts
+        return grafana_alerts.active()
+    except Exception:  # noqa: BLE001 — when unsure, keep watching
+        return False
+
+
 def _check() -> list[tuple[str, str, str]]:
     """Problems as (alert kind, key, facts)."""
     found = []
-    cores = os.cpu_count() or 4
-    load1, load5, _ = os.getloadavg()
-    if _sustained("load", load1 > cores * LOAD_FACTOR):
-        found.append(("hermes_load", "load",
-                      f"CPU load has stayed high: {load1:.2f} (5-min {load5:.2f}) on {cores} cores."))
-    mem = _mem_avail_pct()
-    if mem is not None and _sustained("mem", mem < MEM_MIN_PCT):
-        found.append(("hermes_load", "mem", f"RAM is almost gone: only {mem:.0f}% available."))
-    temp = _temp_c()
-    if temp is not None and _sustained("temp", temp > TEMP_MAX):
-        found.append(("hermes_load", "temp", f"The Pi is hot: {temp:.1f}°C (limit {TEMP_MAX:.0f}°C)."))
+    by_grafana = _grafana_sends_numbers()
+    if not by_grafana:
+        cores = os.cpu_count() or 4
+        load1, load5, _ = os.getloadavg()
+        if _sustained("load", load1 > cores * LOAD_FACTOR):
+            found.append(("hermes_load", "load",
+                          f"CPU load has stayed high: {load1:.2f} (5-min {load5:.2f}) on {cores} cores."))
+        mem = _mem_avail_pct()
+        if mem is not None and _sustained("mem", mem < MEM_MIN_PCT):
+            found.append(("hermes_load", "mem", f"RAM is almost gone: only {mem:.0f}% available."))
+        temp = _temp_c()
+        if temp is not None and _sustained("temp", temp > TEMP_MAX):
+            found.append(("hermes_load", "temp", f"The Pi is hot: {temp:.1f}°C (limit {TEMP_MAX:.0f}°C)."))
     thr = _throttled_now()
     if _sustained("throttle", thr != 0):
         what = ", ".join(w for b, w in ((1, "under-voltage"), (2, "CPU frequency capped"),
                                         (4, "throttled"), (8, "soft temperature limit")) if thr & b)
         found.append(("hermes_load", "throttle", f"The Pi reports {what} right now (get_throttled {hex(thr)})."))
     import media_host
-    for p in DISK_PATHS:
+    # disk use comes from Grafana then; a drive that stops answering is 🩺 auto-diagnose's
+    for p in ([] if by_grafana else DISK_PATHS):
         if not (media_host.isdir(p) if _on_drives(p) else os.path.exists(p)):
             continue
         pct = _disk_pct(p)
@@ -3177,7 +3356,7 @@ def register(app) -> None:
     if app.job_queue and TRASH_DAYS > 0:
         app.job_queue.run_repeating(purge_job, interval=6 * 3600, first=600, name="hermes_trash")
     if URL and app.job_queue:
-        app.job_queue.run_once(_resume_job, when=15, name="hermes_resume")
+        freezeguard.run_at_start(app.job_queue, _resume_job, when=15, name="hermes_resume")
     if WATCH and URL and app.job_queue:
         app.job_queue.run_repeating(watch_job, interval=WATCH_SECONDS, first=90, name="hermes_watch")
     print(f"✅ /hermes registered  (url={URL or 'not set'}, agent={current_agent()}, "

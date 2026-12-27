@@ -30,7 +30,10 @@ CONTAINERS = {
     "plex": "🎬 Plex", "jellyfin": "🎬 Jellyfin", "qbittorrent": "⬇️ qBittorrent (downloads)",
     "gluetun": "🛡 VPN (gluetun)", "sonarr": "📺 Sonarr (TV)", "radarr": "🎞 Radarr (movies)",
     "bazarr": "💬 Bazarr (subtitles)", "jackett": "🔎 Jackett (search)", "flaresolverr": "🧩 FlareSolverr",
-    "kometa": "🗂 Kometa (Plex collections)", "watchtower": "🔄 Watchtower (updates)",
+    "kometa": "🗂 Kometa (Plex collections)",
+    "grafana": "📈 Grafana", "victoriametrics": "📈 VictoriaMetrics (history)",
+    "node-exporter": "📈 node-exporter", "docker-stats": "📈 Container stats",
+    "socket-proxy-ro": "🔒 Docker proxy (read-only)", "ci-runners": "📈 CI runners (GitHub)",
     "pihole": "🚫 Pi-hole (ad blocking)", "cloudflared": "🌐 Cloudflare tunnel",
     "kagent-db": "🧠 Hermes memory (database)",
 }

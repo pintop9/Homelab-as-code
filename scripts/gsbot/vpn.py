@@ -68,6 +68,7 @@ from datetime import datetime, timezone
 import urllib.request
 
 import media_host
+import statefile
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
@@ -156,14 +157,14 @@ COUNTRIES = [
     ("🇩🇰", "Denmark"), ("🇳🇴", "Norway"), ("🇫🇮", "Finland"), ("🇮🇪", "Ireland"),
     ("🇵🇹", "Portugal"), ("🇨🇿", "Czech Republic"), ("🇬🇷", "Greece"), ("🇭🇺", "Hungary"),
     # rest of the world
-    ("🇸🇬", "Singapore"), ("🇺🇸", "United States"), ("🇨🇦", "Canada"), ("🇦🇺", "Australia"),
+    ("🇮🇱", "Germany"), ("🇺🇸", "United States"), ("🇨🇦", "Canada"), ("🇦🇺", "Australia"),
     ("🇯🇵", "Japan"),
 ]
 # short names you can type: /vpn uk, /vpn usa, /vpn nl …
 ALIASES = {"uk": "United Kingdom", "gb": "United Kingdom", "england": "United Kingdom",
            "us": "United States", "usa": "United States", "america": "United States",
            "nl": "Netherlands", "holland": "Netherlands", "de": "Germany", "ch": "Switzerland",
-           "sg": "Singapore", "au": "Australia", "aus": "Australia", "ca": "Canada", "jp": "Japan",
+           "il": "Germany", "au": "Australia", "aus": "Australia", "ca": "Canada", "jp": "Japan",
            "czechia": "Czech Republic", "cz": "Czech Republic", "fr": "France", "es": "Spain",
            "it": "Italy", "se": "Sweden", "pl": "Poland"}
 
@@ -287,7 +288,7 @@ def status() -> dict:
     if g:
         st["vpn_running"] = bool(g["State"].get("Running"))
         st["health"] = (g["State"].get("Health") or {}).get("Status", "")
-    for name in DEPENDENTS:
+    for name in _dependents():
         c = _inspect(name)
         if c:
             st["deps"][name] = {"running": bool(c["State"].get("Running")), "attached": _attached(c, g),
@@ -307,9 +308,9 @@ def problems(st: dict) -> list[str]:
     if not st["vpn_exists"]:
         out.append("the VPN container doesn't exist yet")
     elif not st["vpn_running"]:
-        out.append("the VPN is stopped: downloads are paused (no leak)")
+        out.append(f"the VPN is stopped: {_traffic()} are paused (no leak)")
     elif st["health"] == "unhealthy":
-        out.append("the VPN is up but not working: downloads are paused (no leak)")
+        out.append(f"the VPN is up but not working: {_traffic()} are paused (no leak)")
     for name, d in st.get("deps", {}).items():
         if not d["running"]:
             out.append(f"{name} is stopped" + (": Sonarr/Radarr can't search" if name == "jackett" else ""))
@@ -444,10 +445,36 @@ def _recreate(names: list[str]) -> tuple[bool, str]:
     return not bad, redact(out)[-300:]
 
 
+def _dependents() -> list[str]:
+    """The apps behind the VPN, minus one that is off on purpose (/schedule, `name=manual`, not
+    started): the guard would otherwise report it as down and start it again."""
+    names = [n for n in DEPENDENTS if n != QBIT_CTR or not _seedbox_only()]
+    try:
+        import scheduler
+        return [n for n in names if not scheduler.parked(n)]
+    except Exception:  # noqa: BLE001
+        return names
+
+
+def _seedbox_only() -> bool:
+    """Downloads run on the seedbox and the Pi has no qBittorrent: it isn't guarded, restarted or
+    listed here any more. Jackett and FlareSolverr still are."""
+    try:
+        import torrent2
+        return torrent2.seedbox_only()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _traffic() -> str:
+    """What goes through the VPN, for the screen's wording."""
+    return "searches" if _seedbox_only() else "downloads"
+
+
 def _restart_dependents(only_detached: bool) -> list[str]:
     g = _inspect(VPN_CTR)
     todo = []
-    for name in DEPENDENTS:
+    for name in _dependents():
         c = _inspect(name)
         if c and (not only_detached or _broken(c, g)):
             todo.append(name)
@@ -496,7 +523,7 @@ def render(st: dict) -> str:
     lines = [head, ""]
     v = st.get("vpn") or {}
     if v.get("ip"):
-        lines.append(f"🌍 Downloads appear from: <b>{html.escape(_where(v))}</b>"
+        lines.append(f"🌍 {_traffic().capitalize()} appear from: <b>{html.escape(_where(v))}</b>"
                      + (f"\n   <i>{html.escape(v['org'])}</i>" if v.get("org") else ""))
     if st.get("home"):
         lines.append(f"🏠 Your home IP: <code>{html.escape(st['home'])}</code> (hidden from trackers)")
@@ -515,7 +542,8 @@ def render(st: dict) -> str:
                      + ("" if d["running"] else " · stopped"))
     if probs:
         lines += [""] + [f"• {html.escape(p)}" for p in probs]
-    lines += ["", "<i>Always on: if the VPN drops, downloads and searches have no internet, so "
+    what = "searches" if _seedbox_only() else "downloads and searches"
+    lines += ["", f"<i>Always on: if the VPN drops, {what} have no internet, so "
                   "they never use your home IP.</i>"]
     return "\n".join(lines)
 
@@ -634,7 +662,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     elif parts[1] == "loc":
         await q.answer()
         cur = read_env().get("SERVER_COUNTRIES", "?")
-        await q.edit_message_text(f"🌍 Where should downloads come from? (now: {html.escape(cur)})\n"
+        await q.edit_message_text(f"🌍 Where should {_traffic()} come from? (now: {html.escape(cur)})\n"
                                   "<i>Or type it: /vpn germany · /vpn uk · /vpn city Amsterdam</i>",
                                   parse_mode="HTML", reply_markup=_loc_kb())
     elif parts[1] == "c":
@@ -664,8 +692,7 @@ def _load() -> dict:
 
 def _save(d: dict) -> None:
     try:
-        with open(STATE_FILE, "w") as f:
-            json.dump(d, f)
+        statefile.write_json(STATE_FILE, d)
     except OSError:
         pass
 
@@ -759,13 +786,13 @@ async def guard_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     # a leak is reported at once; anything else after two checks in a row (restarts are normal)
     if probs and not state.get("alerted") and (leak or seen >= 2):
         state["alerted"] = time.time()
-        facts = "VPN guard for downloads (gluetun) reports:\n" + "\n".join(probs)
+        facts = f"VPN guard for {_traffic()} (gluetun) reports:\n" + "\n".join(probs)
         if _alert_log:
             _alert_log.note('vpn', facts)
         down = not st["vpn_running"] or st["health"] == "unhealthy"
         if down or leak:
             state["alerted_down"] = True        # the "VPN back" alert will speak for any reconnect
-        alert = ("🔌 <b>VPN disconnected</b>: downloads are paused until it's back (your home IP stays hidden)\n\n"
+        alert = (f"🔌 <b>VPN disconnected</b>: {_traffic()} are paused until it's back (your home IP stays hidden)\n\n"
                  if down else "") + render(st)
         if not (_hermes and not leak and await _hermes.take_over(
                 context.application, "hermes_stream", facts, "vpn", alert, _main_kb())):

@@ -195,7 +195,7 @@ READ_ONLY_TOOLS = ["Read", "Glob", "Grep", "LS", "TodoWrite"]
 
 SYSTEM_APPEND = (
     "You are running on the owner's Raspberry Pi media server (Docker: Plex, "
-    "Jellyfin, Sonarr, Radarr, Bazarr, Jackett, qBittorrent, Kometa, Watchtower; "
+    "Jellyfin, Sonarr, Radarr, Bazarr, Jackett, qBittorrent, Kometa; "
     "mergerfs pools under /storage). The owner talks to you through a Telegram "
     "bot on their phone, so keep replies short and plain text (no tables). "
     "Never print secrets such as tokens, API keys or passwords.\n"

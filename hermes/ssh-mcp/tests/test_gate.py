@@ -18,7 +18,7 @@ READONLY = [
     "ip -brief addr", "timeout 5 ls /storage", "docker compose ps", "dmesg -T | grep -i usb",
     "vcgencmd measure_temp", "ps aux | grep plex | head", "find /var/log -name '*.gz' -size +10M",
     "docker stats --no-stream", "mount", "docker network ls", "grep -i error /var/log/syslog",
-    "/usr/bin/df -h", "/bin/cat /var/log/syslog", "cat /var/log/*.log", "sort -rn x", "uniq -c x",
+    "/usr/bin/df -h", "/bin/cat /var/log/syslog", "cat /var/log/*.log",
     "date", "hostname", "systemctl --failed", "systemctl --failed --no-pager", "ip -4 addr show",
     "docker inspect --format '{{.State.Status}}' plex", "docker inspect -f '{{.State.Status}} {{.RestartCount}} {{json .State.Health}}' plex", "ls 2>&1 | head", "systemctl list-units --type=service", "systemctl status plex -n 50 --no-pager", "systemctl show plex -p ActiveState",
     "grep reboot /var/log/syslog", "echo shutdown", "docker compose logs --tail 50 plex", "docker container stats --no-stream",
@@ -32,21 +32,21 @@ NEEDS_APPROVAL = [
     "sed -i s/a/b/ f", "docker compose up -d", "docker stats", "sleep 100 &", "chmod 777 /storage",
     "mount /dev/sda1 /mnt", "docker exec plex ls", "env rm x", "dmesg -c",
     # reads that can reach secrets
-    "docker inspect gluetun", "docker container inspect gluetun", "grep -r TOKEN /home/pi",
-    "grep -ri password /opt", "rgrep x /",
+    "docker inspect gluetun", "docker container inspect gluetun", "grep -ri password /opt",
     # a program at another path is not the system's cat / ls
     "/tmp/cat x", "./ls", "/usr/bin/sudo ls",
+    # a file outside the logs and the repo (test_secret_reads.py has the rest)
+    "sort -rn x", "uniq -c x",
     # globs or variables that could reach a secret file
-    "cat /opt/media/.e*", "cat /mnt/HDD/appdata/sonarr/config/conf*.xml", "cat ~/.ssh/id_ed2551*", "cat /etc/sha*ow", "cat /home/pi/homelab-as-code/config/kometa/*",
+    "cat /home/pi/homelab-as-code/config/kometa/*",
     "cat /opt/.$X", "cat /sec?ets/x",
     # flags or arguments that make a read-only tool write
     "sort -oFILE x", "sort -no out x", "find / -fprint0 out", "uniq in out", "tree -o out", "date -s 2020-01-01",
     "ss -K dst 1.2.3.4", "hostname newname", "ip -batch cmds.txt", "ip -b cmds.txt", "ip -force -br a", "sort --compress-program=sh x",
     # second Pi review
     "ip -4 netns exec ns rm -rf /x", "ip netns exec ns ls", "cat x >& /etc/foo", "cat x |& sudo tee /etc/y",
-    "cat ~/.ssh/id_{ed25519,rsa}", "cat .{e,}nv", "systemctl --failed restart plex", "systemctl -H host status",
-    "docker -H x ps", "cat x <<< y", "sh -c 'ls'", "sort -f .{e,}nv", "grep -f .{e,}nv x", "cat --format=.{e,}nv",
-    "docker ps; sort -f .{e,}nv", "echo a#; rm -rf /tmp/x", "ls x#; docker restart plex", "ls # comment", "systemctl -p status restart plex", "systemctl -n 5 status", "systemctl --state failed restart x",
+    "systemctl --failed restart plex", "systemctl -H host status",
+    "docker -H x ps", "cat x <<< y", "sh -c 'ls'", "echo a#; rm -rf /tmp/x", "ls x#; docker restart plex", "ls # comment", "systemctl -p status restart plex", "systemctl -n 5 status", "systemctl --state failed restart x",
     # third Pi review: streams that never end
     "docker compose logs -f", "docker container logs -f plex", "docker logs -ft plex", "docker container stats",
     "journalctl -f", "journalctl --follow", "journalctl -fu smbd", "tail -f /var/log/syslog", "tail -F x",
@@ -74,6 +74,11 @@ BLOCKED = [
     "bash -c 'sudo reboot'", "nice -n 5 shutdown now", "xargs reboot", "sudo -E -u root /sbin/reboot",
     "cat /mnt/HDD/appdata/sonarr/config/config.xml", "grep ApiKey /mnt/HDD/appdata/radarr/config/config.xml",
     "cat /qbittorrent/appdata/qBittorrent/qBittorrent.conf", "cat /etc/pihole/pihole.toml", "cat /etc/pihole/setupVars.conf",
+    # globs and braces that could be a login or .env file
+    "cat /opt/media/.e*", "cat /etc/sha*ow", "cat /mnt/HDD/appdata/sonarr/config/conf*.xml", "cat ~/.ssh/id_ed2551*", "cat ~/.ssh/id_{ed25519,rsa}",
+    "cat .{e,}nv", "sort -f .{e,}nv", "grep -f .{e,}nv x", "cat --format=.{e,}nv", "docker ps; sort -f .{e,}nv",
+    # a whole folder with a login file somewhere in it (test_secret_reads.py has the rest)
+    "grep -r TOKEN /home/pi", "rgrep x /",
     "cat /opt/media/.e''nv", "cat /opt/media/.e\\nv", "cat 'vpn.env'",
 ]
 

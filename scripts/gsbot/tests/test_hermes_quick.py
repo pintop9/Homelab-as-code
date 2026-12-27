@@ -1,4 +1,4 @@
-"""Quick asks skip qwen3's thinking step (hermes_quick.py), troubleshooting keeps it."""
+"""Quick asks skip the model's thinking step (hermes_quick.py; qwen3.5 via think-switch), troubleshooting keeps it."""
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +11,7 @@ class IsQuick(unittest.TestCase):
         for ask in ("is jellyfin up?", "is the pi ok?", "Is bazarr OK", "what's downloading at the moment?",
                     "help", "/help", "who are you?", "list containers", "any open issues on github?",
                     "do I have Severance?", "did my last merge deploy to the pi?", "status",
-                    "what do you remember about sonarr?", "is jellyfin down?"):
+                    "what do you remember about sonarr?", "wie geht es dem Pi?", "is jellyfin down?"):
             with self.subTest(ask=ask):
                 self.assertTrue(q.is_quick(ask))
 
@@ -19,7 +19,7 @@ class IsQuick(unittest.TestCase):
         for ask in ("sonarr keeps crashing", "the pi feels slow right now, why?", "radarr is stuck, restart it",
                     "is the VPN leaking?", "is sonarr down again?", "plex or jellyfin for outside? pick one",
                     "should I switch my USB drives to RAID 5?", "my /storage drive just went read-only",
-                    "run echo hi on the pi", "is it safe to turn the vpn off?",
+                    "warum hängt sonarr?", "run echo hi on the pi", "is it safe to turn the vpn off?",
                     "is it a good idea to leave the pi on?", "is it ok to keep plex running?", ""):
             with self.subTest(ask=ask):
                 self.assertFalse(q.is_quick(ask))
@@ -42,17 +42,33 @@ class IsQuick(unittest.TestCase):
 
 
 class BotWiring(unittest.TestCase):
-    AGENTS = [("kagent/hermes", "qwen3:8b"), ("kagent/coder", "qwen3.5:9b")]
+    DIRECT = "http://ollama.ollama.svc.cluster.local:11434"
+    SWITCH = "http://think-switch.hermes-tools.svc.cluster.local:11434"
+    ROWS = [("kagent/hermes", "qwen3:8b", 16384, DIRECT), ("kagent/coder", "qwen3.5:9b", 24576, DIRECT)]
 
     def test_quick_ask_only_on_qwen3(self):
-        with patch.object(hermes, "agents", return_value=self.AGENTS), patch.object(hermes, "NO_THINK", True):
+        with patch.object(hermes, "_agent_rows", return_value=self.ROWS), patch.object(hermes, "NO_THINK", True):
             self.assertIs(hermes.quick_ask("is jellyfin up?", "kagent/hermes"), True)
             self.assertIsNone(hermes.quick_ask("is jellyfin up?", "kagent/coder"))
             # any other ask says /think, so an earlier /no_think in the chat doesn't carry over
             self.assertIs(hermes.quick_ask("sonarr keeps crashing", "kagent/hermes"), False)
 
+    def test_qwen35_behind_think_switch_gets_the_mark(self):
+        rows = [("kagent/hermes", "qwen3.5:9b", 24576, self.SWITCH), ("kagent/coder", "qwen3.5:9b", 24576, self.DIRECT)]
+        with patch.object(hermes, "_agent_rows", return_value=rows), patch.object(hermes, "NO_THINK", True):
+            self.assertIs(hermes.quick_ask("is jellyfin up?", "kagent/hermes"), True)
+            self.assertIs(hermes.quick_ask("sonarr keeps crashing", "kagent/hermes"), False)
+            self.assertIsNone(hermes.quick_ask("is jellyfin up?", "kagent/coder"))
+            self.assertIsNone(hermes.quick_ask("is jellyfin up?", "kagent/unknown"))
+
+    def test_hermes_in_git_goes_through_think_switch(self):
+        # the real manifests: Hermes (qwen3.5) reaches Ollama through think-switch, so quick asks are marked
+        self.assertIn("think-switch", next(h for a, _, _, h in hermes._agent_rows() if a == "kagent/hermes"))
+        with patch.object(hermes, "NO_THINK", True):
+            self.assertIs(hermes.quick_ask("is jellyfin up?", "kagent/hermes"), True)
+
     def test_switch_off(self):
-        with patch.object(hermes, "agents", return_value=self.AGENTS), patch.object(hermes, "NO_THINK", False):
+        with patch.object(hermes, "_agent_rows", return_value=self.ROWS), patch.object(hermes, "NO_THINK", False):
             self.assertIsNone(hermes.quick_ask("is jellyfin up?", "kagent/hermes"))
             self.assertEqual(hermes._message("why?", None, quick=None)["parts"], [{"text": "why?"}])
 

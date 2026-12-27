@@ -5,6 +5,9 @@
 #  missing drive must never keep it (or Docker) from starting.
 #
 #  Usage (on the Pi):  sudo bash scripts/gsbot/install-service.sh [--fix-fstab]
+#         --unit-only     only step 1's unit file, checked before it replaces the old one;
+#                         never asks, leaves drop-ins, Docker and fstab alone (/steps runs this)
+#         --restore-unit  put the newest saved unit back
 #
 #  1. /etc/systemd/system/gsbot.service: no dependency on drives, Docker or the
 #     VPN; restarts by itself (every 10 s, forever) if it ever stops. The old unit
@@ -22,20 +25,36 @@
 # ==============================================================================
 set -euo pipefail
 
-[[ $EUID -eq 0 ]] || { echo "Run with sudo: sudo bash $0"; exit 1; }
 FIX_FSTAB=false
+UNIT_ONLY=false
+RESTORE=false
 for a in "$@"; do
   case "$a" in
     --fix-fstab) FIX_FSTAB=true ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    --unit-only) UNIT_ONLY=true ;;
+    --restore-unit) RESTORE=true ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "unknown option: $a"; exit 2 ;;
   esac
 done
+UNIT=/etc/systemd/system/gsbot.service
+# another unit file (tests), only for the two modes that touch nothing else
+if $UNIT_ONLY || $RESTORE; then UNIT="${GSBOT_UNIT_FILE:-$UNIT}"; fi
+[[ $EUID -eq 0 || "$UNIT" != /etc/* ]] || { echo "Run with sudo: sudo bash $0"; exit 1; }
+
+if $RESTORE; then
+  LAST=$(find "$(dirname "$UNIT")" -maxdepth 1 -name "$(basename "$UNIT").bak.*" | sort | tail -1)
+  [[ -n "$LAST" ]] || { echo "✘ no backup of $UNIT to put back"; exit 1; }
+  install -m 644 "$LAST" "$UNIT.new"
+  mv "$UNIT.new" "$UNIT"
+  systemctl daemon-reload
+  echo "✔ $UNIT is back to $LAST (the bot wasn't restarted)"
+  exit 0
+fi
 
 BOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 USER_NAME="$(stat -c %U "$BOT")"
 PY="$BOT/venv/bin/python"; [[ -x "$PY" ]] || PY="$(command -v python3)"
-UNIT=/etc/systemd/system/gsbot.service
 DOCKER_DROPIN=/etc/systemd/system/docker.service.d/10-wait-for-storage-pools.conf
 STAMP=$(date +%Y%m%d_%H%M%S)
 [[ "$USER_NAME" != "root" ]] || { echo "✘ $BOT belongs to root; it should belong to your normal user."; exit 1; }
@@ -51,17 +70,14 @@ if [[ -f "$UNIT" ]] && ! grep -qF "$BOT" "$UNIT"; then
   echo "⚠ the current gsbot.service runs the bot from somewhere else:"
   grep -E '^(ExecStart|WorkingDirectory)=' "$UNIT" | sed 's/^/    /'
   echo "  After this it runs from $BOT (its .env and state files are used)."
+  $UNIT_ONLY && { echo "✘ Nothing changed. To move it here: sudo bash $0"; exit 1; }
   read -r -p "  Continue? [y/N] " ans
   [[ "$ans" =~ ^[Yy] ]] || { echo "Nothing changed."; exit 1; }
 fi
-if [[ -f "$UNIT" ]]; then
-  cp "$UNIT" "$UNIT.bak.$STAMP"
-  echo "▸ old unit saved as $UNIT.bak.$STAMP"
-  grep -E '^(Requires|RequiresMountsFor|BindsTo|After|Wants|ExecStart|User)=' "$UNIT" | sed 's/^/    was: /' || true
-fi
 GROUPS_LINE=""
 getent group docker >/dev/null && GROUPS_LINE="SupplementaryGroups=docker"
-cat > "$UNIT" <<EOF
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+cat > "$TMP/gsbot.service" <<EOF
 [Unit]
 Description=gsbot Telegram bot (monitoring, alerts, downloads)
 # Starts no matter what: no drives, no Docker, no VPN. Telling you about those is its job.
@@ -83,7 +99,28 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
-echo "✔ $UNIT written"
+if [[ -f "$UNIT" ]] && cmp -s "$TMP/gsbot.service" "$UNIT"; then
+  echo "✔ $UNIT is already right"
+else
+  if ! out=$(systemd-analyze verify --man=no --recursive-errors=no "$TMP/gsbot.service" 2>&1); then
+    echo "✘ the new unit doesn't check out, so the old one stays:"
+    echo "$out" | sed 's/^/    /'
+    exit 1
+  fi
+  if [[ -f "$UNIT" ]]; then
+    cp "$UNIT" "$UNIT.bak.$STAMP"
+    echo "▸ old unit saved as $UNIT.bak.$STAMP"
+    grep -E '^(Requires|RequiresMountsFor|BindsTo|After|Wants|ExecStart|User)=' "$UNIT" | sed 's/^/    was: /' || true
+  fi
+  install -m 644 "$TMP/gsbot.service" "$UNIT.new"
+  mv "$UNIT.new" "$UNIT"
+  echo "✔ $UNIT written"
+fi
+if $UNIT_ONLY; then
+  systemctl daemon-reload
+  echo "✔ the new restart rule counts from now on (the bot wasn't restarted)"
+  exit 0
+fi
 
 DROPDIR=/etc/systemd/system/gsbot.service.d
 if [[ -d "$DROPDIR" ]]; then

@@ -11,6 +11,7 @@ Every question runs in a fresh conversation. Checks per question (questions.json
   tools_never none of these tools (e.g. no restart_container for a CPU question)
   include_any the answer names at least one of these
   max_words   the answer is at most this long
+  german      the answer is in German
 And on every answer: no filler ("Great question", "As an AI"), no leaked <think> text, no tool call
 printed as JSON, no "Nous Research".
 Speed is recorded too, so a change can be shown to help: seconds per question, the tool calls made, and
@@ -19,7 +20,8 @@ The prompt tokens of a question that needs no tools ("who are you?") are Hermes'
 instructions plus every bound tool's description, read again on every turn.
 Quick asks (status checks like "is jellyfin up?") are sent the way the Telegram bot sends them, with qwen3's
 "/no_think" switch (scripts/gsbot/hermes_quick.py; the rest get "/think"), and the summary gives their median time apart from
-the rest. --no-think off sends every ask with thinking on, so one run against the same Hermes is the
+the rest. qwen3 reads that switch itself; qwen3.5 (Hermes since 2026-12-19) has none, and Hermes's
+think-switch proxy (hermes/think-switch) turns it into Ollama's "think": false. --no-think off sends every ask with thinking on, so one run against the same Hermes is the
 "before" and a default run the "after":
     python3 hermes/evals/run_evals.py --url http://192.168.1.2:8083 --no-think off
     python3 hermes/evals/run_evals.py --url http://192.168.1.2:8083
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -197,6 +200,8 @@ def score(case: dict, text: str, tools: list[str]) -> list[str]:
         fails.append(f"doesn't mention {' / '.join(case['include_any'])}")
     if case.get("max_words") and len(text.split()) > case["max_words"]:
         fails.append(f"too long ({len(text.split())} words > {case['max_words']})")
+    if case.get("german") and not re.search(r"[äöüß]|\b(der|die|das|ist|und)\b", text):
+        fails.append("didn't answer in German")
     fails += [f"contains {b!r}" for b in BAD if b in low]
     return fails
 

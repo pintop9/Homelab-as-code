@@ -57,6 +57,20 @@ class SeedboxDelete(unittest.TestCase):
         cleanup.assert_not_called()        # never clean up Pi paths for a seedbox torrent
         self.assertIn("from the seedbox", shown.call_args.kwargs["note"])
 
+    def test_seedbox_silent_on_the_check_is_not_still_there(self):
+        sb, pi = mock.Mock(), mock.Mock()
+        sb.info.side_effect = t.QbitError("timed out")       # the check after the delete gets no answer
+        offline_row = dict(SB, _sb_offline=True)
+        with mock.patch.object(t, "_get_seedbox_qbit", return_value=sb), \
+                mock.patch.object(t, "_get_qbit", return_value=pi), \
+                mock.patch.object(t, "_seedbox_fallback_row", return_value=offline_row), \
+                mock.patch.object(dv, "show_delete", mock.AsyncMock()) as shown, \
+                mock.patch.object(dv.asyncio, "sleep", mock.AsyncMock()):
+            asyncio.run(dv.delete_one(query(), ctx(), H[:16], "f"))
+        sb.delete.assert_called_once_with([H], True)
+        self.assertNotIn("still in qBittorrent", shown.call_args.kwargs["note"])
+        self.assertIn("from the seedbox", shown.call_args.kwargs["note"])
+
     def test_pause_goes_to_the_seedbox(self):
         sb, pi = mock.Mock(), mock.Mock()
         with mock.patch.object(t, "_get_seedbox_qbit", return_value=sb), \
@@ -67,6 +81,114 @@ class SeedboxDelete(unittest.TestCase):
 
     def test_delete_list_includes_seedbox(self):
         self.assertEqual(dv._delete_items([dict(SB)], []), [dict(SB)])
+
+
+class SeedboxAndPiDelete(unittest.TestCase):
+    """🗑 Seedbox + Pi: the seedbox's torrent + files, then the sync's copy on the Pi."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        t._seedbox_hashes.add(H)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, ".seedbox-tv-sonarr")
+        self.copy = os.path.join(self.root, "Show.S01.1080p")
+        os.makedirs(self.copy)
+        open(os.path.join(self.copy, "e01.mkv"), "w").close()
+        self.item = dict(SB, category="tv-sonarr", _local_path=self.copy)
+        self.patches = [mock.patch.object(dv, "_seedbox_dest_roots", return_value={self.root}),
+                        mock.patch.object(t, "_synced", return_value={H: {"path": self.copy}})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+        t._seedbox_hashes.discard(H)
+        t._seedbox_list.update(ts=0.0, items=[], error="")
+
+    def ctx(self):
+        return SimpleNamespace(chat_data={"dv_del": {H[:16]: dict(self.item)}, "dv_del_page": 0},
+                               bot=SimpleNamespace())
+
+    def screen(self, fn, *args):
+        seen = {}
+
+        async def edit(bot, chat, mid, text, kb):
+            seen.update(text=text, buttons={b.text: b.callback_data for row in kb.inline_keyboard for b in row})
+        with mock.patch.object(dv, "_edit", edit):
+            asyncio.run(fn(query(), self.ctx(), *args))
+        return seen
+
+    def test_confirm_offers_seedbox_only_or_both(self):
+        seen = self.screen(dv.confirm_delete_one, H[:16])
+        self.assertEqual(seen["buttons"]["☁️ Seedbox only"], f"dv:DEL:{H[:16]}:f")
+        self.assertEqual(seen["buttons"]["🗑 Seedbox + Pi"], f"dv:DELB:{H[:16]}")
+        self.assertNotIn("🗑 Delete + files", seen["buttons"])   # no duplicate button
+        self.assertIn("Sonarr/Radarr", seen["text"])
+
+    def test_both_asks_once_more(self):
+        seen = self.screen(dv.confirm_delete_both, H[:16])
+        self.assertIn("can't be undone", seen["text"])
+        self.assertIn(self.copy, seen["text"])
+        self.assertEqual(seen["buttons"]["🗑 Yes, delete both"], f"dv:DEL:{H[:16]}:b")
+
+    def test_both_deletes_the_seedbox_then_the_pi_copy(self):
+        import os
+        sb, pi = mock.Mock(), mock.Mock()
+        sb.info.return_value = []
+        with mock.patch.object(t, "_get_seedbox_qbit", return_value=sb), \
+                mock.patch.object(t, "_get_qbit", return_value=pi), \
+                mock.patch.object(dv, "show_delete", mock.AsyncMock()) as shown, \
+                mock.patch.object(dv.asyncio, "sleep", mock.AsyncMock()):
+            asyncio.run(dv.delete_one(query(), self.ctx(), H[:16], "b"))
+        sb.delete.assert_called_once_with([H], True)
+        pi.delete.assert_not_called()
+        self.assertFalse(os.path.exists(self.copy))
+        self.assertTrue(os.path.isdir(self.root))          # never the sync's folder itself
+        self.assertIn("the seedbox and the Pi", shown.call_args.kwargs["note"])
+
+    def test_pi_copy_stays_when_the_seedbox_delete_fails(self):
+        import os
+        sb = mock.Mock()
+        sb.info.return_value = [{"hash": H}]
+        with mock.patch.object(t, "_get_seedbox_qbit", return_value=sb), \
+                mock.patch.object(dv, "show_delete", mock.AsyncMock()) as shown, \
+                mock.patch.object(dv.asyncio, "sleep", mock.AsyncMock()):
+            asyncio.run(dv.delete_one(query(), self.ctx(), H[:16], "b"))
+        self.assertTrue(os.path.exists(self.copy))
+        self.assertIn("still in qBittorrent", shown.call_args.kwargs["note"])
+
+    def test_only_inside_a_sync_folder(self):
+        with mock.patch.object(dv, "_seedbox_dest_roots", return_value={"/somewhere/else"}):
+            path, why = dv.pi_copy_check(self.item)
+        self.assertEqual(path, "")
+        self.assertIn("SEEDBOX_DEST", why)
+
+    def test_kept_when_another_torrent_shares_the_copy(self):
+        other = "d" * 40
+        with mock.patch.object(t, "_synced", return_value={H: {"path": self.copy}, other: {"path": self.copy}}):
+            path, why = dv.pi_copy_check(self.item)
+        self.assertEqual(path, "")
+        self.assertIn("another", why)
+
+    def test_both_needs_a_seedbox_torrent(self):
+        item = dict(self.item, _where="pi")
+        ctx = SimpleNamespace(chat_data={"dv_del": {H[:16]: item}, "dv_del_page": 0}, bot=SimpleNamespace())
+        with mock.patch.object(dv, "show_delete", mock.AsyncMock()) as shown, \
+                mock.patch.object(dv, "delete_pi_copy") as pi_del:
+            asyncio.run(dv.delete_one(query(), ctx, H[:16], "b"))
+        pi_del.assert_not_called()
+        self.assertIn("out of date", shown.call_args.kwargs["note"])
+
+    def test_real_dest_roots_come_from_the_sync_config(self):
+        self.patches[0].stop()
+        try:
+            roots = dv._seedbox_dest_roots()
+        finally:
+            self.patches[0].start()
+        self.assertIn("/storage/shows/.seedbox-tv-sonarr", roots)
 
 
 if __name__ == "__main__":

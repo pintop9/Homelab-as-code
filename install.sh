@@ -16,6 +16,7 @@
 #    vpn           Gluetun                                            — profile vpn
 #    dns           Pi-hole                                            — profile dns
 #    ai-memory     kagent-db: Postgres + pgvector, Hermes's memory    — profile hermes
+#    monitoring    Grafana + VictoriaMetrics + node-exporter           — profile monitoring
 #
 #  Writes PI_ROLES and COMPOSE_PROFILES into .env next to docker-compose.yml, so a
 #  plain `docker compose up -d` (and the auto-update) start exactly these roles.
@@ -150,7 +151,7 @@ if has media-server; then
 fi
 PROFILES=$(keep_addons "$(roles_to_profiles "$ROLES" "$REMOTE")" "$OLD_PROFILES" "$ROLES")
 
-summary="Roles: $ROLES\nContainers (compose profiles): ${PROFILES:-none, only Watchtower}\n"
+summary="Roles: $ROLES\nContainers (compose profiles): ${PROFILES:-none}\n"
 REMOVED=""
 for p in ${OLD_PROFILES//,/ }; do [[ ",$PROFILES," == *",$p,"* ]] || REMOVED+="${REMOVED:+,}$p"; done
 [[ -n "$REMOVED" ]] && summary+="\nNo longer here: $REMOVED (their containers are stopped and removed; settings and media stay)\n"
@@ -239,6 +240,27 @@ setup_ai_memory() {
   warn "Its data folder is /mnt/Giant/appdata/kagent-db (ext4: Postgres can't use NTFS). Change it in docker-compose.yml on another machine."
 }
 
+setup_monitoring() {
+  # Grafana and VictoriaMetrics run as 1000:1000: their data folders must be theirs, or Docker
+  # makes them as root and both restart in a loop (on an ext4 drive; NTFS shows everything as 1000)
+  local d
+  for d in /mnt/HDD/appdata/grafana /mnt/HDD/appdata/victoriametrics; do
+    [[ -d "$d" ]] && continue
+    run sudo mkdir -p "$d" && { run sudo chown 1000:1000 "$d" 2>/dev/null || true; }
+  done
+  run mkdir -p "$REPO/.deploys"   # DORA metrics (scripts/dora.py): node-exporter mounts it; must not be made by Docker as root
+  # Grafana's admin password, in .env (git-ignored): docker-compose.yml passes it to Grafana,
+  # which reads it only the first time it starts with an empty data folder.
+  if [[ -n "$(env_get "$ROOT_ENV" GRAFANA_ADMIN_PASSWORD)" ]]; then
+    ok "Grafana: admin password already in .env"; return
+  fi
+  say "Grafana (monitoring): a random admin password in .env, never committed"
+  $DRY && { echo "  [dry-run] write GRAFANA_ADMIN_PASSWORD into .env"; return; }
+  env_set "$ROOT_ENV" GRAFANA_ADMIN_PASSWORD "$(openssl rand -hex 16)"
+  chmod 600 "$ROOT_ENV"
+  ok "Grafana: user admin, password: grep GRAFANA_ADMIN_PASSWORD .env"
+}
+
 setup_ai_agent() {
   say "AI agent Hermes (hermes/README.md)"
   if grep -qi microsoft /proc/version 2>/dev/null; then
@@ -260,6 +282,7 @@ has vpn && setup_vpn
 has agent && setup_agent
 has ai-agent && setup_ai_agent
 has ai-memory && setup_ai_memory
+has monitoring && setup_monitoring
 
 # Drives: media, downloads and Hermes's memory DB live on USB drives. Check them before the containers start
 # (scripts/drive-onboard.sh: read-only check; --setup asks before every change).
@@ -279,6 +302,15 @@ if has media-server || has downloader || has ai-memory; then
 fi
 
 # ------------------------------------------------------------------ 3) record + start
+# Validate compose models BEFORE writing .env, so a broken setup leaves no partial state.
+if [[ -n "$REMOVED" ]] && ! $DRY; then
+  svcs=$(COMPOSE_PROFILES="$OLD_PROFILES" docker compose config --no-env-resolution --services) \
+    || { echo "✘ docker compose can't read the old setup ($OLD_PROFILES); roles were not changed."; exit 1; }
+  keep=$(COMPOSE_PROFILES="$PROFILES" docker compose config --no-env-resolution --services) \
+    || { echo "✘ docker compose can't read the new setup ($PROFILES); roles were not changed."; exit 1; }
+  gone=$(comm -23 <(sort <<<"$svcs") <(sort <<<"$keep") | tr '\n' ' ')
+fi
+
 if $DRY; then
   echo "  [dry-run] .env: PI_ROLES=$ROLES COMPOSE_PROFILES=$PROFILES"
 else
@@ -287,22 +319,28 @@ else
   ok ".env: PI_ROLES=$ROLES  COMPOSE_PROFILES=$PROFILES"
 fi
 
-if [[ -n "$REMOVED" ]]; then
-  # Both sets from complete models (a profile alone can miss its dependencies, e.g. gluetun)
-  svcs=$(COMPOSE_PROFILES="$OLD_PROFILES" docker compose config --no-env-resolution --services) \
-    || { echo "✘ docker compose can't read the old setup ($OLD_PROFILES)"; exit 1; }
-  keep=$(COMPOSE_PROFILES="$PROFILES" docker compose config --no-env-resolution --services) \
-    || { echo "✘ docker compose can't read the new setup ($PROFILES)"; exit 1; }
-  svcs=$(grep -v '^watchtower$' <<<"$svcs" || true)
-  gone=$(comm -23 <(sort <<<"$svcs") <(sort <<<"$keep") | tr '\n' ' ')
+if [[ -n "$REMOVED" ]] && ! $DRY; then
   if [[ -n "${gone// }" ]] && ask_yes "Stop and remove the containers this machine no longer runs: $gone? (settings and media stay)" yes; then
     read -ra gone_list <<<"$gone"
     run env COMPOSE_PROFILES="$OLD_PROFILES" docker compose rm -sf "${gone_list[@]}"
   fi
 fi
 if command -v docker >/dev/null; then
-  say "Starting this machine's containers"
-  run docker compose up -d
+  # Plex mounts /mnt/Giant at /media/Giant inside its read-only /storage bind, where Docker can't
+  # make the folder itself (it used to make /storage as root anyway): make it before Plex starts
+  if has media-server && ! [[ -d /storage/Giant ]]; then
+    run mkdir -p /storage/Giant 2>/dev/null || run sudo mkdir -p /storage/Giant
+  fi
+  # Jellyfin's Live TV recordings folder: only on a mounted /mnt/Giant (another device than /), as
+  # this user, so Docker doesn't make it as root or on the SD card
+  if has media-server && ! [[ -d /mnt/Giant/Recordings ]] \
+     && [[ -n "$(stat -c %d /mnt/Giant/. 2>/dev/null)" && "$(stat -c %d /mnt/Giant/. 2>/dev/null)" != "$(stat -c %d /)" ]]; then
+    run mkdir -p /mnt/Giant/Recordings 2>/dev/null || true
+  fi
+  if [[ -n "$PROFILES" ]]; then   # no roles with containers: `up` would only fail
+    say "Starting this machine's containers"
+    run docker compose up -d
+  fi
 fi
 
 echo
@@ -311,5 +349,6 @@ has media-server && echo "   Plex  http://$(hostname -I | awk '{print $1}'):3240
 has downloader   && echo "   qBittorrent :8080   Sonarr :8989   Radarr :7878   Jackett :9117 — then /vpn in Telegram"
 has dns          && echo "   Pi-hole admin :8053/admin (password: docker exec pihole pihole setpassword); router DNS → this machine"
 has ai-memory    && echo "   Hermes memory DB on :5432 (kagent-db); its password: grep POSTGRES_PASSWORD kagentdb/db.env"
+has monitoring   && echo "   Grafana http://$(hostname -I | awk '{print $1}'):3000 (user admin; password: grep GRAFANA_ADMIN_PASSWORD .env)"
 has agent        && echo "   Telegram: /start · deploy on merge: systemctl status pi-github-webhook"
 echo "   Change roles any time: ./install.sh   ·   see them: ./install.sh --show"

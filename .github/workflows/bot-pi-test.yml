@@ -2,15 +2,6 @@
 # same Python and library versions as the live bot. bot-check.yml still runs on GitHub's runners.
 name: Bot tests on the Pi
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  pull_request:
-#    paths:
-#      - scripts/gsbot/**
-#      - scripts/pi-deploy.sh
-#      - scripts/ci/pi-bot-test.sh
-#      - .github/workflows/bot-pi-test.yml
-#  workflow_dispatch:
 on:
   workflow_dispatch:   # by hand only, in the public copy
 

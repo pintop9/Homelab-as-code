@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -91,8 +92,38 @@ class GateTest(unittest.TestCase):
 
     def test_every_ansible_job_has_a_playbook(self) -> None:
         book = pc_remote.ANSIBLE_DIR
-        for name in ("status", "sleep", "lock", "updates", "apollo"):
+        for name in ("status", "sleep", "lock", "updates", "apollo", "wsl"):
             self.assertTrue((book / f"{name}.yml").is_file(), name)
+
+    def test_wsl_jobs_need_windows(self) -> None:
+        orig = pc_remote.current_os
+        try:
+            pc_remote.current_os = lambda hosts=None: "linux"
+            for job in ("wsl-status", "wsl-restart", "wsl-stop"):
+                with self.assertRaises(pc_remote.JobError, msg=job):
+                    pc_remote.run_job(job, [])
+        finally:
+            pc_remote.current_os = orig
+
+    def test_wsl_jobs_pass_their_action_to_the_playbook(self) -> None:
+        # not as "action": that's one of Ansible's reserved names (a warning on every run)
+        calls = []
+        with mock.patch.object(pc_remote, "current_os", lambda hosts=None: "windows"), \
+                mock.patch.object(pc_remote, "playbook", lambda *a, **kw: calls.append((a, kw)) or "ok"):
+            for job in ("wsl-status", "wsl-restart", "wsl-stop"):
+                pc_remote.run_job(job, [])
+        self.assertEqual([(a[0], kw["extra"]) for a, kw in calls],
+                         [("wsl", {"pc_remote_wsl": "status"}), ("wsl", {"pc_remote_wsl": "restart"}),
+                          ("wsl", {"pc_remote_wsl": "stop"})])
+        book = (pc_remote.ANSIBLE_DIR / "wsl.yml").read_text()
+        self.assertIn("pc_remote_wsl | default('status')", book)
+        self.assertNotIn("--exec", book)   # a wsl.exe that ends at once lets WSL stop again
+        self.assertIn("Start-ScheduledTask -TaskName 'Hermes WSL'", book)
+
+    def test_wsl_jobs_need_confirm_or_not(self) -> None:
+        self.assertFalse(pc_remote.JOBS["wsl-status"][1])
+        self.assertTrue(pc_remote.JOBS["wsl-restart"][1])
+        self.assertTrue(pc_remote.JOBS["wsl-stop"][1])
 
 
 class ServerTest(unittest.TestCase):

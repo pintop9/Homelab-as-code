@@ -11,6 +11,8 @@
     - the launcher copy in <NpuRoot>\run\start-ovms.ps1 is refreshed (its log is now ovms-npu-agent.log)
     - firewall rule "Hermes backup OVMS (WSL)" -> "NPU agent OVMS (WSL)" (admin; otherwise the command
       is printed and the old rule keeps working meanwhile)
+    - firewall rule "NPU agent OVMS (Pi)": the refreshed launcher listens on every address, and this
+      rule lets the Pi (-PiHost) in for the bot's daily backup check, like install.ps1 -NpuAgent
   WSL (rename-on-pc.sh): relay unit hermes-ovms-relay -> npu-ovms-relay, and in kagent the Agent
   hermes -> npu-agent (AgentTemplate/ConfigMap hermes-backup* -> npu-agent*), kagent controller untouched.
 
@@ -19,7 +21,8 @@
 [CmdletBinding()]
 param(
   [string]$Distro = "Debian",
-  [string]$NpuRoot = (Join-Path $env:USERPROFILE "hermes-npu")
+  [string]$NpuRoot = (Join-Path $env:USERPROFILE "hermes-npu"),
+  [string]$PiHost = "192.168.1.3"   # same default as hermes/wsl/install.ps1
 )
 $ErrorActionPreference = "Stop"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -87,6 +90,15 @@ elseif ($old) {
 }
 elseif ($isAdmin) { Invoke-Expression $fwNew | Out-Null; Ok "rule added" }
 else { Write-Host "! No rule yet: in an Administrator PowerShell run once:`n  $fwNew" -ForegroundColor Yellow }
+
+# The launcher copied in step 1 makes OVMS listen on every address, so without this rule the Pi's daily
+# backup check (scripts/gsbot/backup_check.py) is turned away. Same rule as install.ps1 -NpuAgent step 4.
+Say "2b) firewall rule 'NPU agent OVMS (Pi)' ($PiHost)"
+$fwPi = "New-NetFirewallRule -DisplayName 'NPU agent OVMS (Pi)' -Direction Inbound -Protocol TCP -LocalPort 8765 " +
+        "-Program '$ovmsExe' -RemoteAddress $PiHost -Action Allow"
+if (Get-NetFirewallRule -DisplayName "NPU agent OVMS (Pi)" -ErrorAction SilentlyContinue) { Ok "rule exists" }
+elseif ($isAdmin) { Invoke-Expression $fwPi | Out-Null; Ok "rule added" }
+else { Write-Host "! No rule yet (the Pi's backup check can't reach OVMS): in an Administrator PowerShell run once:`n  $fwPi" -ForegroundColor Yellow }
 
 # ------------------------------------------------------------------ 3) inside WSL
 Say "3) WSL: relay unit and the kagent Agent"

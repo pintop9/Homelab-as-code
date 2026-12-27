@@ -74,7 +74,7 @@ JACKETT_FALLBACK = [
 # chain walks to the next indexer as soon as one truly fails/times out, so
 # a single slow indexer doesn't multiply this delay across the whole
 # fallback chain unless every one of them is actually this slow).
-SEARCH_TIMEOUT   = int(_env("JACKETT_TIMEOUT", "50"))
+SEARCH_TIMEOUT   = int(_env("JACKETT_TIMEOUT") or "50")   # an empty line in .env (as .env.example has) means the default
 # Results shown per page in /dl (pagination — Next/Prev buttons page through
 # the full result set instead of only ever showing the first 8).
 PAGE_SIZE        = int(_env("DL_MAX_RESULTS", "8"))
@@ -116,6 +116,11 @@ QBIT_TIMEOUT     = int(_env("QBIT_TIMEOUT", "20"))
 # QBIT_SEEDBOX=on: new downloads go to the seedbox's qBittorrent (login from scripts/seedbox/seedbox.env),
 # under the category sb-movies / sb-shows / sb-audiobooks / sb-other; the seedbox sync copies them home.
 QBIT_SEEDBOX     = _env("QBIT_SEEDBOX", "off").lower() in ("1", "on", "true", "yes")
+# With the seedbox on, every /dl or 🏹 Hunt grab asks first: copy it to the Pi, or only seed it on the
+# seedbox (category DL_SEED_CATEGORY, which must be in SEEDBOX_SEED_ONLY in seedbox.env).
+# DL_ASK_COPY=off skips the question: /dl grabs copy, Hunt grabs only seed (as before).
+DL_ASK_COPY      = _env("DL_ASK_COPY", "on").lower() not in ("0", "off", "false", "no")
+DL_SEED_CATEGORY = _env("DL_SEED_CATEGORY", "seed") or "seed"
 SEEDBOX_ENV      = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "seedbox", "seedbox.env")
 
 # Optional: keyword block-list for the title filter (comma-separated)
@@ -614,7 +619,8 @@ class JackettSearch:
         self.indexers = indexer_chain()
         # status[indexer] = "pending" | "ok" | "empty" | "error"
         self.status: dict[str, str] = {ind: "pending" for ind in self.indexers}
-        self.counts: dict[str, int] = {ind: 0 for ind in self.indexers}
+        self.counts: dict[str, int] = {ind: 0 for ind in self.indexers}   # different torrents per site
+        self._keys: dict[str, set[str]] = {}
         self._remaining: dict[str, int] = {ind: len(self.queries) for ind in self.indexers}
         self._errors: dict[str, str] = {}
         self.timings: dict[str, float] = {}
@@ -633,7 +639,9 @@ class JackettSearch:
             results, err = [], repr(e)
         accepted = _accept_results(ind, query, results, self.must_words)
         self._raw.extend(accepted)
-        self.counts[ind] += len(accepted)
+        keys = self._keys.setdefault(ind, set())      # two queries (S02, Season 2) find the same ones
+        keys.update(_result_dedupe_key(r) for r in accepted)
+        self.counts[ind] = len(keys)
         if err:
             self._errors[ind] = err
             print(f"[jackett] {ind}: {err}")
@@ -796,6 +804,7 @@ class QbitClient:
         save_path: str = "",
         paused: bool = False,
         torrent_file: bytes | None = None,
+        tags: tuple | list = (),
     ) -> dict:
         """Add one or more URLs/magnets via multipart form.
 
@@ -816,8 +825,9 @@ class QbitClient:
             fields.append(("category", category))
         if save_path:
             fields.append(("savepath", save_path))
-        if QBIT_TAG:
-            fields.append(("tags", QBIT_TAG))
+        all_tags = [x for x in (QBIT_TAG, *tags) if x]
+        if all_tags:
+            fields.append(("tags", ",".join(all_tags)))
         fields.append(("paused", "true" if paused else "false"))   # qBit < 5
         fields.append(("stopped", "true" if paused else "false"))  # qBit >= 5
         fields.append(("autoTMM", "false"))
@@ -1022,6 +1032,19 @@ _qbit_client: QbitClient | None = None
 _seedbox_client: QbitClient | None = None
 
 
+def _env_value(v: str) -> str:
+    """One seedbox.env value, read like seedbox_sync.env_value: "quoted" (a # inside stays) or bare,
+    and a "   # comment" after either is dropped."""
+    v = v.strip()
+    if len(v) >= 2 and v[0] in "\"'":
+        end = v.find(v[0], 1)
+        if end > 0 and re.match(r"\s+#", v[end + 1:]):
+            return v[1:end]             # "value"   # comment
+        if v[-1] == v[0]:
+            return v[1:-1]              # the whole value quoted (a quote inside stays, as before)
+    return "" if v.startswith("#") else re.split(r"\s+#", v, maxsplit=1)[0].strip()
+
+
 def _seedbox_settings() -> dict:
     """SEEDBOX_QBIT_URL / _USER / _PASS from scripts/seedbox/seedbox.env ({} when missing, or when
     the seedbox is switched off in 🎛 Features)."""
@@ -1034,23 +1057,35 @@ def _seedbox_settings() -> dict:
                 line = line.strip()
                 if line.startswith("SEEDBOX_QBIT_") and "=" in line:
                     k, v = line.split("=", 1)
-                    v = v.strip()
-                    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-                        v = v[1:-1]
-                    else:   # same rules as seedbox_sync.read_env: "value   # comment"
-                        v = "" if v.startswith("#") else re.split(r"\s+#", v, maxsplit=1)[0].strip()
-                    out[k.strip()] = v
+                    out[k.strip()] = _env_value(v)
     except OSError:
         return {}
     return out
 
 
-def seedbox_adds_on() -> bool:
-    """True when new downloads should go to the seedbox (QBIT_SEEDBOX=on and its login is set)."""
-    if not QBIT_SEEDBOX:
-        return False
+def _seedbox_login_set() -> bool:
     sb = _seedbox_settings()
     return all(sb.get(k) for k in ("SEEDBOX_QBIT_URL", "SEEDBOX_QBIT_USER", "SEEDBOX_QBIT_PASS"))
+
+
+def seedbox_only() -> bool:
+    """True when the Pi has no qBittorrent of its own (QBIT_USER / QBIT_PASS not set) and the seedbox's
+    login is set. Everything then happens on the seedbox: downloads go there whatever QBIT_SEEDBOX
+    says, and no screen, alert or background job mentions or calls a qBittorrent on the Pi."""
+    return not qbit_is_configured() and _seedbox_login_set()
+
+
+def downloads_ready() -> bool:
+    """True when there is a qBittorrent to send downloads to: the Pi's, or the seedbox's alone."""
+    return qbit_is_configured() or seedbox_only()
+
+
+def seedbox_adds_on() -> bool:
+    """True when new downloads should go to the seedbox: QBIT_SEEDBOX=on and its login is set, or the
+    seedbox is the only qBittorrent there is (seedbox_only)."""
+    if not QBIT_SEEDBOX and qbit_is_configured():
+        return False
+    return _seedbox_login_set()
 
 
 def _get_seedbox_qbit() -> QbitClient:
@@ -1267,29 +1302,35 @@ def _verify_in_qbit(ih: str, seconds: int, *, before: set | None = None,
 
 
 def qbit_add_verified(result: dict, *, save_path: str | None = None,
-                      category: str | None = None, verify_seconds: int | None = None) -> dict:
+                      category: str | None = None, verify_seconds: int | None = None,
+                      seed_only: bool | None = None) -> dict:
     """Blocking. Add a Jackett result as reliably as possible and confirm it.
 
     Returns {"ok": bool, "method": str, "hash": str, "torrent": dict|None,
              "state_text": str, "error": str, "duplicate": bool}."""
     res = _qbit_add_verified(result, save_path=save_path, category=category,
-                             verify_seconds=verify_seconds)
+                             verify_seconds=verify_seconds, seed_only=seed_only)
     res["client"] = "seedbox" if res.pop("_seedbox", False) else "pi"
     return res
 
 
 def _qbit_add_verified(result: dict, *, save_path: str | None, category: str | None,
-                       verify_seconds: int | None) -> dict:
-    qb = _get_qbit()
+                       verify_seconds: int | None, seed_only: bool | None = None) -> dict:
+    """seed_only: True = seedbox only, in a seed-only category (never copied to the Pi);
+    False = the usual copy home; None = Hunt results seed only, the rest copy."""
     cat = QBIT_CATEGORY if category is None else category
     path = QBIT_SAVE_PATH if save_path is None else save_path
-    if result.get("seedbox_category"):
-        # 🏹 Hunt: seed-only on the seedbox. Never on the Pi (it can't seed behind CGNAT), and
-        # never from a stale list: freeleech can end, and then the download counts.
+    hunt = bool(result.get("seedbox_category"))
+    if seed_only is None:
+        seed_only = hunt
+    if hunt or seed_only:
+        # 🏹 Hunt and seed-only grabs go to the seedbox. Never on the Pi (it can't seed behind CGNAT),
+        # and Hunt never from a stale list: freeleech can end, and then the download counts.
         why = ""
         if not seedbox_adds_on():
-            why = "Hunt grabs go to the seedbox only, and it's off (QBIT_SEEDBOX)"
-        elif time.time() - float(result.get("checked_at") or 0) > HUNT_FRESH_SECONDS:
+            why = ("Hunt grabs go to the seedbox only, and it's off (QBIT_SEEDBOX)" if hunt
+                   else "seed only needs the seedbox, and it's off (QBIT_SEEDBOX)")
+        elif hunt and time.time() - float(result.get("checked_at") or 0) > HUNT_FRESH_SECONDS:
             why = (f"this list is over {HUNT_FRESH_SECONDS // 60} min old and freeleech may have ended: "
                    "open 🏹 Hunt again")
         if why:
@@ -1297,12 +1338,48 @@ def _qbit_add_verified(result: dict, *, save_path: str | None, category: str | N
                     "state_text": "", "error": why}
     if seedbox_adds_on():
         # The Pi fetches the .torrent (the seedbox can't reach Jackett) and uploads it there.
-        qb, cat, path = (_get_seedbox_qbit(), result.get("seedbox_category") or _seedbox_category(save_path),
-                         "")
+        if seed_only:
+            cat = result.get("seedbox_category") or DL_SEED_CATEGORY
+        else:
+            cat = _seedbox_category(save_path)
+        qb, path = _get_seedbox_qbit(), ""
         out = _qbit_add_to(qb, result, cat, path, verify_seconds)
         out["_seedbox"] = True
         return out
-    return _qbit_add_to(qb, result, cat, path, verify_seconds)
+    return _qbit_add_to(_get_qbit(), result, cat, path, verify_seconds)
+
+
+def seed_only_categories() -> set[str]:
+    """The categories the seedbox sync never copies to the Pi: SEEDBOX_SEED_ONLY in seedbox.env (its
+    default pt-hunt,seed, read with the sync's own rules), plus DL_SEED_CATEGORY."""
+    raw = "pt-hunt,seed"
+    try:
+        with open(SEEDBOX_ENV, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                k, sep, v = line.partition("=")
+                if sep and k.strip() == "SEEDBOX_SEED_ONLY":
+                    raw = _env_value(v) or raw
+    except OSError:
+        pass
+    cats = {c.strip().lower() for c in raw.split(",") if c.strip() and c.strip().lower() not in ("off", "none")}
+    return cats | {DL_SEED_CATEGORY.lower()}
+
+
+def _copy_instead_of_seed(qb, t: dict, cat: str, ih: str) -> tuple[dict, str]:
+    """Already on the seedbox as seed only (🌱 Seed only or 🏹 Hunt) and now asked to 📥 copy it to the
+    Pi: move it to the copy category, else the sync would never copy it. Returns (row, method)."""
+    old = (t.get("category") or "").lower()
+    seed = seed_only_categories()
+    if not cat or old == cat.lower() or old not in seed or cat.lower() in seed:
+        return t, "existing"
+    try:
+        qb._call("/api/v2/torrents/setCategory", {"hashes": t.get("hash") or ih, "category": cat})
+    except Exception as e:  # noqa: BLE001 — the grab is still there, it just keeps seeding only
+        print(f"[qbit] couldn't move {t.get('name')!r} from {old} to {cat}: {e}")
+        return t, "existing"
+    print(f"[qbit] {t.get('name')!r} was seed only ({old}): now {cat}, so the seedbox sync copies it")
+    return dict(t, category=cat), "existing, now copies to the Pi"
 
 
 def _qbit_add_to(qb: "QbitClient", result: dict, cat: str, path: str,
@@ -1315,6 +1392,8 @@ def _qbit_add_to(qb: "QbitClient", result: dict, cat: str, path: str,
         link = result["url"]
     verify_seconds = QBIT_VERIFY_SECONDS if verify_seconds is None else verify_seconds
     title = result.get("title") or ""
+    rtag = ratio_tag(result)
+    tags = (rtag,) if rtag else ()
 
     tfile, ih, notes = None, magnet_infohash(magnet), []
     if link:
@@ -1335,7 +1414,8 @@ def _qbit_add_to(qb: "QbitClient", result: dict, cat: str, path: str,
             existing = []
         if existing:
             t = existing[0]
-            return {"ok": True, "method": "existing", "hash": t.get("hash") or ih, "torrent": t,
+            t, method = _copy_instead_of_seed(qb, t, cat, ih)
+            return {"ok": True, "method": method, "hash": t.get("hash") or ih, "torrent": t,
                     "duplicate": True, "state_text": _state_text(t), "error": ""}
 
     try:
@@ -1352,7 +1432,7 @@ def _qbit_add_to(qb: "QbitClient", result: dict, cat: str, path: str,
     if tfile:
         method = "torrent file"
         try:
-            add = qb.add([], category=cat, save_path=path, paused=QBIT_PAUSED, torrent_file=tfile)
+            add = qb.add([], category=cat, save_path=path, paused=QBIT_PAUSED, torrent_file=tfile, tags=tags)
             t = _verify_in_qbit(ih, verify_seconds, before=before, category=cat, name_hint=title,
                                 client=qb)
             if t:
@@ -1374,12 +1454,12 @@ def _qbit_add_to(qb: "QbitClient", result: dict, cat: str, path: str,
         method = "magnet" if not method else method + " → magnet"
         private = bool(result.get("private")) or (tfile is not None and b"7:privatei1e" in tfile)
         add = qb.add([magnet if private else magnet_with_trackers(magnet)],
-                     category=cat, save_path=path, paused=QBIT_PAUSED)
+                     category=cat, save_path=path, paused=QBIT_PAUSED, tags=tags)
         mih = magnet_infohash(magnet) or ih
     elif link:
         # Last resort: let qBit fetch the link itself (only works if qBit can reach it).
         method = "link (fetched by qBit)"
-        add = qb.add([link], category=cat, save_path=path, paused=QBIT_PAUSED)
+        add = qb.add([link], category=cat, save_path=path, paused=QBIT_PAUSED, tags=tags)
         mih = ih
     else:
         return {"ok": False, "method": "", "hash": "", "torrent": None, "duplicate": False,
@@ -1423,8 +1503,11 @@ async def qbit_version_async() -> str:
 
 
 def qbit_downloads(category: str | None = None) -> list[dict]:
-    """Synchronous helper for gsbot2 formatter usage."""
+    """Synchronous helper for gsbot2 formatter usage. Seedbox only: the seedbox's torrents."""
     effective_category = QBIT_CATEGORY if category is None else category
+    if seedbox_only():
+        return [t for t in seedbox_downloads()
+                if not effective_category or (t.get("category") or "") == effective_category]
     return _get_qbit().downloads(category=effective_category)
 
 
@@ -1454,9 +1537,8 @@ _sync_state: dict = {"mtime": None, "synced": {}}
 
 
 def seedbox_listing_on() -> bool:
-    sb = _seedbox_settings()
-    return DOWNLOADS_SEEDBOX and all(sb.get(k) for k in
-                                     ("SEEDBOX_QBIT_URL", "SEEDBOX_QBIT_USER", "SEEDBOX_QBIT_PASS"))
+    """DOWNLOADS_SEEDBOX=off hides the seedbox's torrents, unless they are all there is (seedbox_only)."""
+    return (DOWNLOADS_SEEDBOX or not qbit_is_configured()) and _seedbox_login_set()
 
 
 def _synced() -> dict:
@@ -1607,14 +1689,40 @@ PI_QBIT_DOWN_NOTE = "The Pi's qBittorrent isn't answering, so this is the seedbo
 _pi_list: dict = {"error": ""}
 
 
+PI_QBIT_PARKED_NOTE = "The Pi's qBittorrent is off, so this is the seedbox only. Start it in /schedule."
+
+
+def pi_qbit_parked() -> bool:
+    """True while the Pi's qBittorrent is off on purpose (/schedule, `qbittorrent=manual`, not started).
+    The background jobs that only look at it (library sort, the stalled-download watch, the rename
+    check) skip their round then: nothing can have changed, and each try was a failed call and a log line
+    (about 80 a day, 2026-12-23)."""
+    try:
+        import scheduler
+        return scheduler.parked(os.environ.get("QBIT_CONTAINER", "").strip() or "qbittorrent")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pi_qbit_note() -> str:
+    """The note under ⬇️ Downloads when the Pi's qBittorrent didn't answer: off on purpose or not."""
+    return PI_QBIT_PARKED_NOTE if pi_qbit_parked() else PI_QBIT_DOWN_NOTE
+
+
 def pi_qbit_down() -> bool:
     """True when the last ⬇️ Downloads read showed the seedbox alone because the Pi's qBittorrent failed."""
-    return bool(_pi_list["error"])
+    return bool(_pi_list["error"]) and not seedbox_only()
 
 
 def qbit_downloads_all() -> list[dict]:
     """Blocking. Every torrent in the Pi's qBittorrent, plus the seedbox's when that's set up.
     With the seedbox set up, a Pi qBittorrent that's stopped or unreachable leaves the seedbox's list."""
+    if seedbox_only():      # no qBittorrent on the Pi: never asked, and no note about it
+        _pi_list["error"] = ""
+        sb = seedbox_downloads()
+        if not sb and _seedbox_list["error"]:
+            raise QbitError(f"the seedbox can't be reached right now ({_seedbox_list['error']})")
+        return sb
     sb_on = seedbox_listing_on()
     try:
         items = qbit_downloads(category="")
@@ -1635,7 +1743,8 @@ def qbit_downloads_all() -> list[dict]:
 
 
 def on_seedbox(ih: str) -> bool:
-    return (ih or "").lower() in _seedbox_hashes
+    """Seedbox only: every torrent is the seedbox's, also one the list hasn't caught up with yet."""
+    return (ih or "").lower() in _seedbox_hashes or seedbox_only()
 
 
 class RoutedQbit:
@@ -1710,7 +1819,8 @@ class RoutedQbit:
 
 
 def qbit_routed() -> RoutedQbit:
-    return RoutedQbit(_get_qbit())
+    """Seedbox only: the seedbox's qBittorrent takes every call, also those without a torrent."""
+    return RoutedQbit(_get_seedbox_qbit() if seedbox_only() else _get_qbit())
 
 
 def is_privtracker(t: dict) -> bool:
@@ -1787,6 +1897,26 @@ def is_freeleech(r: dict) -> bool:
     (Jackett's DownloadVolumeFactor is 0). Public trackers are left out: Jackett
     gives many of them a factor of 0 too, which means nothing there."""
     return r.get("dl_factor") == 0 and (bool(r.get("private")) or is_tl_result(r))
+
+
+# qBittorrent tag a private-tracker grab gets: how much of its download the tracker counts, as Jackett
+# said when it was grabbed (freeleech can end later). 📊 /ratio leaves freeleech out of the seedbox's
+# downloaded total by these tags.
+RATIO_TAGS = {0.0: "freeleech", 0.5: "halfleech", 1.0: "not-freeleech"}
+
+
+def ratio_tag(r: dict) -> str:
+    """"freeleech" / "halfleech" / "not-freeleech" for a private-tracker result, "" otherwise."""
+    if not (r.get("private") or is_tl_result(r)):
+        return ""
+    f = r.get("dl_factor")
+    if f is None:
+        return ""
+    try:
+        f = float(f)
+    except (TypeError, ValueError):
+        return ""
+    return RATIO_TAGS.get(min(f, 1.0), "")
 
 
 def freeleech_badge(r: dict) -> str:
@@ -2931,35 +3061,38 @@ def _plan_search(flow: dict) -> tuple[dict, list[str], list[str] | None, str]:
     return parsed, [search_query], None, f"{search_query} · {flow.get('media_type') or '?'}"
 
 
+def _site_line(name: str, state: str, count: int) -> str:
+    """One site on the search card: "✅ Knaben: <b>89</b>"."""
+    return {"ok": f"✅ {name}: <b>{count}</b>", "empty": f"➖ {name}: nothing",
+            "error": f"⚠️ {name}: no answer"}.get(state, f"⏳ {name}…")
+
+
+def _progress_text(label: str, sites: list[tuple[str, str, int]], found: int, elapsed: int, tick: int = 0) -> str:
+    """The card while /dl searches. sites: (name as HTML, "pending"|"ok"|"empty"|"error", torrents found
+    there); found: different torrents in all. One that is on two sites counts on both lines and once
+    in the total, so the card says how many those are and the numbers add up."""
+    total, finished = len(sites), sum(1 for _, st, _ in sites if st != "pending")
+    filled = round(10 * finished / total) if total else 10
+    dups = sum(n for _, _, n in sites) - found
+    text = (f"🔎 <b>Searching…</b>  {_CLOCKS[tick % len(_CLOCKS)]} {elapsed}s\n"
+            f"<i>{html.escape(label)}</i>\n\n"
+            f"{'▰' * filled}{'▱' * (10 - filled)}  {finished} of {total} sites answered\n\n"
+            + "\n".join(_site_line(*x) for x in sites)
+            + f"\n\n📦 <b>{found}</b> torrent{'' if found == 1 else 's'} so far"
+            + (f" <i>({dups} repeat{'' if dups == 1 else 's'} left out)</i>" if dups > 0 else ""))
+    if elapsed >= 10:
+        text += (f"\n<i>A slow site can take up to {SEARCH_TIMEOUT}s."
+                 + (" ⚡ shows what's here now.</i>" if found else "</i>"))
+    return text
+
+
 def _render_progress(label: str, search: JackettSearch, tick: int, sid: str):
-    total = len(search.indexers)
-    finished = sum(1 for s in search.status.values() if s != "pending")
     found = len(search.results_so_far())
-    pct = (finished / total * 100) if total else 100
-    bar_n = 10
-    filled = int(round(bar_n * pct / 100))
-    icons = {"ok": "✅", "empty": "➖", "error": "⚠️"}
-    chips = []
+    sites = []
     for ind in search.indexers:
-        st = search.status[ind]
         name = html.escape(indexer_name(ind))
-        if is_private_indexer(ind):
-            name = f"🔐 <b>{name}</b>"
-        if st == "pending":
-            chips.append(f"⏳ {name}")
-        elif st == "ok":
-            chips.append(f"✅ {name} <b>{search.counts[ind]}</b>")
-        else:
-            chips.append(f"{icons[st]} {name}")
-    text = (
-        f"🔎 <b>Searching…</b>  {_CLOCKS[tick % len(_CLOCKS)]} {search.elapsed}s\n"
-        f"<i>{html.escape(label)}</i>\n\n"
-        f"{'▰' * filled}{'▱' * (bar_n - filled)}  {finished}/{total} indexers · "
-        f"<b>{found}</b> result(s) so far\n"
-        + "\n".join(chips)
-        + "\n\n<i>Still working — slow indexers can take up to "
-        f"{SEARCH_TIMEOUT}s. Tap ⚡ to use what's found so far.</i>"
-    )
+        sites.append((f"🔐 <b>{name}</b>" if is_private_indexer(ind) else name, search.status[ind], search.counts[ind]))
+    text = _progress_text(label, sites, found, search.elapsed, tick)
     rows = []
     if found:
         rows.append([InlineKeyboardButton(f"⚡ Show {found} result(s) now", callback_data=f"dl:n:{sid}")])
@@ -3074,8 +3207,9 @@ async def _run_dl_search(msg, context: ContextTypes.DEFAULT_TYPE, flow: dict) ->
                 # re-rank from the full filtered list so no episode is lost to the cap
                 results = order_by_episode(full, cap=max(cap, 60))
     if still_pending:
-        notes.append(f"Stopped early — {len(still_pending)} indexer(s) hadn't answered.")
-    notes.append(f"Searched in {search.elapsed}s.")
+        notes.append(f"Stopped early: {len(still_pending)} of {len(search.indexers)} sites hadn't answered.")
+    notes.append(f"Searched {len(search.indexers)} sites in {search.elapsed}s: {len(raw)} torrents, "
+                 f"{len(results)} fit.")
 
     tag = _new_tag()
     pending_map = context.user_data.setdefault(PENDING_KEY, {})
@@ -3323,7 +3457,7 @@ def _track_view(tag: str, trk: dict, final: str = "") -> tuple[str, InlineKeyboa
     head = (f"📥 <b>Sending {len(items)} to qBittorrent</b>" if trk.get("phase") == "send"
             else f"📊 <b>Tracking {ok} download{'s' if ok != 1 else ''}</b>")
     if trk.get("seed_only"):
-        lines = [head, f"<i>🏹 Seedbox only · category <code>{html.escape(trk['seed_only'])}</code></i>",
+        lines = [head, f"<i>🌱 Seedbox only · category <code>{html.escape(trk['seed_only'])}</code></i>",
                  "<i>🌱 It seeds there for upload and is never copied to the Pi.</i>"]
     else:
         lines = [head, f"<i>📂 <code>{html.escape(trk.get('path') or '(default)')}</code>"
@@ -3356,7 +3490,7 @@ def _track_view(tag: str, trk: dict, final: str = "") -> tuple[str, InlineKeyboa
             rows.append([InlineKeyboardButton(f"↩️ #{n} pick another",
                                               callback_data=f"dl:r:{tag}:{it['idx']}")])
     bottom = [InlineKeyboardButton("⬇️ Downloads", callback_data=f"dl:v:{tag}")]
-    if trk.get("phase") != "send" and trk.get("media_type") in MEDIA_TYPES and \
+    if trk.get("phase") != "send" and trk.get("media_type") in MEDIA_TYPES and not trk.get("seed_only") and \
             any(it.get("status") in ("ok", "stuck") and it.get("hash") for it in items):
         rows.append([InlineKeyboardButton(
             f"📂 Wrong folder — move to {_media_icon(_other_media(trk['media_type']))}s",
@@ -3392,7 +3526,7 @@ async def _track_edit(context, entry: dict, tag: str, trk: dict, final: str = ""
 
 def _client_for(it: dict) -> "QbitClient":
     """The qBittorrent a tracked item was sent to (the seedbox's or the Pi's)."""
-    return _get_seedbox_qbit() if it.get("client") == "seedbox" else _get_qbit()
+    return _get_seedbox_qbit() if it.get("client") == "seedbox" or seedbox_only() else _get_qbit()
 
 
 def _poll_items(live: list[dict]) -> list[dict] | None:
@@ -3403,7 +3537,7 @@ def _poll_items(live: list[dict]) -> list[dict] | None:
     for it in live:
         by_client.setdefault(it.get("client") or "pi", []).append(it["hash"])
     for client, hashes in by_client.items():
-        qb = _get_seedbox_qbit() if client == "seedbox" else _get_qbit()
+        qb = _get_seedbox_qbit() if client == "seedbox" or seedbox_only() else _get_qbit()
         try:
             rows += qb.info(hashes)
         except Exception as e:
@@ -3432,7 +3566,116 @@ def _batch_folders(entry: dict, picks: list[int]) -> str:
     return " + ".join(folders) or default
 
 
+def _batch_seed_category(entry: dict, picks: list[int]) -> str:
+    """The seedbox category a batch only seeds in ("" when it's copied to the Pi).
+    entry["seed_only"]: the answer to "copy to the Pi?" (None = not asked: Hunt seeds, the rest copy)."""
+    results = entry["results"]
+    hunt = next((results[i]["seedbox_category"] for i in picks if results[i].get("seedbox_category")), "")
+    choice = entry.get("seed_only")
+    if choice is None:
+        return hunt
+    return (hunt or DL_SEED_CATEGORY) if choice else ""
+
+
+def copy_question_needed(entry: dict) -> bool:
+    """Ask "copy to the Pi, or only seed?" before sending: only when downloads go to the seedbox."""
+    return DL_ASK_COPY and seedbox_adds_on()
+
+
+def _copy_question_view(tag: str, entry: dict, picks: list[int]) -> tuple[str, InlineKeyboardMarkup]:
+    results = entry.get("results", [])
+    hunt = any(results[i].get("seedbox_category") for i in picks)
+    n = len(picks)
+    what = "it" if n == 1 else f"these {n}"
+    lines = [f"📥 <b>Copy {what} to the Pi?</b>", ""]
+    folders = [_pick_folder(entry, i) for i in picks]
+    same = len({kind for kind, _ in folders}) == 1
+    for i, (kind, _) in list(zip(picks, folders))[:8]:
+        lines.append(f"  • <b>#{i + 1}</b> {html.escape((results[i].get('title') or '?')[:70])}"
+                     + ("" if same else f" → {_FOLDER_LABELS[kind]}"))
+    if n > 8:
+        lines.append(f"  <i>… and {n - 8} more</i>")
+    if same:
+        kind, why = folders[0]
+        lines.append(f"📂 Goes to: <b>{_FOLDER_LABELS[kind]}</b>" + (f" <i>({html.escape(why)})</i>" if why else ""))
+    lines += ["",
+              "📥 <b>Copy to the Pi</b>: the seedbox downloads it, seeds it, and a copy comes home "
+              "for Plex and Jellyfin.",
+              "🌱 <b>Seed only</b>: it stays on the seedbox just to seed (upload ratio) and is never "
+              "copied to the Pi. It leaves the seedbox by the usual clean-up rules."]
+    copy = InlineKeyboardButton("📥 Copy to the Pi", callback_data=f"dl:w:{tag}:pi")
+    seed = InlineKeyboardButton("🌱 Seed only", callback_data=f"dl:w:{tag}:seed")
+    first = [seed, copy] if hunt else [copy, seed]      # 🏹 Hunt is for upload: seed only first
+    rows = [first]
+    kinds = {kind for kind, _ in folders}
+    if "audiobook" not in kinds:
+        one, many = {"movie": "🎬 Movie", "show": "📺 Show"}, {"movie": "🎬 Movies", "show": "📺 Shows"}
+        row = []
+        for kind in ("movie", "show"):
+            if kinds == {kind}:
+                continue                       # already goes there
+            if len(kinds) > 1 or "other" in kinds:
+                label = f"📂 {'Put it' if n == 1 else 'Put all'} in {many[kind]}"
+            else:
+                label = f"🔄 Wrong, it's a {one[kind]}" if n == 1 else f"🔄 Wrong, they're {many[kind]}"
+            row.append(InlineKeyboardButton(label, callback_data=f"dl:w:{tag}:{kind}"))
+        rows.append(row)
+    rows.append([InlineKeyboardButton("↩️ Back to the list", callback_data=f"dl:w:{tag}:back")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+# "S01", "S01E02" or "Season 1" in a torrent's name. Stricter than _episode_group: S1m0ne is a movie.
+_SEASON_TAG_RE = re.compile(r"\bs\d{2}(?:[\s._-]*e\d{1,3})?(?![0-9a-z])|\bseason[\s._-]*\d{1,2}(?![0-9a-z])", re.IGNORECASE)
+
+
+_FOLDER_LABELS = {"movie": "🎬 Movies", "show": "📺 Shows", "audiobook": "🎧 Audiobooks", "other": "📁 Other"}
+
+
+def _pick_folder(entry: dict, i: int) -> tuple[str, str]:
+    """Where one result goes ("movie" | "show" | "audiobook" | "other") and why. In order: the folder
+    you tapped on the question or the result's own one, then a season or episode in its name (the bot
+    can take a show for a movie: TVmaze has Arcane as "Arcane: League of Legends"), then the search's
+    type. A movie you chose yourself stays a movie."""
+    r = entry["results"][i]
+    own = r.get("save_path")
+    if own:
+        kind = {QBIT_MOVIES_PATH: "movie", QBIT_SHOWS_PATH: "show", QBIT_AUDIOBOOKS_PATH: "audiobook"}.get(own, "other")
+        return kind, r.get("folder_why") or ""
+    media, why = entry.get("media_type"), entry.get("detected") or ""
+    if media == "movie" and why not in ("", "you switched it", "you picked it") \
+            and _SEASON_TAG_RE.search(r.get("title") or ""):
+        return "show", _WHY_SEASON
+    return (media if media in _FOLDER_LABELS else "other"), why
+
+
+_WHY_SEASON = "season or episode in the name"
+
+
+def _set_pick_folder(entry: dict, picks: list[int], kind: str) -> None:
+    """🔄 on the question: these results go to Movies / Shows, whatever the bot guessed."""
+    for i in picks:
+        entry["results"][i].update(save_path=_save_path_for_media(kind), folder_why="you switched it")
+
+
+def _apply_folders(entry: dict, picks: list[int]) -> None:
+    """Just before sending: fix the folder each pick was shown with. When they all go to the other folder
+    than the search's, the search switches too, so "Wrong folder" afterwards offers the right one."""
+    folders = [_pick_folder(entry, i) for i in picks]
+    kinds = {kind for kind, _ in folders}
+    media = entry.get("media_type")
+    if media not in MEDIA_TYPES or not kinds <= set(MEDIA_TYPES):
+        return
+    if len(kinds) == 1 and media not in kinds:
+        entry.update(media_type=folders[0][0], save_path=_save_path_for_media(folders[0][0]),
+                     detected=folders[0][1])
+        return
+    for i, (kind, why) in zip(picks, folders):
+        if kind != media and not entry["results"][i].get("save_path"):
+            entry["results"][i].update(save_path=_save_path_for_media(kind), folder_why=why)
+
+
 async def _send_batch(context, tag: str, entry: dict, picks: list[int]) -> None:
+    _apply_folders(entry, picks)
     results = entry["results"]
     save_path = entry.get("save_path") or QBIT_SAVE_PATH
     trk = {"items": [{"idx": i, "title": results[i].get("title") or "?", "status": "queued",
@@ -3440,9 +3683,8 @@ async def _send_batch(context, tag: str, entry: dict, picks: list[int]) -> None:
                      for i in picks],
            "phase": "send", "chat_id": entry["chat_id"], "message_id": entry["message_id"],
            "path": _batch_folders(entry, picks), "media_type": entry.get("media_type"),
-           # 🏹 Hunt grabs: a seed-only seedbox category, never copied to the Pi
-           "seed_only": next((results[i]["seedbox_category"] for i in picks
-                              if results[i].get("seedbox_category")), "")}
+           # seed-only grabs (🏹 Hunt, or "Seed only" picked): never copied to the Pi
+           "seed_only": _batch_seed_category(entry, picks)}
     entry["tracking"] = trk
     try:
         await _track_edit(context, entry, tag, trk)
@@ -3451,7 +3693,8 @@ async def _send_batch(context, tag: str, entry: dict, picks: list[int]) -> None:
             await _track_edit(context, entry, tag, trk)
             try:
                 r = results[it["idx"]]
-                res = await qbit_add_verified_async(r, save_path=r.get("save_path") or save_path)
+                res = await qbit_add_verified_async(r, save_path=r.get("save_path") or save_path,
+                                                    seed_only=entry.get("seed_only"))
             except Exception as e:
                 print(f"[qbit] add failed: {e!r}")
                 res = {"ok": False, "error": str(e)}
@@ -3501,23 +3744,54 @@ def switch_media_type(entry: dict) -> tuple[str, int, str]:
     path = _save_path_for_media(new)
     entry["media_type"], entry["save_path"] = new, path
     entry["detected"] = "you switched it"
+    for r in entry.get("results") or []:      # folders set for single results: this switch is newer
+        if r.pop("folder_why", None):
+            r.pop("save_path", None)
     trk = entry.get("tracking") or {}
-    hashes = [it["hash"] for it in trk.get("items", [])
-              if it.get("status") in ("ok", "stuck") and it.get("hash") and it.get("client") != "seedbox"]
+    sent = [it for it in trk.get("items", []) if it.get("status") in ("ok", "stuck") and it.get("hash")]
+    there = [it["hash"] for it in sent if it.get("client") == "seedbox" or seedbox_only()]
+    hashes = [it["hash"] for it in sent if it["hash"] not in there]
     if trk:
         trk["path"], trk["media_type"] = path, new
-    if not hashes:
-        return new, 0, ""
+    moved, errors = 0, []
+    if trk and not trk.get("seed_only"):
+        # the seedbox's category decides where the sync puts the copy; once it's copied, that's settled
+        gone = [it["hash"] for it in trk.get("items", []) if it.get("status") == "removed" and it.get("hash")]
+        home = [h for h in there + gone if seedbox_local_path(h)]
+        todo = [h for h in there if h not in home]
+        if todo:
+            try:
+                _set_seedbox_category(todo, _seedbox_category(path))
+                moved += len(todo)
+            except Exception as e:  # noqa: BLE001 — shown to the user
+                errors.append(str(e))
+        if home:
+            errors.append(f"{len(home)} already copied to the Pi, so the files must be moved there")
+    if hashes:
+        try:
+            _get_qbit().set_location(hashes, path)
+            moved += len(hashes)
+        except Exception as e:
+            errors.append(str(e))
+    return new, moved, "; ".join(errors)
+
+
+def _set_seedbox_category(hashes: list[str], cat: str) -> None:
+    """Blocking. qBittorrent refuses a category it doesn't have, so it's made first."""
+    qb = _get_seedbox_qbit()
     try:
-        _get_qbit().set_location(hashes, path)
-    except Exception as e:
-        return new, 0, str(e)
-    return new, len(hashes), ""
+        qb._call("/api/v2/torrents/createCategory", {"category": cat, "savePath": ""})
+    except Exception:  # noqa: BLE001 — it exists already (HTTP 409)
+        pass
+    qb._call("/api/v2/torrents/setCategory", {"hashes": "|".join(hashes), "category": cat})
+    _seedbox_changed()
 
 
 def _fire_show_hooks(context, entry: dict, trk: dict) -> None:
     if entry.get("media_type") != "show" or not any(it["status"] == "ok" for it in trk["items"]):
         return
+    if trk.get("seed_only"):
+        return            # only seeds on the seedbox: it never reaches the library, nothing to follow
     info = {
         "title": entry.get("show_title") or (entry.get("parsed") or {}).get("title") or "",
         "tvmaze_id": entry.get("tvmaze_id"),
@@ -3614,6 +3888,7 @@ async def on_dl_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     #   dl:p:<tag>:<idx>            — (old messages) send just result idx
     #   dl:b:<tag>:<idx> / dl:z:<tag> — toggle one result / clear the selection
     #   dl:d:<tag>                  — send every selected result, then live-track them
+    #   dl:w:<tag>:pi|seed|back     — seedbox on: copy them to the Pi, or only seed (asked after dl:d)
     #   dl:r:<tag>:<idx>            — remove a stuck torrent + back to the results
     #   dl:v:<tag> / dl:k2:<tag>    — open /downloads / stop the live tracker
     #   dl:x:<tag>                  — cancel result selection
@@ -3887,7 +4162,7 @@ async def on_dl_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not picks:
             await _rerender_results(context, tag, entry, fallback_chat=query.message.chat)
             return
-        if not qbit_is_configured():
+        if not downloads_ready():
             links = "\n\n".join(
                 f"<b>{html.escape((results[i].get('title') or '?')[:90])}</b>\n"
                 f"<code>{html.escape((results[i].get('magnet') or results[i].get('link') or '')[:400])}</code>"
@@ -3896,6 +4171,38 @@ async def on_dl_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                              parse_mode="HTML", disable_web_page_preview=True)
             return
         entry["chat_id"], entry["message_id"] = query.message.chat_id, query.message.message_id
+        if copy_question_needed(entry):
+            # One more question first: copy to the Pi, or only seed on the seedbox (dl:w)
+            entry["ask_picks"] = picks
+            text, kb = _copy_question_view(tag, entry, picks)
+            await _safe_edit(query, text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+            return
+        entry["seed_only"] = None
+        entry["sending"] = True
+        context.application.create_task(_send_batch(context, tag, entry, picks))
+        return
+
+    # dl:w:<tag>:pi|seed|back  the answer to "copy to the Pi, or only seed?"; :movie|show changes the folder
+    if len(parts) >= 4 and parts[1] == "w":
+        tag = parts[2]
+        entry = pending.get(tag)
+        if not entry:
+            await _safe_edit(query, "⚠️ This selection expired. Run /dl again.")
+            return
+        if entry.get("sending"):
+            return
+        if parts[3] in MEDIA_TYPES and entry.get("ask_picks"):
+            _set_pick_folder(entry, entry["ask_picks"], parts[3])
+            text, kb = _copy_question_view(tag, entry, entry["ask_picks"])
+            await _safe_edit(query, text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+            return
+        picks = [i for i in entry.pop("ask_picks", None) or []
+                 if 0 <= i < len(entry.get("results", []))]
+        if parts[3] == "back" or not picks:
+            await _rerender_results(context, tag, entry, fallback_chat=query.message.chat)
+            return
+        entry["chat_id"], entry["message_id"] = query.message.chat_id, query.message.message_id
+        entry["seed_only"] = parts[3] == "seed"
         entry["sending"] = True
         context.application.create_task(_send_batch(context, tag, entry, picks))
         return
@@ -4048,12 +4355,15 @@ async def trtest_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append(f"<b>TVmaze</b> ⚠️ {html.escape(str(e)[:80])} — season picker will be manual")
     lines.append("")
 
-    # --- qBittorrent ---
-    lines.append(f"<b>qBittorrent</b> · <code>{html.escape(QBIT_URL)}</code>")
-    if not qbit_is_configured():
+    # --- qBittorrent (seedbox only: there is none on the Pi, the seedbox part below covers it) ---
+    if seedbox_only():
+        pass
+    elif not qbit_is_configured():
+        lines.append(f"<b>qBittorrent</b> · <code>{html.escape(QBIT_URL)}</code>")
         lines.append("   ❌ QBIT_URL / QBIT_USER / QBIT_PASS not all set")
         hints.append("Set QBIT_USER and QBIT_PASS.")
     else:
+        lines.append(f"<b>qBittorrent</b> · <code>{html.escape(QBIT_URL)}</code>")
         try:
             ver = await qbit_version_async()
             lines.append(f"   ✅ Login OK — v<code>{html.escape(ver)}</code>")
@@ -4070,7 +4380,8 @@ async def trtest_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # --- Seedbox (scripts/seedbox: downloads there, copies to the Pi) ---
     sb_lines, sb_hints = await asyncio.to_thread(_seedbox_check)
     if sb_lines:
-        lines.append("")
+        if lines[-1]:
+            lines.append("")
         lines.extend(sb_lines)
         hints.extend(sb_hints)
 

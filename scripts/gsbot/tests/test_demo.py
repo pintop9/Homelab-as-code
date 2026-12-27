@@ -152,9 +152,15 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
         await self.send("/dl the bear")
         await self.tap(f"dm:g:{old}:0")             # a button from the first, older results
         self.assertEqual(len(state.torrents), n)
-        await self.tap(f"dm:g:{state.search_id}:0")
+        await self.tap(f"dm:g:{state.search_id}:0")    # asks first: copy to the Pi, or seed only
+        self.assertEqual(len(state.torrents), n)
+        await self.tap(f"dm:gk:{old}:0:pi")
+        self.assertEqual(len(state.torrents), n)
+        await self.tap(f"dm:gk:{state.search_id}:0:pi")
         self.assertEqual(len(state.torrents), n + 1)
         self.assertTrue(state.torrents[0]["name"].startswith("The.Bear"))
+        await self.tap(f"dm:gk:{state.search_id}:1:seed")
+        self.assertEqual(state.torrents[0]["cat"], "seed")
 
     async def test_vpn_short_names(self):
         await self.send("/demo")

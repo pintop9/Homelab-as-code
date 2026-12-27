@@ -236,7 +236,7 @@ class HermesModelSwitchTests(unittest.IsolatedAsyncioTestCase):
 class HermesFullContextTests(unittest.TestCase):
     """A reply that used the whole context window comes back empty or cut: the bot says so."""
 
-    TABLE = [("kagent/hermes", "qwen3:8b", 16384), ("kagent/coder", "qwen3.5:9b", 24576)]
+    TABLE = [("kagent/hermes", "qwen3.5:9b", 24576), ("kagent/coder", "qwen3.5:9b", 24576)]
 
     @staticmethod
     def _task(total, text=""):
@@ -247,7 +247,7 @@ class HermesFullContextTests(unittest.TestCase):
 
     def test_context_sizes_come_from_the_manifests(self):
         table = {a: c for a, _, c in hermes._agent_table()}
-        self.assertEqual(table["kagent/hermes"], 16384)
+        self.assertEqual(table["kagent/hermes"], 24576)
         self.assertEqual(table["kagent/coder"], 24576)
 
     def test_full_window_is_reported(self):
@@ -256,9 +256,9 @@ class HermesFullContextTests(unittest.TestCase):
             self.assertIn("24,576 of 24,576 tokens", note)
             self.assertIn("/hermes new", note)
             self.assertEqual(hermes._full_note(self._task(9000, "fine"), "kagent/coder"), "")
-            # the same count is full for Hermes's smaller window too, never for an agent without num_ctx
-            self.assertNotEqual(hermes._full_note(self._task(16384), "kagent/hermes"), "")
-            self.assertEqual(hermes._full_note(self._task(16384), "kagent/other"), "")
+            # the same count is full for Hermes too, never for an agent without num_ctx
+            self.assertNotEqual(hermes._full_note(self._task(24576), "kagent/hermes"), "")
+            self.assertEqual(hermes._full_note(self._task(24576), "kagent/other"), "")
 
     def test_usage_read_from_status_message_too(self):
         task = {"artifacts": [], "status": {"message": {"metadata": {
@@ -481,6 +481,12 @@ class HermesClusterStatusTests(unittest.TestCase):
         self.assertIn("no answer from hermes-status", text)
         text, _ = hermes._status_view(self.AGS, [True], None)          # not asked: old layout
         self.assertTrue(text.startswith("🤖 Agents at"), text)
+
+    def test_backup_check_line(self):
+        text, _ = hermes._status_view(self.AGS, [True], [], backup="🧯 Backup Hermes (NpuLaptop): not checked yet")
+        self.assertIn("🧯 Backup Hermes (NpuLaptop): not checked yet", text)
+        text, _ = hermes._status_view(self.AGS, [True], [])
+        self.assertNotIn("Backup Hermes", text)
 
     def test_status_url_follows_hermes_url(self):
         self.assertEqual(re.sub(r"(//[^/:]+)(:\d+)?$", r"\1:8084", "http://192.168.1.2:8083"),

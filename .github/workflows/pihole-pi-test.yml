@@ -5,15 +5,6 @@
 # scripts/pi-deploy.sh runs the same test again before it swaps the live Pi-hole.
 name: Pi-hole test on the Pi
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  pull_request:
-#    paths:
-#      - docker-compose.yml
-#      - scripts/ci/pihole-test.sh
-#      - scripts/pi-deploy.sh
-#      - .github/workflows/pihole-pi-test.yml
-#  workflow_dispatch:
 on:
   workflow_dispatch:   # by hand only, in the public copy
 

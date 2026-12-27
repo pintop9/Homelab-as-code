@@ -17,22 +17,26 @@
           {%- if wu.failed_update_count | default(0) %}, {{ wu.failed_update_count }} failed{% endif %}
           {%- if wu.reboot_required | default(false) %}, restart needed{% endif %}
 
-- name: Updates (Pop!_OS)
+- name: Updates (Omarchy)
   hosts: linux
   gather_facts: false
   tasks:
+    # Arch has no apt module in ansible-core (pacman is in community.general, not installed on the Pi):
+    # a full pacman upgrade, as Arch expects (no partial upgrades).
     - name: Upgrade packages
-      ansible.builtin.apt:
-        update_cache: true
-        upgrade: dist
+      ansible.builtin.command: pacman -Syu --noconfirm
       register: up
+      changed_when: "'there is nothing to do' not in up.stdout"
+    # Arch has no /var/run/reboot-required. Omarchy keeps the running kernel's modules after an update
+    # (kernel-modules-hook), so check as omarchy-update-restart does: once a new kernel is in, no
+    # package owns the running kernel's modules.builtin any more.
     - name: Check whether a restart is needed
-      ansible.builtin.stat:
-        path: /var/run/reboot-required
+      ansible.builtin.shell: pacman -Qo "/usr/lib/modules/$(uname -r)/modules.builtin" >/dev/null 2>&1 && echo no || echo yes
       register: rr
+      changed_when: false
     - name: Result
       ansible.builtin.include_tasks: result.yml
       vars:
         pc_remote_msg: >-
           {{ 'Packages updated' if up.changed else 'Already up to date' }}
-          {%- if rr.stat.exists %}, restart needed{% endif %}
+          {%- if rr.stdout | trim == 'yes' %}, restart needed{% endif %}

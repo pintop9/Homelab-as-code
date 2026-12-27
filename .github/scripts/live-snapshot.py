@@ -14,7 +14,8 @@ no titles, no addresses. check() rejects any key, type or range outside that lis
 would leak more fails before the file is written.
 
 Env: GH_TOKEN (read-only is enough), REPO (owner/name of the repo to measure), optional LIVE_DAYS,
-     GITHUB_API_URL. Args: --out FILE (default stdout), --no-pi (skip the Pi figures), --pi-only.
+     GITHUB_API_URL. Args: --out FILE (default stdout), --no-pi (skip the Pi figures).
+On the Pi's gate runner the container counts are left out: its user isn't in the docker group, on purpose.
 Stdlib only, so it runs on a Pi runner without installing anything.
 """
 from __future__ import annotations

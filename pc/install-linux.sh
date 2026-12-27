@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  install-linux.sh: let the Pi's bot (/pc) see and switch this Pop!_OS install
+#  install-linux.sh: let the Pi's bot (/pc) see and switch this Linux install (Pop!_OS or Omarchy)
 #
 #    sudo bash pc/install-linux.sh            set up (safe to re-run)
 #    sudo bash pc/install-linux.sh --remove   undo
@@ -31,14 +31,23 @@ if [[ "${1:-}" == "--remove" ]]; then
   ok "removed (OpenSSH server and the ufw rule stay)"; exit 0
 fi
 
-command -v efibootmgr >/dev/null || apt-get install -y efibootmgr >/dev/null
+# Pop!_OS/Ubuntu (apt) or Arch/Omarchy (pacman). pkg <apt name> <pacman name>
+pkg() {
+  if command -v apt-get >/dev/null; then apt-get install -y "$1" >/dev/null
+  elif command -v pacman >/dev/null; then pacman -S --needed --noconfirm "$2" >/dev/null
+  else die "no apt-get or pacman: install $1 yourself, then run this again"; fi
+}
+
+command -v efibootmgr >/dev/null || pkg efibootmgr efibootmgr
 [[ -d /sys/firmware/efi ]] || die "this PC boots in legacy BIOS mode; 'reboot into Windows' needs UEFI"
 efibootmgr | grep -q 'Windows Boot Manager' || echo "⚠ no 'Windows Boot Manager' firmware entry: /pc can restart and shut down, not switch to Windows"
 [[ -f "$PI_KEY" ]] || die "no $PI_KEY (the Hermes key for the Pi). Set PI_KEY=… to another key that logs in to $PI_USER@$PI_HOST"
 
 # 1) sshd
-if ! systemctl list-unit-files ssh.service >/dev/null 2>&1 || ! command -v sshd >/dev/null; then
-  apt-get install -y openssh-server >/dev/null
+# The unit is ssh.service on Debian/Ubuntu and sshd.service on Arch: check for either
+if ! command -v sshd >/dev/null || ! { systemctl list-unit-files ssh.service >/dev/null 2>&1 \
+     || systemctl list-unit-files sshd.service >/dev/null 2>&1; }; then
+  pkg openssh-server openssh
 fi
 systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1
 if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
@@ -73,7 +82,7 @@ HK=$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)
 pi "touch ~/.ssh/pc_known_hosts ~/.ssh/pc_hosts && chmod 600 ~/.ssh/pc_known_hosts ~/.ssh/pc_hosts \
   && { ssh-keygen -R '$IP' -f ~/.ssh/pc_known_hosts; ssh-keygen -R '[$IP]:22' -f ~/.ssh/pc_known_hosts; } >/dev/null 2>&1; echo '$IP $HK' >> ~/.ssh/pc_known_hosts \
   && sed -i '/^linux /d' ~/.ssh/pc_hosts && echo 'linux $IP 22 $U' >> ~/.ssh/pc_hosts"
-ok "the Pi knows Pop!_OS: $U@$IP:22 (host key pinned)"
+ok "the Pi knows this Linux: $U@$IP:22 (host key pinned)"
 
 # test the way the bot will run it
 if pi "ssh -i ~/.ssh/pc_power_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=~/.ssh/pc_known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=5 $U@$IP status" | grep -q '^OK'; then

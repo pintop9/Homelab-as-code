@@ -3,7 +3,7 @@
 #  auto-update.sh: keep the PC's git repos up to date with GitHub, like the Pi's auto-update
 #
 #  Run every 5 minutes and shortly after boot by the systemd user timer pc-auto-update.timer
-#  (install once per OS, as your normal user: bash pc/install-auto-update.sh), on Pop!_OS and inside
+#  (install once per OS, as your normal user: bash pc/install-auto-update.sh), on Omarchy and inside
 #  WSL on Windows (Hermes). Or by hand:
 #      bash pc/auto-update.sh            update now
 #      bash pc/auto-update.sh --status   what the last run did, and any step left for you
@@ -85,7 +85,7 @@ notify() {   # Telegram message, only when set up
     --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "text=$1" >/dev/null 2>&1 || true
 }
 
-host_label() {   # "Pop!_OS" or "WSL", for the messages
+host_label() {   # "WSL", or the Linux side's os-release NAME, for the messages
   if grep -qi microsoft /proc/version 2>/dev/null; then echo "WSL"
   else (. /etc/os-release 2>/dev/null && echo "${NAME:-Linux}") || echo Linux; fi
 }
@@ -195,16 +195,19 @@ after_self_update() {
   has() { grep -qE "$1" <<<"$changed"; }
 
   if has '^hermes/status/hermes-status\.py$' && [[ -f "$bin/hermes-status.py" ]]; then
-    install -m 755 "$repo/hermes/status/hermes-status.py" "$bin/hermes-status.py" && echo "  copied hermes-status.py"
-    restart_if_active hermes-status
+    if install -m 755 "$repo/hermes/status/hermes-status.py" "$bin/hermes-status.py"; then echo "  copied hermes-status.py"; restart_if_active hermes-status
+    else echo "  ⚠ couldn't copy hermes-status.py"
+      todo+=("hermes-status.py changed but couldn't be copied: install -m 755 hermes/status/hermes-status.py ~/.local/bin/hermes-status.py && systemctl --user restart hermes-status"); fi
   fi
   if has '^hermes/wsl/ollama-relay\.sh$' && [[ -f "$bin/hermes-ollama-relay" ]]; then
-    install -m 755 "$repo/hermes/wsl/ollama-relay.sh" "$bin/hermes-ollama-relay" && echo "  copied the Ollama relay"
-    restart_if_active hermes-ollama-relay
+    if install -m 755 "$repo/hermes/wsl/ollama-relay.sh" "$bin/hermes-ollama-relay"; then echo "  copied the Ollama relay"; restart_if_active hermes-ollama-relay
+    else echo "  ⚠ couldn't copy the Ollama relay"
+      todo+=("the Ollama relay changed but couldn't be copied: install -m 755 hermes/wsl/ollama-relay.sh ~/.local/bin/hermes-ollama-relay && systemctl --user restart hermes-ollama-relay"); fi
   fi
   if has '^pc/install-auto-update\.sh$'; then
     if bash "$repo/pc/install-auto-update.sh" --refresh >/dev/null 2>&1; then echo "  rewrote the auto-update timer"
-    else echo "  ⚠ couldn't rewrite the auto-update timer: bash pc/install-auto-update.sh"; fi
+    else echo "  ⚠ couldn't rewrite the auto-update timer"
+      todo+=("The auto-update timer's setup changed but couldn't be rewritten: bash pc/install-auto-update.sh"); fi
   fi
 
   # Steps that need sudo or the installers' questions: listed, never run from here.

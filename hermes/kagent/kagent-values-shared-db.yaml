@@ -1,6 +1,6 @@
 # Hermes's memory on the Pi (kagent 1.0): chats, tasks, sessions and long-term memory go to
 # kagent-db on the Pi (Postgres + pgvector, root docker-compose.yml) instead of the bundled
-# database, so Pop!_OS and Windows boot into the same Hermes. Applied by use-shared-db.sh with
+# database, so Omarchy and Windows boot into the same Hermes. Applied by use-shared-db.sh with
 # helm upgrade --reuse-values. The two connection strings (with passwords) are in Secrets that
 # script makes; they're never in git. The bundled database stays: Substrate still uses it.
 database:

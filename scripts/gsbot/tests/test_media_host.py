@@ -149,7 +149,9 @@ class MediaHostRoutingRegressions(unittest.IsolatedAsyncioTestCase):
     def test_autodiag_reports_remote_fstab_failure(self):
         import autodiag
 
-        with patch.object(media_host, "read_file", return_value=None):
+        # Docker answers on both machines (containers are still checked when only drives fail)
+        with patch.object(media_host, "read_file", return_value=None), \
+             patch.object(autodiag, "inspect_all", return_value=[]):
             problems, counts, mounts, containers = autodiag.run_checks({})
 
         self.assertEqual(len(problems), 1)
@@ -164,19 +166,19 @@ class MediaHostRoutingRegressions(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(media_host, "hosts", return_value=hosts),
             patch.object(gsbot2, "run_command", side_effect=[
-                "watchtower|Up 2 hours|image-a|2 hours",
-                "watchtower|Up 1 hour|image-b|1 hour",
+                "kometa|Up 2 hours|image-a|2 hours",
+                "kometa|Up 1 hour|image-b|1 hour",
             ]),
         ):
             containers = gsbot2.list_containers()
 
         self.assertEqual([(c["host_id"], c["name"]) for c in containers],
-                         [("pi", "watchtower"), ("media", "watchtower")])
+                         [("pi", "kometa"), ("media", "kometa")])
 
     async def test_confirmed_restart_targets_the_selected_machine(self):
         import gsbot2
 
-        query = SimpleNamespace(data="confirm:restart_media:watchtower",
+        query = SimpleNamespace(data="confirm:restart_media:kometa",
                                 message=None, answer=AsyncMock())
         update = SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=1))
         context = SimpleNamespace(user_data={})
@@ -187,7 +189,7 @@ class MediaHostRoutingRegressions(unittest.IsolatedAsyncioTestCase):
             await gsbot2.on_button(update, context)
 
         self.assertEqual(run.call_args.args[0],
-                         "docker -H ssh://gsbot-media restart watchtower")
+                         "docker -H ssh://gsbot-media restart kometa")
 
 
 if __name__ == "__main__":

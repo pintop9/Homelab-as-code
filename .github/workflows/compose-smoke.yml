@@ -4,29 +4,12 @@
 # branch (plus repo files a container reads, e.g. qBittorrent's start-up script),
 # and adds everything that runs behind a touched one (gluetun -> qbittorrent,
 # jackett, flaresolverr). Each is then started with dummy env files and empty
-# data folders and must answer on its port (or stay up, for kometa/watchtower)
+# data folders and must answer on its port (or stay up, for kometa)
 # without restarting. No secrets are used.
 #
 # Run it by hand from the Actions tab: "all" or a list like "qbittorrent jackett".
 name: Compose smoke test
 
-# Public copy: this workflow runs only in the private repo, on its self-hosted runners.
-# There its triggers are:
-#  pull_request:
-#    paths:
-#      - docker-compose.yml
-#      - qbittorrent/**
-#      - cloudflared/**
-#      - config/kometa/**
-#      - kagentdb/**
-#      - watchsync/**
-#      - scripts/ci/**
-#      - .github/workflows/compose-smoke.yml
-#  workflow_dispatch:
-#    inputs:
-#      services:
-#        description: 'Services to test: "all" or names separated by spaces'
-#        default: all
 on:
   workflow_dispatch:   # by hand only, in the public copy
 
@@ -44,6 +27,7 @@ jobs:
     # purpose: it would hand PR code root), but checking the compose file needs none, so there it checks
     # the file and finds the affected containers with the standalone compose binary; only starting them
     # waits, and the switch runs it again once GitHub's runners are back.
+    if: ${{ vars.HOSTED_CI != 'off' || !contains(vars.MAINTENANCE, 'pc') || github.event.pull_request.user.login == 'dependabot[bot]' }}   # MAINTENANCE=pc
     runs-on: ${{ vars.HOSTED_CI != 'off' && 'ubuntu-24.04' || (github.event.pull_request.user.login == 'dependabot[bot]' && fromJSON('["self-hosted","linux","pc-ci-dep"]') || fromJSON('["self-hosted","linux","pc-ci"]')) }}
     timeout-minutes: 30
     steps:
@@ -63,7 +47,15 @@ jobs:
           mkdir -p "$d/bin"
           curl -fsSL --retry 3 -o "$d/compose.deb" "$COMPOSE_DEB"
           echo "$COMPOSE_SHA256  $d/compose.deb" | sha256sum -c -
-          dpkg-deb -x "$d/compose.deb" "$d/x"
+          # Debian/Ubuntu (WSL) have dpkg-deb; Arch (Omarchy) has none, but pacman's libarchive brings bsdtar
+          if command -v dpkg-deb >/dev/null; then
+            dpkg-deb -x "$d/compose.deb" "$d/x"
+          elif command -v bsdtar >/dev/null; then
+            mkdir -p "$d/x"
+            bsdtar -xOf "$d/compose.deb" 'data.tar.*' | bsdtar -xf - -C "$d/x"
+          else
+            echo "::error::neither dpkg-deb nor bsdtar on this runner: can't unpack Docker's compose package"; exit 1
+          fi
           install -m 755 "$d/x/usr/libexec/docker/cli-plugins/docker-compose" "$d/bin/docker-compose"
           printf '%s\n' '#!/bin/sh' \
             '[ "$1" = compose ] || { echo "only docker compose works on this runner (no Docker daemon)" >&2; exit 1; }' \

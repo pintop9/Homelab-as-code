@@ -37,7 +37,7 @@ Env (all optional):
   STREAM_QBIT_DL_KBPS     4096   slow-mode download limit (KiB/s, 0 = unlimited)
   STREAM_QBIT_UL_KBPS     512    slow-mode upload limit (KiB/s): leaves upload for remote Plex viewers
   STREAM_NOTIFY           off    on = message the owner when slow mode switches on/off
-  PLEX_URL / PLEX_TOKEN          already used by /plexcheck
+  PLEX_URL / PLEX_TOKEN          already used by /mediacheck
   STREAM_UPLOAD_MBPS      47     your home upload (Mbit/s), for the "upload used" line
   STREAM_ALERTS           remote remote = alert when someone watches from outside · all = every
                                  stream · off. Upload-full / conversion warnings unless off.
@@ -63,6 +63,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
+import statefile
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
@@ -130,10 +131,9 @@ def _load() -> None:
 
 
 def _save() -> None:
-    try:
-        with open(f"{STATE_FILE}.tmp", "w", encoding="utf-8") as fh:
-            json.dump({k: _state.get(k) for k in ("paused", "we_set", "last_seen", "boost_saved", "frozen")}, fh)
-        os.replace(f"{STATE_FILE}.tmp", STATE_FILE)   # whole file or the old one, never half
+    try:     # only when it changed: most rounds nobody is watching
+        statefile.write_json(STATE_FILE, {k: _state.get(k) for k in ("paused", "we_set", "last_seen",
+                                                                     "boost_saved", "frozen")})
     except OSError as e:
         print(f"[stream] can't save state: {e}")
 
@@ -287,7 +287,19 @@ def _measure_out() -> None:
         _state["net"] = (iface, tx, now)
 
 
+def _local_qbit() -> bool:
+    """False when downloads run on the seedbox and the Pi has no qBittorrent: then nothing here
+    shares the home line with the viewers, so there is no slow mode and no line about it."""
+    try:
+        import torrent2
+        return not torrent2.seedbox_only()
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _qbit_up_mbps() -> float | None:
+    if not _local_qbit():
+        return None
     try:
         _, body = _qbit()._call("/api/v2/transfer/info")
         return round(json.loads(body).get("up_info_speed", 0) * 8 / 1e6, 1)
@@ -336,6 +348,9 @@ BACKGROUND = [c.strip() for c in _env(
     "STREAM_BACKGROUND", "qbittorrent,kometa,sonarr,radarr,bazarr,jackett,flaresolverr").split(",") if c.strip()]
 
 
+_UNKNOWN = "unknown"
+
+
 def _docker(*args: str) -> tuple[int, str]:
     import subprocess
     try:
@@ -347,11 +362,12 @@ def _docker(*args: str) -> tuple[int, str]:
         return 1, str(e)
 
 
-def _limits(name: str) -> dict | None:
+def _limits(name: str) -> dict | str | None:
+    """None if the container doesn't exist, _UNKNOWN if docker couldn't tell (SSH drop etc.)."""
     rc, out = _docker("inspect", name, "--format",
                       "{{.State.Running}} {{.HostConfig.CpuShares}} {{.HostConfig.MemoryReservation}} {{.HostConfig.Memory}}")
     if rc != 0:
-        return None
+        return None if "no such" in out.lower() else _UNKNOWN
     running, shares, res, mem = (out.split() + ["0"] * 4)[:4]
     return {"running": running == "true", "shares": int(shares or 0), "res": int(res or 0), "mem": int(mem or 0)}
 
@@ -373,7 +389,7 @@ def _boost_on(servers: set[str]) -> list[str]:
     for server in servers:
         name = SERVER_CONTAINERS.get(server)
         cur = _limits(name) if name else None
-        if not cur or not cur["running"]:
+        if not isinstance(cur, dict) or not cur["running"]:
             continue
         saved.setdefault(name, {"shares": cur["shares"], "res": cur["res"]})
         res = BOOST_RAM
@@ -383,7 +399,7 @@ def _boost_on(servers: set[str]) -> list[str]:
             changed.append(name)
     for name in BACKGROUND:
         cur = _limits(name)
-        if not cur or not cur["running"]:
+        if not isinstance(cur, dict) or not cur["running"]:
             continue
         saved.setdefault(name, {"shares": cur["shares"], "res": cur["res"]})
         if (cur["shares"] != BG_SHARES or cur["res"] > MIN_RES) and _apply(name, BG_SHARES, MIN_RES):
@@ -397,8 +413,10 @@ def _boost_off() -> list[str]:
     restored = []
     for name, v in list(saved.items()):
         cur = _limits(name)
-        if cur is None:                 # container gone (recreated by Watchtower etc.): it has compose values
+        if cur is None:                 # container gone (recreated by an update): it has compose values
             saved.pop(name, None)
+            continue
+        if cur == _UNKNOWN:             # can't see it right now: keep the saved values, next round tries again
             continue
         res = max(MIN_RES, int(v.get("res") or 0))
         if cur["mem"] and res >= cur["mem"]:
@@ -415,9 +433,6 @@ def _boost_off() -> list[str]:
 _pause_env = _env("STREAM_PAUSE", "kometa,bazarr")
 PAUSE = [] if _pause_env.lower() in ("off", "none", "0", "no") else \
     [c.strip() for c in _pause_env.split(",") if c.strip()]
-
-
-_UNKNOWN = "unknown"
 
 
 def _run_state(name: str) -> tuple[bool, bool] | str | None:
@@ -544,17 +559,24 @@ async def _alert(context, text: str) -> None:
             print(f"[stream] alert failed: {e}")
 
 
-async def _watch_alerts(context, streams: list[dict]) -> None:
+async def _watch_alerts(context, streams: list[dict], err: str = "") -> None:
     ids = {st["id"] for st in streams}
     first = _state["seen"] is None        # after a restart: learn what's playing, don't announce it
     seen = _state["seen"] or set()
+    # set before any await, so an overlapping tick (📡 Live, a button) doesn't announce the same stream;
+    # a failed Plex/Jellyfin read keeps who was watching, or the next good read announces them again
+    if not err:
+        _state["seen"] = ids
+        for key in [k for k in _state["warned"] if k.startswith("convert:") and k[8:] not in ids]:
+            _state["warned"].pop(key, None)
+    elif not first:
+        _state["seen"] = seen | ids
     if not first:
         for st in streams:
             if st["id"] in seen:
                 continue
             if ALERTS == "all" or (ALERTS == "remote" and st["remote"]):
                 await _alert(context, "🎬 " + _line(st))
-    _state["seen"] = ids
     for st in streams:
         if st["remote"] and st["mode"] == "convert" and not st.get("paused"):
             await _warn_once(context, "convert:" + st["id"],
@@ -563,10 +585,11 @@ async def _watch_alerts(context, streams: list[dict]) -> None:
                              "quality in the app, or turn off transcoding for that user.")
     used = _upload_used(streams)
     if any(st["remote"] for st in streams) and used >= UPLOAD_MBPS * SATURATION:
+        detail = (f"(outside viewers + qBittorrent {_state.get('qbit_up_mbps') or 0:g}). "
+                  "Buffering is likely; /stream → 🐢 Slow now frees qBittorrent's share."
+                  if _local_qbit() else "(outside viewers). Buffering is likely.")
         await _warn_once(context, "upload",
-                         f"📶 Upload almost full: {used:.0f} of {UPLOAD_MBPS:.0f} Mbit/s "
-                         f"(outside viewers + qBittorrent {_state.get('qbit_up_mbps') or 0:g}). "
-                         "Buffering is likely; /stream → 🐢 Slow now frees qBittorrent's share.")
+                         f"📶 Upload almost full: {used:.0f} of {UPLOAD_MBPS:.0f} Mbit/s " + detail)
 
 
 async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -576,7 +599,7 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     await asyncio.to_thread(_measure_out)
     _state["qbit_up_mbps"] = await asyncio.to_thread(_qbit_up_mbps)
     try:
-        await _watch_alerts(context, streams)
+        await _watch_alerts(context, streams, err)
     except Exception as e:
         print(f"[stream] alerts: {e}")
     now = time.time()
@@ -585,7 +608,10 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     want_slow = _state["forced"] or (ENABLED and
         not _state["paused"] and bool(streams or (_state["we_set"] and now - _state["last_seen"] < RELEASE_S)))
     try:
-        on = await asyncio.to_thread(_slow_mode_on)
+        if not _local_qbit():           # nothing on the Pi to slow down
+            on = want_slow = False
+        else:
+            on = await asyncio.to_thread(_slow_mode_on)
         if want_slow and not on:
             await asyncio.to_thread(_set_slow_mode, True)
             _state["we_set"] = True
@@ -692,11 +718,16 @@ def _render(live_left: int = 0) -> tuple[str, InlineKeyboardMarkup]:
         lines.append("   " + " + ".join(parts))
     if _state.get("out_mbps") is not None:
         lines.append(f"   Pi sends {_state['out_mbps']:.1f} Mbit/s in total (home viewers included)")
+    local = _local_qbit()
     if remote and used >= UPLOAD_MBPS * SATURATION:
-        lines.append("   ⚠️ almost full: buffering likely (🐢 Slow now frees qBittorrent's share)")
+        lines.append("   ⚠️ almost full: buffering likely"
+                     + (" (🐢 Slow now frees qBittorrent's share)" if local else ""))
 
     lines.append("")
-    if not ENABLED:
+    if not local:
+        if _state["paused"]:
+            lines.append("⏸ Paused: nothing is boosted or paused while you watch.")
+    elif not ENABLED:
         lines.append("qBittorrent slow-down: off (STREAM_PRIORITY=off).")
     elif _state["paused"]:
         lines.append("⏸ Slow-down paused: qBittorrent runs at full speed even while you watch.")
@@ -705,7 +736,8 @@ def _render(live_left: int = 0) -> tuple[str, InlineKeyboardMarkup]:
     else:
         lines.append(f"Auto: qBittorrent slows to {DL_KBPS} KiB/s down, {UL_KBPS} KiB/s up while "
                      f"something plays, full speed {RELEASE_S // 60} min after it stops.")
-    lines.append("qBittorrent: " + ("🐢 slow mode" if _state.get("slow") else "⏩ full speed"))
+    if local:
+        lines.append("qBittorrent: " + ("🐢 slow mode" if _state.get("slow") else "⏩ full speed"))
     boosted = [n for n in (_state.get("boost_saved") or {}) if n in SERVER_CONTAINERS.values()]
     if not BOOST:
         lines.append("⚡ CPU/RAM boost: off (STREAM_BOOST=off)")
@@ -730,7 +762,7 @@ def _render(live_left: int = 0) -> tuple[str, InlineKeyboardMarkup]:
         lines.append(f"📡 live: updates every 10 s ({live_left} more)")
     rows = [[InlineKeyboardButton("▶️ Auto" if (_state["paused"] or _state["forced"]) else "⏸ Pause",
                                   callback_data="sg:auto" if (_state["paused"] or _state["forced"]) else "sg:pause"),
-             InlineKeyboardButton("🐢 Slow now", callback_data="sg:force")],
+             InlineKeyboardButton("🐢 Slow now", callback_data="sg:force")][:2 if local else 1],
             [InlineKeyboardButton("🔄 Refresh", callback_data="sg:ref"),
              InlineKeyboardButton("📡 Live 2 min", callback_data="sg:live")]]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
@@ -744,7 +776,7 @@ def _is_owner(update: Update) -> bool:
 async def _refresh(context) -> None:
     await _tick(context)
     try:
-        _state["slow"] = await asyncio.to_thread(_slow_mode_on)
+        _state["slow"] = await asyncio.to_thread(_slow_mode_on) if _local_qbit() else None
     except Exception:
         _state["slow"] = None
 
@@ -776,7 +808,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         _state.update(paused=True, forced=False)
     elif action == "auto":
         _state.update(paused=False, forced=False)
-    elif action == "force":
+    elif action == "force" and _local_qbit():
         _state.update(paused=False, forced=True)
     await query.answer()
     await _refresh(context)

@@ -40,6 +40,7 @@ import subprocess
 import time
 
 import media_host
+import statefile
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
@@ -377,9 +378,7 @@ def _load() -> dict:
 
 def _save(d: dict) -> None:
     try:
-        with open(f"{STATE_FILE}.tmp", "w") as f:
-            json.dump(d, f)
-        os.replace(f"{STATE_FILE}.tmp", STATE_FILE)   # whole file or the old one, never half
+        statefile.write_json(STATE_FILE, d)   # only when it changed
     except OSError:
         pass
 

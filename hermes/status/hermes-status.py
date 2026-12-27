@@ -11,7 +11,7 @@ GET /status -> JSON:
 
 Only names and states leave the PC: no specs, env, logs or secrets. It runs `kubectl get` with the
 user's kubeconfig (minikube), caches the answer for CACHE seconds, and never changes anything.
-Installed by hermes/wsl/setup.sh (Windows/WSL) and hermes/install.sh (Pop!_OS) as the user unit
+Installed by hermes/wsl/setup.sh (Windows/WSL) and hermes/install.sh (Omarchy) as the user unit
 hermes-status.service; the firewall lets only the Pi in.
 
 Usage: hermes-status.py [--address 192.168.1.2] [--port 8084]

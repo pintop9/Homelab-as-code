@@ -118,6 +118,7 @@ class SeedboxTracking(unittest.TestCase):
 
         for on, want in ((True, "seedbox"), (False, "pi")):
             with mock.patch.object(t, "QBIT_SEEDBOX", on), mock.patch.object(t, "SEEDBOX_ENV", env), \
+                    mock.patch.object(t, "QBIT_USER", "admin"), mock.patch.object(t, "QBIT_PASS", "pw"), \
                     mock.patch.object(t, "_get_qbit", return_value=Q()), \
                     mock.patch.object(t, "_get_seedbox_qbit", return_value=Q()):
                 res = t.qbit_add_verified({"magnet": magnet, "title": "x", "private": True},
@@ -183,6 +184,7 @@ class SeedboxListing(unittest.TestCase):
 
     def _patch(self, pi, sb):
         return [mock.patch.object(t, "SEEDBOX_ENV", self.env), mock.patch.object(t, "DOWNLOADS_SEEDBOX", True),
+                mock.patch.object(t, "QBIT_USER", "admin"), mock.patch.object(t, "QBIT_PASS", "pw"),
                 mock.patch.object(t, "_get_qbit", return_value=pi),
                 mock.patch.object(t, "_get_seedbox_qbit", return_value=sb)]
 

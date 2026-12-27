@@ -10,12 +10,21 @@
 #   check is skipped (named in the merge comment and on Telegram; .github/workflows/ci-alert.yml
 #   tells you if it fails once it runs). One that started must finish and pass.
 # Runs from the default branch's copy, so a PR can't loosen its own gate.
+# While a crucial check is still queued or running, the gate doesn't sit on the Pi's one gate runner for it
+# (GATE_PARK, default on): it sets the commit status `ai-review-gate` to pending ("Waiting for: ...") and ends.
+# It ends by cancelling its own run, so the PR shows the job as cancelled (grey), not a green tick that reads
+# as "the gate passed" while it is still waiting (PR 624 was merged by hand 20 s after such a tick, 2026-12-25).
+# ci-alert.yml re-runs this job when one of those checks finishes, and the next run sets the status to success.
+# In conflict with main, or after one of its own merges: starts .github/workflows/pr-update.yml, which merges
+# main into the open PRs and fixes conflicts (PR_UPDATE=off: a PR in conflict goes to the owner instead).
 # Env: GH_TOKEN REPO OWNER PR HEAD_SHA PR_AUTHOR PR_TITLE PR_URL REVIEW_RESULT REVIEW_JSON RUN_URL
 #      optional TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID
 #      optional CODEX_REVIEW (risky|required|off, default risky), CODEX_MAX_REQUESTS (default 2),
 #      CODEX_BOT (default chatgpt-codex-connector), CODEX_BACKUP (on|off, default on),
 #      GEMINI_API_KEY + CODEX_TRIAGE (on|off, default on) + CODEX_TRIAGE_MODEL (see codex-triage.py)
-#      CODEX_REASK (on|off, default on), CODEX_SILENT_MINUTES (default 15)
+#      CODEX_REASK (on|off, default on), CODEX_SILENT_MINUTES (default 15), PR_UPDATE (off stops pr-update)
+#      GATE_PARK (on|off, default on), RUN_ID (this workflow run, for when it first started)
+#      GATE_CANCEL_WAIT (seconds a parked run waits for its own cancel to land, default 30)
 set -euo pipefail
 
 API="repos/$REPO"
@@ -26,7 +35,28 @@ OPT_OUT_LABEL="no-automerge"
 SELF_CHECKS='^(ai-review|ai-review-gate)$'      # this workflow's own jobs
 RULES="$(dirname "$0")/required-checks.tsv"     # mandatory checks, read from the default branch
 # Paths that always need the owner: CI, review config, deploy path, secrets and their templates.
-PROTECTED='^\.github/|^\.pr_agent\.toml$|^\.gitignore$|^\.gitattributes$|(^|/)\.env|\.env\.example$|^scripts/pi-deploy\.sh$|^scripts/install-auto-update\.sh$|^scripts/steps/|^scripts/(ci/)?install-[^/]*\.sh$|^scripts/gsbot/rootsteps\.py$|^cloudflared/|^qbittorrent/vpn|secret|credential|token'
+# These also make a PR Codex-risky; being in OWNER_FILES or OWNER_DIRS below doesn't.
+PROTECTED='^\.github/|^\.pr_agent\.toml$|^\.gitignore$|^\.gitattributes$|(^|/)\.env|\.env\.example$|^scripts/pi-deploy\.sh$|^scripts/install-auto-update\.sh$|^scripts/steps/|^scripts/boot/|^scripts/(ci/)?install-[^/]*\.sh$|^scripts/seedbox/install\.sh$|^picc/install\.sh$|^whatsapp-bot/install\.sh$|^scripts/gsbot/rootsteps\.py$|^scripts/gsbot/install-service\.sh$|^pc/pc-step\.ps1$|^pc/install-pc-steps\.(ps1|sh)$|^hermes/ci/(install-(ci|pc)-runner|hermes-heal|os)\.sh$|^hermes/wsl/keep-wsl-running\.ps1$|^cloudflared/|^qbittorrent/vpn|secret|credential|token'
+# More files with real power over the Pi, the PC or the safeguards. Kept apart from PROTECTED so they don't use up
+# Codex reviews. scripts/tests/test_ai_review_gate.py (OwnerFilesTest) lists what must and mustn't match.
+OWNER_FILES='^(docker-)?compose[^/]*\.ya?ml$|^media/docker-compose|^qbittorrent/custom-cont-init\.d/'   # containers
+OWNER_FILES+='|^scripts/(github_webhook|deploy_health|ci_switch|pihole_check|dora|sd_cleanup|pihole_list_health|pihole_list_vet|public_docs_sync)\.py$'
+OWNER_FILES+='|^scripts/(roles|safe-update|pi-weekly-maintenance|pi-recovery-setup|drive-onboard|pihole-allowlist|pihole-adlists|pihole-backup|healthchecks-ping)\.sh$'
+OWNER_FILES+='|^scripts/post-merge/|^scripts/seedbox/seedbox_sync\.py$|^config/kometa/apply-config\.sh$|^kagentdb/(backup\.sh$|setup)|^whatsapp-bot/index\.js$'
+OWNER_FILES+='|(^|/)install[^/]*\.(sh|ps1)$|^hermes/wsl/(setup|ollama-relay)\.sh$|^hermes/host-dns\.sh$|^watchsync/setup\.sh$|^pc/(auto-update\.(sh|ps1)|firmware\.ps1)$|^pc/ansible/.*\.ya?ml$|^handheld/save-backup\.sh$'
+OWNER_FILES+='|^\.gitleaks(\.toml|ignore)$|^config/pihole/(allowlist|never-block)\.txt$'   # leak guards, Pi-hole
+OWNER_FILES+='|(^|/)(CLAUDE|AGENTS)(\.[^/]*)?\.md$|(^|/)\.claude/|(^|/)\.mcp\.json$|^hermes/ssh-mcp/playbooks/'   # what the AI agents are told
+OWNER_FILES+='|^helm/[^/]+/templates/'   # Helm renders every file here, .md too
+OWNER_FILES+='|^scripts/gsbot/(owner_gate|claude_chat|codex_chat|fixer|docker_api)\.py$'
+OWNER_FILES+='|(^|/)(requirements[^/]*\.txt|package(-lock)?\.json|Dockerfile)$'   # packages
+# Whole folders, except their docs and tests (OWNER_DIRS_FREE never frees an OWNER_FILES match).
+OWNER_DIRS='^helm/|^scripts/ci/|^hermes/(ssh-mcp|manifests|npu-agent|kagent|argocd|terraform|systemd|ci)/'
+OWNER_DIRS_FREE='^(helm|hermes)/.*\.md$|^(hermes|scripts/ci)/(.*/)?tests/'
+owner_only() {   # stdin: file names; prints the ones only the owner may merge
+  local f; f=$(cat)
+  { grep -iE "$PROTECTED|$OWNER_FILES" <<<"$f" || true
+    grep -iE "$OWNER_DIRS" <<<"$f" | grep -viE "$OWNER_DIRS_FREE" || true; } | sort -u
+}
 # Changed lines that look like secrets handling also need the owner.
 SECRET_WORDS='secret|token|passw|api[_-]?key|private[_-]?key|credential|ALLOWED_USER'
 # Codex (chatgpt.com/codex) reviews PRs here too. It keeps one summary comment with a hidden
@@ -60,6 +90,9 @@ SECRET_WORDS='secret|token|passw|api[_-]?key|private[_-]?key|credential|ALLOWED_
 # Codex can also go quiet without a limit notice. When the checks wait runs out (CHECK_WAIT_MINUTES), every other
 # check is green and Codex hasn't even started on HEAD_SHA for CODEX_SILENT_MINUTES since the commit or the
 # newest "@codex review" ask, the review on the Pi runs too, instead of handing the PR to the owner unreviewed.
+# Merging main into a PR (pr-update.yml) makes a new commit without changing the PR's own changes. When
+# pr-diff-id.sh gives HEAD_SHA the same id as a commit Codex (or the review on the Pi) already reviewed, that
+# review counts for HEAD_SHA: no new "@codex review" ask, no new review on the Pi. REVIEW_REUSE=off stops that.
 # Codex comments nobody has answered yet are answered first (.github/scripts/codex-triage.py, free
 # Gemini, owner's PRs only): a false finding gets the reason as a reply and its thread is resolved, so
 # it no longer holds the merge; a real or unclear one gets a reply and stays open. CODEX_TRIAGE=off stops it.
@@ -80,8 +113,68 @@ codex_asked_note=""   # set when the gate asked Codex for a review of HEAD_SHA
 codex_backup_sha=""; codex_backup_rc=""; codex_backup_why=""; codex_backup_used=0; codex_silent_used=0
 codex_backup_who="Codex on the Pi"   # or "Claude on the Pi" when Claude Code did the backup review
 codex_raw=""; codex_tried="[]"; codex_cleared=""   # Codex threads, those sent to codex-triage, those it cleared
+codex_reused_from=""   # set when Codex's review of an older commit with the same changes counts for HEAD_SHA
 
 summary() { printf '%s\n' "$*" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; echo "$*"; }
+
+# ---- Parking: free the Pi's gate runner while crucial checks wait in the Pi's queue ----
+GATE_PARK="${GATE_PARK:-on}"
+GATE_CONTEXT="ai-review-gate"   # the commit status a parked gate leaves; ci-alert.yml looks for it
+parked=0; was_parked=0
+gate_status() {   # $1 state, $2 description
+  gh api -X POST "$API/statuses/$HEAD_SHA" -f state="$1" -f context="$GATE_CONTEXT" \
+    -f description="$(head -c 140 <<<"$2")" -f target_url="$RUN_URL" >/dev/null 2>&1 \
+    || echo "::warning::couldn't set the $GATE_CONTEXT status"
+}
+if [ "$GATE_PARK" != off ] && [ "$(gh api "$API/commits/$HEAD_SHA/statuses?per_page=100" \
+     --jq "[.[] | select(.context == \"$GATE_CONTEXT\")][0].state // \"\"" 2>/dev/null)" = pending ]; then
+  was_parked=1
+fi
+# a run that parked earlier leaves the status pending: clear it however this run ends, so ci-alert.yml
+# stops waking the gate (a run that parks again keeps it pending)
+gate_done() {
+  local rc=$?
+  if [ "$parked" = 0 ] && [ "$was_parked" = 1 ]; then
+    if [ "$rc" = 0 ]; then gate_status success "Done"; else gate_status error "The gate failed; see its run"; fi
+  fi
+}
+trap gate_done EXIT
+park() {   # $1 the checks still waited for, one per line
+  local names
+  names=$(sed '/^$/d' <<<"$1" | paste -sd' ')
+  parked=1
+  gate_status pending "Waiting for: $names"
+  summary "Waiting for: $(sed 's/[^ ]*/`&`/g' <<<"$names"). This job ends here so the Pi's gate runner is free for other PRs; ci-alert.yml runs it again when one of them finishes. It shows as cancelled, not passed, until then."
+  cancel_own_run
+  exit 0
+}
+# A parked job that just ended (exit 0) shows a green tick on the PR next to the pending status, and the tick
+# reads as "the gate passed". Cancelling its own run makes the job show as cancelled instead. The run has only
+# the review job and this one, and this one `needs: review`, so the review has always finished by now and
+# nothing else is cancelled. ci-alert.yml's resume-gate re-runs a cancelled job like a finished one, and the
+# review job's result is kept. It has to be force-cancel: this job's `if:` holds always(), and GitHub lets a
+# running always() job finish after a plain cancel, so the job still ended green (2026-12-25, PR 633: the
+# cancel was made, the job ran its 30 s and ended green, and only the run as a whole showed cancelled).
+# A cancel lands in seconds; if it can't be made or doesn't land in GATE_CANCEL_WAIT seconds, the job ends
+# as before (green, status pending), so the runner is held 30 s at most.
+cancel_own_run() {
+  [ -n "${RUN_ID:-}" ] || return 0
+  if ! gh api -X POST "$API/actions/runs/$RUN_ID/force-cancel" >/dev/null 2>&1 \
+     && ! gh api -X POST "$API/actions/runs/$RUN_ID/cancel" >/dev/null 2>&1; then
+    echo "::warning::couldn't cancel this run: the job ends green although the gate is still waiting"
+    return 0
+  fi
+  echo "Cancelling this run so the PR doesn't show a passed gate while it waits."
+  sleep "${GATE_CANCEL_WAIT:-30}"
+  echo "::warning::the cancel didn't land in ${GATE_CANCEL_WAIT:-30}s: the job ends green although the gate is still waiting"
+}
+# when this PR's gate first started (a re-run counts from the first attempt), for OPTIONAL_START_MINUTES
+first_start() {
+  local t=""
+  [ -z "${RUN_ID:-}" ] || t=$(gh api "$API/actions/runs/$RUN_ID" --jq '.created_at // empty' 2>/dev/null || true)
+  t=$( [ -n "$t" ] && date -d "$t" +%s 2>/dev/null || true)
+  if [ -n "$t" ] && [ "$t" -le "$(date +%s)" ]; then echo "$t"; else date +%s; fi
+}
 
 telegram() {
   if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
@@ -98,6 +191,8 @@ telegram() {
 comment() { gh api "$API/issues/$PR/comments" -f body="$1" >/dev/null; }
 
 # Tell the owner: PR comment (mention = GitHub notification) + Telegram. Never merges.
+# GATE_NEEDS_YOU=off (repo variable, 🎛 Features → 🔎 "PR needs you" messages) drops the Telegram message;
+# the PR comment still mentions the owner, so GitHub still notifies.
 needs_owner() {   # $1 short reason, $2 markdown details
   summary "Not merged: $1"
   comment "@$OWNER **AI review gate: not merged.** $1
@@ -105,10 +200,14 @@ needs_owner() {   # $1 short reason, $2 markdown details
 $2
 
 [Gate run]($RUN_URL)"
-  telegram "🔎 PR #$PR needs you: $1
+  if [ "${GATE_NEEDS_YOU:-on}" = off ]; then
+    echo "GATE_NEEDS_YOU is off: no Telegram message."
+  else
+    telegram "🔎 PR #$PR needs you: $1
 $PR_TITLE
 $(printf '%s' "$2" | sed -e 's/\*\*//g' -e 's/`//g' | head -c 2500)
 $PR_URL"
+  fi
   exit 0
 }
 
@@ -147,8 +246,15 @@ codex_quiet_since() {
 # can't, Claude Code on the Pi does. Returns 0 when it found nothing (Codex counts as done); holds on
 # findings; returns 1 when neither could review (codex_backup_why says why).
 backup_review() {   # backup_review <script> <out file>: runs it, prints "rc" then its reason / findings
-  local rc=0
-  CODEX_BACKUP_OUT="$2" CLAUDE_BACKUP_OUT="$2" bash "$(dirname "$0")/$1" >&2 || rc=$?
+  local rc=0 lock="${GATE_REVIEW_LOCK:-$HOME/.cache/gate-backup-review.lock}"
+  # One review CLI at a time across the Pi's gate runners (install-pi-gate-runner.sh --second): they
+  # share one Codex / Claude sign-in and the Pi's memory. Waits up to 20 minutes for the other one;
+  # no flock or no lock file: run as before.
+  if command -v flock >/dev/null 2>&1 && mkdir -p "$(dirname "$lock")" 2>/dev/null && : >> "$lock" 2>/dev/null; then
+    CODEX_BACKUP_OUT="$2" CLAUDE_BACKUP_OUT="$2" flock -w 1200 "$lock" bash "$(dirname "$0")/$1" >&2 || rc=$?
+  else
+    CODEX_BACKUP_OUT="$2" CLAUDE_BACKUP_OUT="$2" bash "$(dirname "$0")/$1" >&2 || rc=$?
+  fi
   local why; why="$(cat "$2" 2>/dev/null || true)"
   [ -n "$why" ] || [ "$rc" = 0 ] || why="the review stopped without saying why (exit $rc; see the gate run's log)."
   printf '%s\n%s.' "$rc" "$why"   # the dot keeps $(...) from eating the reason's last newline
@@ -241,6 +347,25 @@ codex_state_get() {
            'any(add // [] | .[]; .user.login == $bot and .commit_id == $sha)' >/dev/null; then
     codex_sha="$HEAD_SHA"; codex_review_status="completed"   # no summary comment, but a Codex review of this commit
   fi
+  # A finished review of an older commit with the same changes (main merged in since, the PR's own lines
+  # untouched: pr-diff-id.sh) covers HEAD_SHA too, so it isn't asked again or sent to the Pi. Its comments
+  # on that commit still hold the merge (codex_threads_check). REVIEW_REUSE=off: only HEAD_SHA's own review.
+  codex_reused_from=""
+  if [ -n "$codex_sha" ] && [ "$codex_sha" != "$HEAD_SHA" ] && [ "$codex_review_status" = completed ] \
+     && same_changes "$codex_sha"; then
+    codex_reused_from="$codex_sha"; codex_sha="$HEAD_SHA"
+    echo "Codex reviewed ${codex_reused_from:0:7}, and ${HEAD_SHA:0:7} has the same changes (only main merged in): counting that review." >&2
+  fi
+}
+
+# Do <sha> and HEAD_SHA change the same lines the same way (pr-diff-id.sh)? Ids are kept per commit for the run.
+declare -A diff_ids=()
+same_changes() {
+  local c
+  for c in "$1" "$HEAD_SHA"; do
+    [ -n "${diff_ids[$c]+x}" ] || diff_ids[$c]=$(bash "$(dirname "$0")/pr-diff-id.sh" "$c" 2>/dev/null || true)
+  done
+  [ -n "${diff_ids[$1]}" ] && [ "${diff_ids[$1]}" = "${diff_ids[$HEAD_SHA]}" ]
 }
 
 # Ask Codex to review HEAD_SHA (see CODEX_REASK above). Returns 0 when it asked.
@@ -391,7 +516,110 @@ still_current() {
   [ "$(gh api "$API/pulls/$PR" --jq .head.sha)" = "$HEAD_SHA" ] || { echo "PR moved on to a newer commit; the newer run decides."; exit 0; }
 }
 
+# ---- 0. Docs-only PRs: text only, so no review or test can be broken by them -------
+# DOCS_FAST_MERGE (repo variable, default on; 🎛 Features → 📚 Docs-only merge). The owner's own PR whose
+# every changed file is plain docs (DOCS_ALLOW, and none in DOCS_DENY; a rename counts its old name too, so
+# code renamed to .md doesn't pass) is approved and squash-merged once the secret scan has passed (docs can
+# leak keys too). It doesn't wait for the AI review's verdict, Codex or the other checks. Exceptions:
+#   - Markdown that is behaviour, not docs: agent instructions (CLAUDE.md, AGENTS.md, GEMINI.md), Claude's
+#     skills (.claude/), Hermes's playbooks (hermes/ssh-mcp/, read as prompts), anything under .github/.
+#   - .txt only under docs/ (config/pihole/*.txt and requirements.txt are config), pictures only under docs/
+#     and never SVG (it can carry script), no HTML (docs/homelab.html, site/).
+#   - Any file only the owner may merge (owner_only), such as scripts/steps/README.md.
+#   - README.md and pi/README.md are read by a test (test_pi_units.NoOptScriptsTest), so the `scripts`
+#     check must pass too when one of them changes.
+# Anything else, a fork's PR (the workflow never runs on those), someone else's PR or the no-automerge
+# label: the normal gate below.
+DOCS_FAST_MERGE="${DOCS_FAST_MERGE:-on}"
+DOCS_ALLOW='\.(md|markdown|rst)$|^docs/(.*/)?[^/]+\.(txt|png|jpe?g|gif|webp)$'
+DOCS_DENY='^\.github/|^\.claude/|(^|/)(CLAUDE|AGENTS|GEMINI)\.md$|(^|/)(playbooks|prompts|skills)/|^hermes/ssh-mcp/|^site/'
+DOCS_TEST_READS='^(README\.md|pi/README\.md)$'
+
+docs_only_files() {   # prints the PR's files (old names of renames too) when every one is plain docs
+  local f
+  f=$(gh api "$API/pulls/$PR/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty)' | sort -u | sed '/^$/d')
+  [ -n "$f" ] || return 1
+  ! grep -vqE "$DOCS_ALLOW" <<<"$f" || return 1
+  ! grep -qE "$DOCS_DENY" <<<"$f" || return 1
+  [ -z "$(owner_only <<<"$f")" ] || return 1
+  printf '%s\n' "$f"
+}
+
+docs_fast_merge() {
+  [ "$DOCS_FAST_MERGE" != off ] || return 1
+  [ "$PR_AUTHOR" = "$OWNER" ] || return 1
+  local pr dfiles checks deadline runs row name bad waiting out
+  pr=$(gh api "$API/pulls/$PR")
+  ! jq -e --arg l "$OPT_OUT_LABEL" 'any(.labels[]; .name == $l)' <<<"$pr" >/dev/null || return 1
+  dfiles=$(docs_only_files) || return 1
+  checks="secrets"
+  ! grep -qE "$DOCS_TEST_READS" <<<"$dfiles" || checks+=$'\nscripts'
+  summary "Docs-only PR ($(wc -l <<<"$dfiles") files): merges once $(paste -sd' ' <<<"$checks" | sed 's/[^ ]*/`&`/g') passed. The AI review, Codex and the other checks aren't waited for."
+  deadline=$(( $(date +%s) + CHECK_WAIT_MINUTES * 60 ))
+  sleep 20   # let workflows triggered by the same push register their checks
+  while :; do
+    still_current
+    runs=$(gh api "$API/commits/$HEAD_SHA/check-runs?per_page=100" \
+      --jq '.check_runs | group_by(.name) | map(max_by(.started_at // "")) | .[] | [.name, .status, (.conclusion // "")] | @tsv')
+    bad=""; waiting=""
+    while IFS= read -r name; do
+      row=$(awk -F'\t' -v n="$name" '$1 == n' <<<"$runs")
+      if [ -z "$row" ] || [ "$(cut -f2 <<<"$row")" != completed ]; then waiting+="$name"$'\n'
+      elif [ "$(cut -f3 <<<"$row")" != success ]; then bad+="- \`$name\`: $(cut -f3 <<<"$row")"$'\n'; fi
+    done <<<"$checks"
+    [ -z "$bad" ] || needs_owner "this docs-only PR's checks didn't pass." "$bad
+The secret scan (\`secrets\`) looks for keys and tokens in every commit; \`scripts\` reads README.md and pi/README.md. Fix it and push, or merge it yourself."
+    [ -n "$waiting" ] || break
+    if [ "$GATE_PARK" != off ] && ! grep -qxvF -f <(cut -f1 <<<"$runs") <(sed '/^$/d' <<<"$waiting"); then
+      park "$waiting"   # all of them are queued or running: free the runner until one finishes
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      needs_owner "this docs-only PR's checks didn't finish in ${CHECK_WAIT_MINUTES} min." \
+        "Still waiting for: $(sed '/^$/d; s/.*/`&`/' <<<"$waiting" | paste -sd' '). They run on the Pi; re-run the \`ai-review-gate\` job once they're done, or merge it yourself."
+    fi
+    sleep 30
+  done
+  still_current
+  for _ in 1 2 3 4 5; do
+    pr=$(gh api "$API/pulls/$PR")
+    [ "$(jq -r '.mergeable' <<<"$pr")" != "null" ] && break
+    sleep 5
+  done
+  [ "$(jq -r '.state' <<<"$pr")" = open ] && [ "$(jq -r '.draft' <<<"$pr")" = false ] || { echo "PR isn't open and ready; nothing to do."; exit 0; }
+  if [ "$(jq -r '.mergeable' <<<"$pr")" != true ] || ! [[ "$(jq -r '.mergeable_state' <<<"$pr")" =~ ^(clean|unstable|has_hooks|blocked)$ ]]; then
+    needs_owner "this docs-only PR can't be merged as is." "mergeable: \`$(jq -r '.mergeable' <<<"$pr")\`, state: \`$(jq -r '.mergeable_state' <<<"$pr")\` (conflict or out of date?)."
+  fi
+  # an approval shows on the PR; GitHub only allows it with "Allow GitHub Actions to create and approve pull requests"
+  gh api -X POST "$API/pulls/$PR/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA" \
+    -f body="Docs only (text, no code), and the secret scan passed: approved by the AI review gate." >/dev/null 2>&1 \
+    || echo "::warning::couldn't approve (Settings → Actions → allow GitHub Actions to approve PRs); merging anyway"
+  if ! out=$(gh api -X PUT "$API/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD_SHA" \
+        -f commit_title="$PR_TITLE (#$PR)" 2>&1); then
+    needs_owner "this docs-only PR's merge call failed." "\`$(head -c 300 <<<"$out")\`"
+  fi
+  summary "Merged docs-only #$PR."
+  comment "✅ **Merged automatically: docs only.** Every change is plain text or a picture under \`docs/\`, and $(paste -sd' ' <<<"$checks" | sed 's/[^ ]*/`&`/g') passed. The AI review, Codex and the other checks aren't waited for on docs-only PRs (repo variable \`DOCS_FAST_MERGE\`, 🎛 Features in the bot). [Gate run]($RUN_URL)"
+  # a merge made with GITHUB_TOKEN doesn't start docs-sync; it runs the docs check and the public copy's sync
+  gh api -X POST "$API/actions/workflows/docs-sync.yml/dispatches" -f ref="$(gh api "$API" --jq .default_branch)" -f "inputs[pr]=$PR" >/dev/null \
+    && summary "Started docs-sync for #$PR." \
+    || echo "::warning::Couldn't start docs-sync; run it by hand with this PR's number."
+  telegram "📝 Merged docs-only PR #$PR (secret scan passed)
+$PR_TITLE
+$PR_URL"
+  exit 0
+}
+
+docs_fast_merge || true
+
 # ---- 1. Did the review produce a result? -------------------------------------------
+# A review cancelled because the PR got a newer commit (a push, or pr-update merging main into every open
+# PR) isn't news: that commit's own run reviews it and decides. Without this, every open PR got a
+# "not merged" note mentioning the owner each time main moved.
+if [ "$REVIEW_RESULT" = cancelled ] && now_head=$(gh api "$API/pulls/$PR" --jq .head.sha 2>/dev/null) \
+     && [ -n "$now_head" ] && [ "$now_head" != "$HEAD_SHA" ]; then
+  echo "The AI review was cancelled and the PR moved on to a newer commit; the newer run decides."
+  exit 0
+fi
 if [ "$REVIEW_RESULT" != "success" ] || [ -z "${REVIEW_JSON:-}" ] || ! jq -e 'type == "object" and length > 0' <<<"$REVIEW_JSON" >/dev/null 2>&1; then
   needs_owner "the AI review didn't finish." \
     "No review result (job: \`$REVIEW_RESULT\`). Check the model key/quota in the review job's log. Nothing is merged without a review."
@@ -431,8 +659,8 @@ if jq -e --arg l "$OPT_OUT_LABEL" 'any(.labels[]; .name == $l)' <<<"$pr_json" >/
 fi
 lines=$(jq '.additions + .deletions' <<<"$pr_json")
 [ "$lines" -le "$MAX_CHANGED_LINES" ] || reasons+=("- $lines changed lines (auto-merge limit $MAX_CHANGED_LINES), so the review may not have seen it all")
-prot=$(grep -iE "$PROTECTED" <<<"$files" || true)
-[ -z "$prot" ] || reasons+=("- touches CI, deploy or secrets files: $(sed 's/.*/`&`/' <<<"$prot" | paste -sd' ')")
+prot=$(owner_only <<<"$files")
+[ -z "$prot" ] || reasons+=("- touches files only you may merge (CI, deploy, containers, installers, AI instructions, secrets...): $(sed 's/.*/`&`/' <<<"$prot" | paste -sd' ')")
 no_patch=$(gh api "$API/pulls/$PR/files?per_page=100" --paginate --jq '.[] | select(.patch == null and .changes > 0) | .filename')
 [ -z "$no_patch" ] || reasons+=("- has files without a reviewable diff: $(sed 's/.*/`&`/' <<<"$no_patch" | paste -sd' ')")
 secret_files=$(gh api "$API/pulls/$PR/files?per_page=100" --paginate \
@@ -496,8 +724,8 @@ optional_req=$(awk -F'\t' '$2 == "optional" {print $1}' <<<"$rules" | sort -u | 
 summary "Mandatory checks: $( [ -n "$required" ] && paste -sd' ' <<<"$required" || echo none)$( [ -z "$optional_req" ] || echo "; optional, skipped if the PC is off: $(paste -sd' ' <<<"$optional_req")")."
 
 # ---- 5. Wait for every check on this commit: mandatory ones must pass ---------------
-gate_start=$(date +%s)
-deadline=$(( gate_start + CHECK_WAIT_MINUTES * 60 ))
+gate_start=$(first_start)
+deadline=$(( $(date +%s) + CHECK_WAIT_MINUTES * 60 ))
 stable=0
 skipped=""
 sleep 20   # let workflows triggered by the same push register their checks
@@ -507,7 +735,8 @@ while :; do
   runs=$(gh api "$API/commits/$HEAD_SHA/check-runs?per_page=100" \
     --jq '.check_runs | group_by(.name) | map(max_by(.started_at // "")) | .[] | [.name, .status, (.conclusion // "")] | @tsv' \
     | awk -F'\t' -v self="$SELF_CHECKS" '$1 !~ self')
-  statuses=$(gh api "$API/commits/$HEAD_SHA/statuses?per_page=100" --jq '[.[]] | unique_by(.context) | .[] | [.context, .state] | @tsv')
+  statuses=$(gh api "$API/commits/$HEAD_SHA/statuses?per_page=100" --jq '[.[]] | unique_by(.context) | .[] | [.context, .state] | @tsv' \
+    | awk -F'\t' -v me="$GATE_CONTEXT" '$1 != me')
   failed=$(awk -F'\t' '$2 == "completed" && $3 !~ /^(success|neutral|skipped)$/ {print "- `" $1 "`: " $3}' <<<"$runs"
            awk -F'\t' '$2 ~ /^(failure|error)$/ {print "- `" $1 "`: " $2}' <<<"$statuses")
   [ -z "$failed" ] || needs_owner "the AI review is clean, but other checks failed." "$failed"
@@ -544,6 +773,11 @@ while :; do
   pending=$(awk -F'\t' '$2 == "pending" {print $1}' <<<"$statuses"; printf '%s\n' "$pending" "$missing" "$codex_wait")
   pending=$(sed '/^$/d' <<<"$pending")
   skipped=$(sed '/^$/d' <<<"$skipped" | sort -u)
+  # a crucial check is queued or running on the Pi and nothing else needs watching here: free the runner
+  if [ "$GATE_PARK" != off ] && [ -n "$pending" ] && [ -z "$codex_wait" ] && [ -z "$missing" ] \
+     && grep -qxF -f <(printf '%s\n' "$required" | sed '/^$/d') <<<"$pending"; then
+    park "$pending"
+  fi
   # everything else is green and only Codex is missing: ask it for this commit (once; see CODEX_REASK)
   [ "$pending" = "codex-review" ] && [ -z "$codex_asked_note" ] && codex_reask || true
   if [ -z "$pending" ]; then
@@ -579,6 +813,8 @@ fi
 if [ "$CODEX_REVIEW" = "off" ]; then codex_note="Codex wait is off"
 elif [ "$codex_silent_used" = 1 ]; then codex_note="$codex_backup_who reviewed \`${HEAD_SHA:0:7}\` with no issues (Codex didn't start a review in time)"
 elif [ "$codex_backup_used" = 1 ]; then codex_note="$codex_backup_who reviewed \`${HEAD_SHA:0:7}\` with no issues (its GitHub review was out)"
+elif [ "$codex_needed" = 1 ] && [ -n "${codex_reused_from:-}" ]; then
+  codex_note="Codex reviewed \`${codex_reused_from:0:7}\` with no open comments, and \`${HEAD_SHA:0:7}\` has the same changes (only main merged in)"
 elif [ "$codex_needed" = 1 ]; then codex_note="Codex reviewed \`${HEAD_SHA:0:7}\` with no open comments"
 else codex_note="no Codex review needed, no open Codex comments"; fi
 summary "Codex: $codex_note."
@@ -597,10 +833,20 @@ for _ in 1 2 3 4 5; do
   [ "$(jq -r '.mergeable' <<<"$pr_json")" != "null" ] && break
   sleep 5
 done
+# same reading as pr-update.py: case and spaces don't matter ("Off" stops it too)
+pr_update=$(printf '%s' "${PR_UPDATE:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
 state=$(jq -r '.state' <<<"$pr_json"); draft=$(jq -r '.draft' <<<"$pr_json")
 mergeable=$(jq -r '.mergeable' <<<"$pr_json"); mstate=$(jq -r '.mergeable_state' <<<"$pr_json")
 [ "$state" = "open" ] && [ "$draft" = "false" ] || { echo "PR is $state (draft=$draft); nothing to do."; exit 0; }
 if [ "$mergeable" != "true" ] || ! [[ "$mstate" =~ ^(clean|unstable|has_hooks)$ ]]; then
+  # in conflict with main (or behind it): pr-update.yml merges main in and fixes the conflict, then this PR's
+  # checks and this gate run again on its new commit. It tells you itself when it can't. PR_UPDATE=off: you.
+  if [[ "$mstate" =~ ^(dirty|behind)$ ]] && [ "$pr_update" != off ] \
+     && gh api -X POST "$API/actions/workflows/pr-update.yml/dispatches" \
+          -f ref="$(gh api "$API" --jq .default_branch)" -f "inputs[pr]=$PR" -f "inputs[gate_head]=$HEAD_SHA" >/dev/null 2>&1; then
+    summary "#$PR can't merge as is (state: \`$mstate\`): started pr-update to bring it up to date with main. Its checks and this gate run again on the new commit."
+    exit 0
+  fi
   needs_owner "the AI review is clean, but GitHub can't merge it as is." "mergeable: \`$mergeable\`, state: \`$mstate\` (conflict or out of date?)."
 fi
 
@@ -626,6 +872,13 @@ if [ -f .github/workflows/docs-sync.yml ] || gh api "$API/actions/workflows/docs
   gh api -X POST "$API/actions/workflows/docs-sync.yml/dispatches" -f ref="$default_branch" -f "inputs[pr]=$PR" \
     && summary "Started docs-sync for #$PR." \
     || echo "::warning::Couldn't start docs-sync; run it by hand with this PR's number."
+fi
+
+# keep the other open PRs up to date with what just merged (pr-update.yml; push workflows don't fire here)
+if [ "$pr_update" != off ]; then
+  gh api -X POST "$API/actions/workflows/pr-update.yml/dispatches" -f ref="$default_branch" >/dev/null 2>&1 \
+    && summary "Started pr-update for the other open PRs." \
+    || echo "::warning::Couldn't start pr-update; the other open PRs catch up on the next push to main."
 fi
 
 telegram "✅ Merged PR #$PR (AI review: no issues, checks green, $codex_note)

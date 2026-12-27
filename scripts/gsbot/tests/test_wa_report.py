@@ -67,9 +67,9 @@ class DownloadsTests(unittest.TestCase):
         self.assertNotIn("*Show a*", text)
 
     def test_report_not_configured_and_error(self):
-        off = SimpleNamespace(qbit_is_configured=lambda: False)
+        off = SimpleNamespace(downloads_ready=lambda: False)
         self.assertIn("isn't set up", wr.downloads_report(dv, off))
-        on = SimpleNamespace(qbit_is_configured=lambda: True)
+        on = SimpleNamespace(downloads_ready=lambda: True)
         with patch.object(dv, "fetch_torrents", side_effect=RuntimeError("HTTP 403")):
             self.assertIn("Couldn't reach qBittorrent:_ HTTP 403", wr.downloads_report(dv, on))
 

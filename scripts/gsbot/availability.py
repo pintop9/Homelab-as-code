@@ -74,9 +74,21 @@ def timeout_s() -> float:
 # =============================================================
 # what to leave out
 # =============================================================
+def _retired() -> set[str]:
+    """Seedbox only: the Pi's qBittorrent (container and app), which nothing uses any more. It is
+    not checked, and not named among what was left out either."""
+    try:
+        import torrent2
+        if torrent2.seedbox_only():
+            return {"qbittorrent", _env("QBIT_CONTAINER", "qbittorrent").lower()}
+    except Exception:  # noqa: BLE001 — outside the bot: check everything, as before
+        pass
+    return set()
+
+
 def skipped_names() -> set[str]:
-    """Kometa, every container in CONTAINER_SCHEDULE, and AVAILABILITY_SKIP."""
-    out = set(ALWAYS_SKIP)
+    """Kometa, every container in CONTAINER_SCHEDULE, and AVAILABILITY_SKIP (and _retired)."""
+    out = set(ALWAYS_SKIP) | _retired()
     sched = _env("CONTAINER_SCHEDULE", "kometa=02:50-07:00")
     if sched.lower() not in ("off", "none", "0", "no"):
         for entry in re.split(r"[;,\n]", sched):
@@ -355,7 +367,7 @@ def check_all(containers: list, remote: bool = False) -> tuple[list[dict], list[
             results += list(ex.map(lambda p: run_probe(p, t), probes))
     soften_hermes_status(results)
     present = {c.get("name", "").lower() for c in containers}
-    left_out = sorted(n for n in skip if n in present)
+    left_out = sorted(n for n in skip if n in present and n not in _retired())
     return results, left_out
 
 

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 _P = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pi_scripts", "cert_check.py")
 _spec = importlib.util.spec_from_file_location("cert_check", _P)
@@ -40,6 +41,13 @@ class Verdicts(unittest.TestCase):
         self.assertTrue(v.startswith("OK:"), v)
         self.assertIn("60 days left", v)
         self.assertIn("issued by: Let's Encrypt", "\n".join(lines))
+
+    def test_dates_are_on_the_pis_clock(self):
+        with unittest.mock.patch.dict(os.environ, {"TZ": "Etc/UTC"}):
+            time.tzset()
+            lines, _ = cc.analyze(cert(60), NOW, None, "x")
+        time.tzset()
+        self.assertIn("to 2027-03-16 10:00 (the Pi's local time)", "\n".join(lines))
 
     def test_expiring_soon_is_warning(self):
         _, v = cc.analyze(cert(5), NOW, None, "jelly.example.com")
@@ -203,10 +211,15 @@ class Tool(unittest.TestCase):
             self.server._py_on = orig
 
     def test_sends_the_script_with_the_target(self):
-        out, sent = self.call(check="cert", target="jelly.example.com:8920")
+        out, sent = self.call(check="cert", target="192.168.1.3:8920")
         self.assertEqual(out, "VERDICT: OK")
-        self.assertEqual(sent, [("pi", self.server._CERT_PY, ["jelly.example.com:8920"])])
+        self.assertEqual(sent, [("pi", self.server._CERT_PY, ["192.168.1.3:8920"])])
         self.assertIn("def analyze(", self.server._CERT_PY)
+
+    def test_outside_target_is_held(self):       # The owner's Allow first: see test_outside.py
+        out, sent = self.call(check="cert", target="jelly.example.com:8920")
+        self.assertIn("url: cert://jelly.example.com:8920", out)
+        self.assertEqual(sent, [])
 
     def test_target_required(self):
         out, sent = self.call(check="cert")

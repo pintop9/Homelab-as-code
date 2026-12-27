@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Post-merge steps for the PC on Pop!_OS, from PRs #99-#143 (Nov 29 - Dec 5 2026).
-#   bash scripts/post-merge/popos.sh
+# Post-merge steps for the PC on Omarchy, from PRs #99-#143 (Nov 29 - Dec 5 2026).
+#   bash scripts/post-merge/omarchy.sh
 # Pulls the Ollama models, re-runs the Hermes installer with --firewall (#133) and the /pc power
 # installer (#99). Both installers are safe to re-run. Then run cluster.sh for the Kubernetes part.
 set -euo pipefail

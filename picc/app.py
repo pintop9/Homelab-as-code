@@ -808,7 +808,7 @@ class CommandCenter(App):
         return isinstance(self.screen, DownScreen)
 
     def action_refresh(self) -> None:
-        if self.pi_down:
+        if not self.screen_stack or self.pi_down:   # no screen left: a refresh set before picc closed
             return
         if not self._loading:
             self._loading = True

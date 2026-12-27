@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  install-ansible-linux.sh: let the Pi's Ansible (the handheld remote) run jobs on this Pop!_OS
+#  install-ansible-linux.sh: let the Pi's Ansible (the handheld remote) run jobs on this Omarchy
 #
 #    sudo bash pc/install-ansible-linux.sh            set up (safe to re-run)
 #    sudo bash pc/install-ansible-linux.sh --remove   undo
@@ -30,6 +30,9 @@ if [[ "${1:-}" == "--remove" ]]; then
 fi
 
 [[ -x /usr/local/sbin/pc-power ]] || die "set up /pc first: sudo bash pc/install-linux.sh"
+# the Status job counts waiting updates with checkupdates (Omarchy ships it; a trimmed install may not)
+command -v checkupdates >/dev/null || pacman -S --needed --noconfirm pacman-contrib >/dev/null \
+  || die "couldn't install pacman-contrib (checkupdates)"
 [[ -f "$PI_KEY" ]] || die "no $PI_KEY (the Hermes key for the Pi). Set PI_KEY=… to another key that logs in to $PI_USER@$PI_HOST"
 
 # 1) the pc-ansible user and its key

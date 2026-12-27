@@ -15,15 +15,17 @@ OpenAI-style chat request with one tool (disk_usage) and a reply-time limit.
 Off until HERMES_BACKUP_URL is set: the backup isn't reachable from the Pi yet.
 
 Env
-  HERMES_BACKUP_URL       OpenAI-style base URL of the backup model, e.g. http://192.168.1.5:8765/v3
-                          for OVMS on NpuLaptop (empty = off). /chat/completions is added to it.
+  HERMES_BACKUP_URL       OpenAI-style base URL of the backup model, e.g. http://<NPULAPTOP_IP>:8765/v3
+                          for OVMS on NpuLaptop (empty = off). The Pi must reach it: firewall rule
+                          "NPU agent OVMS (Pi)" (hermes/npu-agent/ovms/README.md). /chat/completions is added to it.
   HERMES_BACKUP_MODEL     model name the server knows it by (default phi4)
   HERMES_BACKUP_CHECK_AT  HH:MM, Pi local time (default 08:00)
   HERMES_BACKUP_TIMEOUT   seconds the reply may take (default 120)
   HERMES_BACKUP_TRIES     failed tries in one day before the message (default 2, 10 min apart)
 
 Run once by hand, without Telegram:  python3 backup_check.py
-State: backup_check_state.json (bot state, git-ignored). Failures show in /alerts → 📜 History.
+State: backup_check_state.json (bot state, git-ignored). Failures show in /alerts → 📜 History;
+/hermes status shows the last result (status_line()).
 """
 from __future__ import annotations
 
@@ -104,9 +106,25 @@ def enabled() -> bool:
 # =============================================================
 # when to run (pure)
 # =============================================================
+def _open_run(state: dict, now: datetime, max_tries: int) -> bool:
+    """A run that failed, has tries left and tried less than 3 ticks ago: its next try belongs to the
+    same run even after midnight. Without this, a check time like 23:55 started a run that the date
+    change dropped: no retry and no message for that day's failure."""
+    if state.get("done") or not 0 < int(state.get("tries", 0) or 0) < max_tries:
+        return False
+    try:
+        ago = now.timestamp() - float((state.get("last") or {}).get("ts", 0))
+    except (TypeError, ValueError):
+        return False
+    return 0 <= ago < 3 * TICK_S
+
+
 def due(state: dict, now: datetime, at: tuple[int, int], max_tries: int) -> bool:
     """Run now? Once the day's check time has passed, until it passed or failed max_tries
-    times that day. A restart after the check time still runs that day's check."""
+    times that day. A restart after the check time still runs that day's check, and a run whose
+    retries cross midnight (a check time just before it) still finishes (_open_run)."""
+    if _open_run(state, now, max_tries):
+        return True
     if (now.hour, now.minute) < at:
         return False
     today = now.strftime("%Y-%m-%d")
@@ -118,7 +136,7 @@ def due(state: dict, now: datetime, at: tuple[int, int], max_tries: int) -> bool
 def record(state: dict, now: datetime, ok: bool, reason: str, seconds: float, max_tries: int) -> bool:
     """Write one try into state. Returns True when the owner should get the failure message."""
     today = now.strftime("%Y-%m-%d")
-    if state.get("day") != today:
+    if state.get("day") != today and not _open_run(state, now, max_tries):
         state.clear()
         state["day"] = today
     state["tries"] = int(state.get("tries", 0)) + 1
@@ -205,6 +223,23 @@ def run_check(base_url: str | None = None, model_name: str | None = None,
         return False, f"the reply took {secs:.0f} s (limit {limit} s)", secs
     ok, reason = evaluate(reply)
     return ok, reason, secs
+
+
+def status_line(state: dict | None = None) -> str:
+    """One plain-text line for /hermes status: the last daily check's result."""
+    if not enabled():
+        return "🧯 Backup Hermes (NpuLaptop): daily check off (HERMES_BACKUP_URL empty)"
+    last = (state if state is not None else load_state()).get("last") or {}
+    h, m = check_at()
+    if not last.get("ts"):
+        return f"🧯 Backup Hermes (NpuLaptop): not checked yet (daily at {h:02d}:{m:02d})"
+    try:
+        when = datetime.fromtimestamp(float(last["ts"])).strftime("%d %b %H:%M")
+    except (TypeError, ValueError, OverflowError, OSError):
+        when = "?"
+    if last.get("ok"):
+        return f"🧯 Backup Hermes (NpuLaptop): passed its check {when} ({float(last.get('seconds') or 0):.0f} s)"
+    return f"🧯 Backup Hermes (NpuLaptop): failed its check {when}: {last.get('reason') or '?'}"
 
 
 def render_failure(reason: str, n_tries: int, at_url: str) -> str:

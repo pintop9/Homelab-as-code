@@ -19,7 +19,7 @@
 #         docker exec -i kagent-db psql -U kagent -d postgres < kagent-globals-<date>.sql   # "already exists" errors are fine
 #         docker exec -i kagent-db pg_restore -U kagent -d kagent --clean --if-exists < kagent-<date>.dump
 #    3. on the PC: kubectl -n kagent scale deploy/kagent-controller --replicas=1
-#  The files are readable by local accounts (NTFS mount, umask 0022); over Samba only pi gets in.
+#  The files are readable by local accounts (NTFS mount, umask 0022); over Samba only admin gets in.
 # ==============================================================================
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -61,7 +61,7 @@ docker exec "$CONTAINER" pg_dumpall -U kagent --globals-only > "$globals.part" \
 docker exec -i "$CONTAINER" pg_restore -f /dev/null < "$dump.part" >/dev/null 2>&1 \
   || { rm -f "$dump.part" "$globals.part"; fail "the new dump can't be read back"; }
 mv -f "$dump.part" "$dump"; mv -f "$globals.part" "$globals"
-chmod 600 "$dump" "$globals" 2>/dev/null || true    # no-op on NTFS; pi is the Pi's only account
+chmod 600 "$dump" "$globals" 2>/dev/null || true    # no-op on NTFS; admin is the Pi's only account
 
 # Keep the last $KEEP days of files
 find "$DEST" -maxdepth 1 -type f \( -name 'kagent-*.dump' -o -name 'kagent-globals-*.sql' \) \

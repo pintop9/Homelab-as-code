@@ -4,8 +4,8 @@
 #
 #    bash hermes/npu-agent/shared-db.sh check     read-only: kagent logins connected to kagent-db, and
 #                                              the schema versions (the Pi's vs this kagent's)
-#    bash hermes/npu-agent/shared-db.sh connect   point this kagent at the Pi (hermes/kagent/use-shared-db.sh,
-#                                              never --migrate) with the controller held at 0 replicas
+#    bash hermes/npu-agent/shared-db.sh connect   point this kagent at the Pi (hermes/kagent/use-shared-db.sh)
+#                                              with the controller held at 0 replicas
 #    bash hermes/npu-agent/shared-db.sh test      controller -> 1, one chat through A2A, controller -> 0
 #    bash hermes/npu-agent/shared-db.sh stop      controller -> 0
 #

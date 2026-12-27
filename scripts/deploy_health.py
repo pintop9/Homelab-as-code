@@ -9,16 +9,24 @@ deploy_health.py — did a deploy break what was running? Used by scripts/pi-dep
 `check` compares the Pi now with the snapshot taken before the deploy:
   --containers  every container of this repo's compose stack that was up before (running or
                 paused, not unhealthy) must be up again: not exited, not restarting, not unhealthy,
-                and not restarted twice or more by Docker while it is watched
+                and not restarted twice or more by Docker while it is watched. A container whose
+                service the deploy took out of docker-compose.yml (--removed) may be gone
   --bot         (the deploy restarted the bot) its systemd service must be active and must not
-                crash and restart while watched
+                crash and restart while watched, nor run only as its rescue mode (scripts/gsbot/rescue.py)
 Containers that were stopped or broken before the deploy are left out, so one you stopped on
 purpose never counts against a deploy. A health check still "starting" when the wait ends is only
 a warning (slow starts aren't failures; Docker marks a real failure "unhealthy").
 
+An overloaded machine (1-minute load average over --busy-load per core) can't answer health checks in
+time. A running container whose checks since the last good one were all cut off by Docker's own timeout
+then counts as not checked, not as broken: the watch goes on, up to --busy-wait seconds. Once the machine
+is calm (and stayed so for 6 samples, so a new check could run) the container counts as usual; if it's
+still overloaded at the end, that's a warning and exit code 3.
+
 It samples every --interval seconds. Healthy = --streak clean samples in a row; unhealthy = the same
 container or bot problem in --streak samples in a row, or still there when --wait runs out.
-Prints one line per finding. Exit: 0 healthy · 1 unhealthy · 2 the check itself couldn't run.
+Prints one line per finding. Exit: 0 healthy · 1 unhealthy · 2 the check itself couldn't run ·
+3 nothing found broken, but some containers couldn't be checked (overloaded machine).
 Read-only: it never restarts, edits or deletes anything.
 """
 from __future__ import annotations
@@ -31,6 +39,9 @@ import sys
 import time
 
 WORKDIR_LABEL = "com.docker.compose.project.working_dir"
+HEALTH_LOG_KEPT = 5   # Docker keeps only the last 5 health check results
+SETTLE_SAMPLES = 6    # a minute at the default interval: longer than one 30 s check plus its 10 s timeout
+NOT_CHECKED = "couldn't be checked"
 
 
 def run(cmd: list[str], timeout: int = 30) -> str:
@@ -40,8 +51,30 @@ def run(cmd: list[str], timeout: int = 30) -> str:
     return r.stdout
 
 
+def timed_out(health: dict) -> bool:
+    """True when every health check since the last good one was cut off by Docker's own timeout
+    ("Health check exceeded timeout (10s)", exit code -1), so none ran to the end and said "bad"."""
+    failed: list[dict] = []
+    for entry in reversed(health.get("Log") or []):
+        if entry.get("ExitCode") == 0:
+            break
+        failed.append(entry)
+    if not failed or len(failed) < min(int(health.get("FailingStreak") or 0), HEALTH_LOG_KEPT):
+        return False
+    return all(e.get("ExitCode") == -1 and "health check exceeded timeout" in (e.get("Output") or "").lower()
+               for e in failed)
+
+
+def machine_load() -> list[float] | None:
+    """[1-minute load average, cores], or None when it can't be read (then never "overloaded")."""
+    try:
+        return [os.getloadavg()[0], os.cpu_count() or 1]
+    except OSError:
+        return None
+
+
 def containers(project_dir: str) -> dict[str, dict]:
-    """{name: {id, status, health, restarts}} for this repo's compose containers."""
+    """{name: {id, status, health, timed_out, restarts}} for this repo's compose containers."""
     ids = run(["docker", "ps", "-aq", "--no-trunc"]).split()
     if not ids:
         return {}
@@ -69,6 +102,7 @@ def containers(project_dir: str) -> dict[str, dict]:
             "id": c.get("Id", ""),
             "status": state.get("Status", ""),
             "health": (state.get("Health") or {}).get("Status", ""),
+            "timed_out": timed_out(state.get("Health") or {}),
             "exit": state.get("ExitCode", 0),
             "restarts": int(c.get("RestartCount") or 0),
             "image": c.get("Image", ""),                              # the image id it ran
@@ -88,7 +122,7 @@ def bot(service: str) -> dict | None:
         return None
     try:
         text = run(["systemctl", "show", service, "-p", "LoadState", "-p", "ActiveState",
-                    "-p", "NRestarts", "-p", "MainPID"])
+                    "-p", "NRestarts", "-p", "MainPID", "-p", "WorkingDirectory"])
     except OSError:   # no systemctl on this machine: no bot service to check
         return None
     except (RuntimeError, subprocess.TimeoutExpired) as e:
@@ -96,8 +130,28 @@ def bot(service: str) -> dict | None:
     props = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
     if props.get("LoadState") != "loaded":
         return None
-    return {"state": props.get("ActiveState", ""), "restarts": int(props.get("NRestarts") or 0),
-            "pid": props.get("MainPID", "0")}
+    out = {"state": props.get("ActiveState", ""), "restarts": int(props.get("NRestarts") or 0),
+           "pid": props.get("MainPID", "0")}
+    rescue = in_rescue(props.get("WorkingDirectory", ""), out["pid"])
+    if rescue:
+        out["rescue"] = rescue
+    return out
+
+
+def in_rescue(workdir: str, pid: str) -> str:
+    """What failed, when the bot runs but only as its stand-in (scripts/gsbot/rescue.py: it couldn't
+    start, so a small bot answers /fix). That process is active and doesn't restart, so without
+    this a deploy that broke the bot's start would look healthy and never be rolled back."""
+    if not workdir or not pid or pid == "0":
+        return ""
+    try:
+        with open(os.path.join(workdir, "rescue_state.json"), encoding="utf-8") as fh:
+            st = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(st, dict) or not st.get("active") or str(st.get("pid")) != str(pid):
+        return ""
+    return str(st.get("where") or "couldn't start")[:80]
 
 
 def snapshot(project_dir: str, service: str) -> dict:
@@ -106,7 +160,8 @@ def snapshot(project_dir: str, service: str) -> dict:
         found, docker_error = containers(project_dir), ""
     except Exception as e:   # noqa: BLE001 - any failure here means "can't see containers"
         found, docker_error = {}, str(e)[:200] or type(e).__name__
-    return {"containers": found, "docker_error": docker_error, "bot": bot(service), "ts": time.time()}
+    return {"containers": found, "docker_error": docker_error, "bot": bot(service),
+            "load": machine_load(), "ts": time.time()}
 
 
 def was_up(c: dict) -> bool:
@@ -114,12 +169,16 @@ def was_up(c: dict) -> bool:
 
 
 def evaluate(before: dict, first: dict, now: dict, *, check_containers: bool, check_bot: bool,
-             bot_required: bool = False, ignore: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
+             bot_required: bool = False, ignore: frozenset[str] = frozenset(),
+             removed: frozenset[str] = frozenset(), busy: str = "") -> tuple[list[str], list[str]]:
     """(problems, pending) for one sample. Pure, so it is easy to test.
 
     before: the snapshot taken before the deploy; first: the first sample after it (the baseline
     for restart counts); now: the current sample. pending = not settled yet (health starting,
-    bot activating): neither healthy nor a failure.
+    bot activating): neither healthy nor a failure. removed: compose services the deploy took out;
+    their containers may go (one of another service that took over the name is still checked).
+    busy: how loaded the machine is when that's too much ("load 26 on 4 cores"), else "": health checks
+    that only timed out are then pending.
     """
     problems: list[str] = []
     pending: list[str] = []
@@ -134,6 +193,8 @@ def evaluate(before: dict, first: dict, now: dict, *, check_containers: bool, ch
             if name in ignore or not was_up(b):
                 continue
             a = now.get("containers", {}).get(name)
+            if b.get("service") in removed and (a is None or a.get("service") in removed):
+                continue
             if a is None:
                 problems.append(f"{name}: gone (it was running before the update)")
                 continue
@@ -145,6 +206,9 @@ def evaluate(before: dict, first: dict, now: dict, *, check_containers: bool, ch
                 problems.append(f"{name}: keeps restarting")
             elif a.get("status") not in ("running", "paused"):
                 problems.append(f"{name}: {a.get('status') or 'not running'} (exit code {a.get('exit', '?')})")
+            elif (busy and a.get("status") == "running" and a.get("timed_out")
+                  and a.get("health") in ("unhealthy", "starting")):
+                pending.append(f"{name}: {NOT_CHECKED}, its health check timed out while the Pi was too busy ({busy})")
             elif a.get("health") == "unhealthy":
                 problems.append(f"{name}: unhealthy")
             elif a.get("health") == "starting":
@@ -158,6 +222,8 @@ def evaluate(before: dict, first: dict, now: dict, *, check_containers: bool, ch
                 pending.append("bot: starting")
             elif bn.get("state") != "active":
                 problems.append(f"bot: {bn.get('state') or 'not running'}")
+            elif bn.get("rescue"):
+                problems.append(f"bot: couldn't start, only its rescue mode runs ({bn['rescue']})")
             elif b1 and bn.get("restarts", 0) > b1.get("restarts", 0):
                 problems.append(f"bot: crashed and restarted {bn['restarts'] - b1['restarts']}× since the update")
     return problems, pending
@@ -184,16 +250,31 @@ def services_before(before: dict, ignore: frozenset[str] = frozenset()) -> list[
 
 
 def watch(before: dict, sample, *, wait: float, interval: float, streak: int,
-          sleep=time.sleep, clock=time.monotonic, **opts) -> tuple[bool, list[str], list[str]]:
+          busy_wait: float = 0, busy_load: float = 3, sleep=time.sleep, clock=time.monotonic,
+          **opts) -> tuple[bool, list[str], list[str]]:
     """Sample until healthy `streak` times in a row, the same problems `streak` times in a row,
-    or `wait` runs out. Returns (healthy, problems, warnings)."""
+    or `wait` runs out. Containers that can't be checked on an overloaded machine get up to
+    `busy_wait` in all, plus the time to look again once it's calm.
+    Returns (healthy, problems, warnings)."""
     deadline = clock() + wait
+    busy_end = clock() + max(wait, busy_wait)
+    settle = SETTLE_SAMPLES * interval
+    busy, busy_at = "", 0.0
     first = sample()
     now = first
     good = bad = 0
     last: list[str] = []
     while True:
-        problems, pending = evaluate(before, first, now, **opts)
+        load, cores = now.get("load") or (0, 1)
+        overloaded = load > busy_load * cores
+        if overloaded:
+            busy, busy_at = f"load {load:.0f} on {cores} cores", clock()
+        elif busy and clock() - busy_at >= settle:
+            busy = ""
+        problems, pending = evaluate(before, first, now, busy=busy, **opts)
+        unsure = any(NOT_CHECKED in p for p in pending)
+        if unsure:   # not the end yet: leave time to settle and for a full streak after that
+            deadline = max(deadline, clock() + settle + streak * interval)
         keys = sorted(p.split(":", 1)[0] for p in problems)   # "plex: ..." → plex
         if problems:
             bad = bad + 1 if keys == last else 1
@@ -205,10 +286,10 @@ def watch(before: dict, sample, *, wait: float, interval: float, streak: int,
         last = keys
         if good >= streak:
             return True, [], []
-        if bad >= streak or clock() >= deadline:
+        if bad >= streak or clock() >= deadline or (unsure and overloaded and clock() >= busy_end):
             if problems:
                 return False, problems, pending
-            return True, [], [f"{p} after {int(wait)}s" for p in pending]
+            return True, [], [p if NOT_CHECKED in p else f"{p} after {int(wait)}s" for p in pending]
         sleep(interval)
         now = sample()
 
@@ -229,7 +310,13 @@ def main(argv: list[str]) -> int:
             p.add_argument("--containers", action="store_true")
             p.add_argument("--bot", action="store_true", help="the deploy restarted the bot")
             p.add_argument("--ignore", default="", help="comma-separated container names to skip")
+            p.add_argument("--removed", default="", help="comma-separated compose services the deploy took out")
             p.add_argument("--wait", type=float, default=180)
+            p.add_argument("--busy-wait", type=float, default=600,
+                           help="seconds in all for an overloaded machine to calm down")
+            # 3 per core: the Pi's own history (14 days, 4 cores) has no two containers unhealthy at once
+            # from load between 4 and 12, and more and more of them above 12
+            p.add_argument("--busy-load", type=float, default=3, help="load average per core that is too much")
             p.add_argument("--interval", type=float, default=10)
             p.add_argument("--streak", type=int, default=4)
     a = ap.parse_args(argv)
@@ -252,8 +339,10 @@ def main(argv: list[str]) -> int:
         healthy, problems, warnings = watch(
             before, lambda: snapshot(a.project_dir, a.bot_service),
             wait=a.wait, interval=a.interval, streak=max(1, a.streak),
+            busy_wait=a.busy_wait, busy_load=a.busy_load,
             check_containers=a.containers, check_bot=a.bot, bot_required=a.bot,
-            ignore=frozenset(n for n in a.ignore.split(",") if n))
+            ignore=frozenset(n for n in a.ignore.split(",") if n),
+            removed=frozenset(n for n in a.removed.split(",") if n))
     except Exception as e:   # a broken check must never look like a broken deploy
         print(f"health check couldn't run: {e}", file=sys.stderr)
         return 2
@@ -264,6 +353,8 @@ def main(argv: list[str]) -> int:
     if healthy and any(w.startswith(UNKNOWN_BOT) for w in warnings):
         print("health check couldn't run: the bot's state couldn't be read", flush=True)
         return 2
+    if healthy and any(NOT_CHECKED in w for w in warnings):
+        return 3
     if healthy:
         print("healthy")
     return 0 if healthy else 1

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Post-merge steps for the Pi, from PRs #99-#143 (Nov 29 - Dec 5 2026).
-# Run on the Pi as the bot's user (pi), from anywhere:
+# Run on the Pi as the bot's user (admin), from anywhere:
 #   bash scripts/post-merge/pi.sh
 # Safe to re-run: it checks first and asks before it changes anything. Never prints a secret.
 set -uo pipefail

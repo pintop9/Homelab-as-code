@@ -361,7 +361,7 @@ class LiveSource:
                 + q(obj.name)).out
             logs = self._run(f"docker logs --tail 25 {q(obj.name)} 2>&1", 10).out
             return (f"{obj.name}  ({obj.image})\n{obj.status}\nPorts: {obj.ports or 'none published'}\n"
-                    f"{info.strip()}\n\n── last log lines ──\n{logs.rstrip() or '(no logs)'}")
+                    f"{P.local_times(info.strip())}\n\n── last log lines ──\n{logs.rstrip() or '(no logs)'}")
         if kind == "service":
             r = self._run(f"systemctl status --no-pager -l -n 20 {q(obj.unit)} 2>&1")
             return r.out.rstrip() or r.err

@@ -32,6 +32,7 @@ from telegram.ext import (ApplicationHandlerStop, CallbackQueryHandler, ContextT
                           MessageHandler, filters)
 
 import features
+import freezeguard
 
 OWNER_ID = int((os.environ.get("TELEGRAM_ALLOWED_USER_ID") or "0").strip() or "0")
 WAIT_SECONDS = 300       # how long a "type the name" prompt stays open
@@ -56,6 +57,7 @@ SECTIONS = [
         ("trk",  "🔐 Trackers",       "trackers", "", None, "private tracker logins"),
         ("fl",   "🆓 PT freeleech",   "freeleech", "", None, "PrivTracker freeleech: no ratio hit"),
         ("hnt",  "🏹 Freeleech hunt", "hunt", "", None, "popular PT freeleech to seed: free upload"),
+        ("rto",  "📊 Tracker ratio",  "ratio", "", None, "your private tracker ratio: account + seedbox"),
         ("trt",  "🧪 Test search",    "trtest", "", None, "check Jackett, qBittorrent, seedbox"),
     ]),
     ("tv", "📺 Watch", [
@@ -64,7 +66,7 @@ SECTIONS = [
         ("unf",  "➖ Unfollow",       "unfollow", "", "Which show should I stop following?", "stop following a show"),
         ("chk",  "🔄 Check episodes", "checknow", "", None, "look for new episodes now"),
         ("str",  "🎬 Who's watching", "stream", "", None, "who watches Plex/Jellyfin, how, upload used"),
-        ("plx",  "🧩 Plex check",     "plexcheck", "", None, "Plex not showing new files?"),
+        ("plx",  "🧩 Media check",    "mediacheck", "", None, "Plex or Jellyfin not showing new files?"),
         ("wsy",  "🔁 Sync watched",   "watchsync", "", None, "copy watched + resume points Plex ⇄ Jellyfin now"),
         ("lsrt", "📂 Library sort",   "librarysort", "", None, "downloads from outside the bot into Plex/Jellyfin"),
         ("brk",  "🩹 Broken files",   "brokenfiles", "", None, "videos Plex/Jellyfin can't read"),
@@ -78,6 +80,7 @@ SECTIONS = [
         ("dns",  "🧱 Pi-hole (DNS)",  "dns", "", None, "Pi-hole: answers, blocking on, lists fresh"),
         ("spd",  "📶 Speed test",     "speedtest", "", None, "internet speed, straight and through the VPN"),
         ("spdd", "📱 Device speed test", "speedtest", "device", None, None),
+        ("spds", "☁️ Seedbox speed test", "speedtest", "seedbox", None, None),
     ]),
     ("pi", "🍓 Pi health", [
         ("sts",  "📡 Status",         "status", "", None, "snapshot: drives, temperatures, is every service up"),
@@ -127,6 +130,7 @@ MORE_TOOLS = [
     ("key",  "🔑 Keys",           "keys", "", None, "API keys, tokens, SSH keys: status, age (no values)"),
     ("apl",  "📒 API logs",       "apilogs", "", None, "API calls per service, errors"),
     ("ghr",  "🏃 GitHub runners", "ghr", "", None, "self-hosted CI runners: online, last run, logs"),
+    ("upk",  "🌐 Uplink",         "uplink", "", None, "router, internet, tunnel: state now and past incidents"),
     ("ftr",  "🎛 Features",       "features", "", None, "switch bot parts and CI settings on/off"),
     ("stp",  "🔐 Root steps",     "steps", "", None, "sudo steps a merge needs: run with one tap"),
 ]
@@ -148,8 +152,26 @@ BOTTOM_ACTIONS = {"🏠 menu": None, "🔍 download": "dl", "📥 downloads": "d
                   "📡 status": "sts", "🛡 vpn": "vpn", "🩺 diagnose": "diag"}
 
 
+# Seedbox only (no qBittorrent on the Pi): these two work through one, so their buttons go, and
+# these "/" list descriptions stop naming it.
+SEEDBOX_ONLY_HIDDEN = {"ren", "lsrt"}
+SEEDBOX_ONLY_DESC = {"dls": "seedbox downloads, Sonarr/Radarr grabs", "trt": "check Jackett, seedbox",
+                     "str": "who watches Plex/Jellyfin, how, upload used",
+                     "vpn": "VPN for searches: status, country, reconnect"}
+
+
+def _seedbox_only() -> bool:
+    try:
+        import torrent2
+        return torrent2.seedbox_only()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _shown(item_id: str) -> bool:
     """False for a button whose feature is switched off in 🎛 Features."""
+    if item_id in SEEDBOX_ONLY_HIDDEN and _seedbox_only():
+        return False
     return not features.is_hidden(item_id)
 
 
@@ -364,18 +386,21 @@ async def on_any_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 # =============================================================
 def bot_commands() -> list[BotCommand]:
     seen, out = set(), [BotCommand("menu", "every command as a button")]
+    only = SEEDBOX_ONLY_DESC if _seedbox_only() else {}
     for item_id, _, cmd, preset, _, desc in ALL_ITEMS:
         if cmd and desc and cmd not in seen and not preset and _shown(item_id):
             seen.add(cmd)
-            out.append(BotCommand(cmd, desc[:256]))
+            out.append(BotCommand(cmd, only.get(item_id, desc)[:256]))
     return out
 
 
-async def _set_commands(context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _set_commands(context: ContextTypes.DEFAULT_TYPE) -> bool:
     try:
         await context.bot.set_my_commands(bot_commands())
     except TelegramError as e:
         print(f"[menu] set_my_commands failed: {e}")
+        return False
+    return True
 
 
 def register(app) -> None:
@@ -383,5 +408,5 @@ def register(app) -> None:
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text), group=-3)
     app.add_handler(MessageHandler(filters.COMMAND, on_any_command), group=-3)
     if app.job_queue:
-        app.job_queue.run_once(_set_commands, 3)
+        freezeguard.run_at_start(app.job_queue, _set_commands, when=3, name="menu_commands")
     print(f"✅ Menu: {len(ITEMS)} buttons in {len(SECTIONS)} sections, /menu")

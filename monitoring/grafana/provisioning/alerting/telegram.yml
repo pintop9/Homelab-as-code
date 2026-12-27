@@ -1,0 +1,50 @@
+# Where Grafana's alerts go: Telegram, the same chat as the bot. Rules are in rules.yml.
+#
+# Both values come from the repo's .env (git-ignored, never committed), through
+# docker-compose.yml:
+#   GRAFANA_TELEGRAM_BOT_TOKEN   a bot token from @BotFather (gsbot's own works too)
+#   GRAFANA_TELEGRAM_CHAT_ID     your Telegram user id (gsbot's TELEGRAM_ALLOWED_USER_ID)
+# While they are empty, docker-compose.yml passes a stand-in and every message is refused by
+# Telegram: rules still show in Grafana (Alerting → Alert rules), but nothing is sent.
+#
+# Telegram messages from Grafana can't have buttons. Alerts that need buttons (log, restart,
+# check again) stay in the bot.
+apiVersion: 1
+
+templates:
+  - orgId: 1
+    name: pi-telegram
+    template: |
+      {{ define "pi.telegram" }}{{ range .Alerts.Firing }}{{ .Annotations.emoji }} <b>{{ .Annotations.summary }}</b>
+      {{ .Annotations.description }}
+      {{ end }}{{ range .Alerts.Resolved }}🟢 <b>Back to normal:</b> {{ .Annotations.summary }}
+      {{ end }}<i>Grafana, {{ (index .Alerts 0).StartsAt.Local.Format "Jan 2 15:04" }}</i>{{ end }}
+
+contactPoints:
+  - orgId: 1
+    name: telegram
+    receivers:
+      - uid: pi-telegram
+        type: telegram
+        disableResolveMessage: false
+        settings:
+          bottoken: $GRAFANA_TELEGRAM_BOT_TOKEN
+          chatid: $GRAFANA_TELEGRAM_CHAT_ID
+          parse_mode: HTML
+          disable_web_page_preview: true
+          message: '{{ template "pi.telegram" . }}'
+
+# One message per alert name; a still-firing alert is sent again every 12 hours
+# (critical ones every 2 hours), and once more when it's back to normal.
+policies:
+  - orgId: 1
+    receiver: telegram
+    group_by: ["alertname"]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 12h
+    routes:
+      - receiver: telegram
+        object_matchers:
+          - ["severity", "=", "critical"]
+        repeat_interval: 2h

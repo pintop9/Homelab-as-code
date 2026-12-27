@@ -12,6 +12,8 @@ the rest of the time.
                        Each: ping, download and upload against Cloudflare's speed test servers
                        (speed.cloudflare.com), with curl: no new program or image to install.
                        Someone watching? It asks first, since a test fills the line for ~20 s.
+  /speedtest seedbox   ☁️ speedtest.net on the seedbox, with a result link that ends in a number
+                       (seedbox_speed.py: for forms that refuse speedtest.net/result/c/ links)
   /speedtest device    📱 device test: the bot opens a small web page on the Pi for
                        SPEEDTEST_DEVICE_MINUTES (10). Open the link on a phone, laptop or TV
                        browser at home: it measures Pi → device (what a stream uses), device → Pi
@@ -162,17 +164,39 @@ def test_direct() -> dict:
     return res
 
 
+def _local_qbit() -> bool:
+    """False when downloads run on the seedbox and the Pi has no qBittorrent."""
+    try:
+        import torrent2
+        return not torrent2.seedbox_only()
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _vpn_app() -> str:
+    """The container on the VPN's network that runs the VPN test: qBittorrent's, or without one on
+    the Pi (seedbox only) the first other app behind the VPN (Jackett). "" = none."""
+    if _local_qbit():
+        return QBIT
+    try:
+        import vpn
+        return next(iter(vpn._dependents()), "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def test_vpn() -> dict:
-    """Through the VPN: inside the qBittorrent container, which uses gluetun's network."""
-    dk = media_host.docker_argv(QBIT)
-    rc, out = _run(dk + ["exec", QBIT, "sh", "-c", script()], _limit())
+    """Through the VPN: inside a container that uses gluetun's network (qBittorrent's)."""
+    app = _vpn_app()
+    dk = media_host.docker_argv(app or VPN)
+    rc, out = _run(dk + ["exec", app, "sh", "-c", script()], _limit()) if app else (127, "")
     if "nocurl" in out or rc in (126, 127):
         # no curl in that container: a throwaway curl container on gluetun's network
         dk = media_host.docker_argv(VPN)
         rc, out = _run(dk + ["run", "--rm", "--network", f"container:{VPN}", "--entrypoint", "sh",
                              CURL_IMAGE, "-c", script()], _limit() + 60)
     if rc != 0 and ("No such container" in out or "is not running" in out):
-        return {"error": f"{QBIT} or {VPN} isn't running"}
+        return {"error": f"{app} or {VPN} isn't running" if app else f"{VPN} isn't running"}
     res = parse(out)
     if res["down"] is None and res["up"] is None:
         res["error"] = "no answer through the VPN" + (" (timed out)" if rc == 124 else "")
@@ -183,6 +207,8 @@ def qbit_now() -> tuple[float, float] | None:
     """qBittorrent's current ↓/↑ in Mbit/s (it shares the line, so it lowers the results)."""
     try:
         import torrent2
+        if torrent2.seedbox_only():     # the seedbox's traffic isn't on this line
+            return None
         _, body = torrent2._get_qbit()._call("/api/v2/transfer/info")
         d = json.loads(body)
         return round(d.get("dl_info_speed", 0) * 8 / 1e6, 1), round(d.get("up_info_speed", 0) * 8 / 1e6, 1)
@@ -230,7 +256,7 @@ def render(direct: dict, vpn: dict, qbit: tuple[float, float] | None, when: floa
     where = media_host.where("plex")
     lines = [f"📶 <b>Speed test</b> · {time.strftime('%H:%M', time.localtime(when))}", ""]
     lines += _block(f"🏠 Home line ({'media PC' if where == 'media PC' else 'Pi'}, no VPN)", direct)
-    lines += _block("🛡 Through the VPN (downloads)", vpn)
+    lines += _block("🛡 Through the VPN (downloads)" if _local_qbit() else "🛡 Through the VPN (searches)", vpn)
     if qbit and (qbit[0] >= 1 or qbit[1] >= 1):
         lines += ["", f"qBittorrent was using ↓ {_num(qbit[0])} ↑ {_num(qbit[1])} Mbit/s at the start, "
                       "so the line itself is that much faster."]
@@ -256,8 +282,21 @@ def render(direct: dict, vpn: dict, qbit: tuple[float, float] | None, when: floa
 
 
 def _kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Test again", callback_data="spd:run"),
-                                  InlineKeyboardButton("📱 Test a device", callback_data="spd:dev")]])
+    rows = [[InlineKeyboardButton("🔄 Test again", callback_data="spd:run"),
+             InlineKeyboardButton("📱 Test a device", callback_data="spd:dev")]]
+    if _seedbox_ready():
+        import seedbox_speed
+        rows.append([seedbox_speed.button()])
+    return InlineKeyboardMarkup(rows)
+
+
+def _seedbox_ready() -> bool:
+    """☁️ Seedbox link only when the seedbox's SSH login is set up (and the feature is on)."""
+    try:
+        import seedbox_speed
+        return seedbox_speed._sync() is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _save(entry: dict) -> None:
@@ -610,6 +649,10 @@ async def speedtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     args = [a.lower() for a in (context.args or [])]
     if args and args[0] in ("device", "phone", "tv", "lan", "wifi"):
         await start_device(update.effective_message, context)
+        return
+    if args and args[0] in ("seedbox", "sb", "box"):
+        import seedbox_speed
+        await seedbox_speed.ask(update.effective_message)
         return
     await _start_internet(update.effective_message, context, force=bool(args and args[0] in ("now", "force")))
 

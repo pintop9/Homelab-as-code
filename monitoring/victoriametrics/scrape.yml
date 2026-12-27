@@ -1,0 +1,37 @@
+# What VictoriaMetrics collects (Prometheus scrape format). Everything answers on the Pi's
+# 127.0.0.1 only: VictoriaMetrics, Grafana and node-exporter use the host network, and
+# docker-stats is published on 127.0.0.1:9101. VictoriaMetrics also keeps its own numbers
+# (-selfScrapeInterval), so the dashboard can show what monitoring itself costs.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+
+scrape_configs:
+  - job_name: node            # the Pi: CPU, memory, temperature, disks, network
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+  - job_name: containers      # each container: CPU, memory, health, restarts
+    scrape_interval: 60s
+    scrape_timeout: 20s
+    static_configs:
+      - targets: ["127.0.0.1:9101"]
+  - job_name: ci-runners      # the repo's CI runners and jobs (GitHub's API, read every minute)
+    scrape_interval: 60s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["127.0.0.1:9102"]
+  - job_name: grafana
+    scrape_interval: 60s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["127.0.0.1:3000"]
+  - job_name: seedbox              # seedbox sync state (copied torrents, disk usage, errors)
+    scrape_interval: 60s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["127.0.0.1:9103"]
+  - job_name: uplink               # router, internet, DNS, tunnel and public address probes (every 30 s)
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["127.0.0.1:9104"]

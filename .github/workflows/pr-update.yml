@@ -1,0 +1,85 @@
+# Keeps your open PRs up to date with main and fixes merge conflicts (.github/scripts/pr-update.py).
+# When main changes, it merges main into each of your open PRs. No conflict: the PR is left as is (pushing
+# it would restart all its checks, and with many PRs open the Pi's runners never catch up). A conflict:
+# Claude Code on the Pi (your Claude plan, cheapest model,
+# no tools, conflicted spots only) writes the fix; it's pushed with a PR comment naming the files. One it
+# can't fix gets a PR comment that mentions you and a Telegram message.
+#
+# When it runs:
+#   - a push to main (your own merges). The docs bot's merges are left out: they don't start push workflows,
+#     and a "Docs: update for PR" commit is skipped here too.
+#   - the merge gate starts it after each of its own merges (they don't start push workflows either), and
+#     for one PR when GitHub says that PR can't merge because of a conflict, instead of handing it to you.
+#   - by hand: Actions → pr-update → Run workflow (a PR number, or empty for every open PR).
+# Only your own PRs from this repo, not drafts, without the `no-autoupdate` label.
+#
+# Repo secret PR_UPDATE_TOKEN (needed to push): a fine-grained personal access token for this repo only,
+# with Contents: Read and write, Pull requests: Read and Workflows: Read and write (a merge from main can
+# carry workflow changes). It's a token, not GITHUB_TOKEN, because a push made with GITHUB_TOKEN doesn't
+# start the PR's checks. Without it nothing is pushed and PRs in conflict get the comment instead.
+# Repo variables: PR_UPDATE (conflicts = default, push only conflict fixes; all = also push every clean merge,
+# so each PR is tested against the newest main, at the cost of re-running every PR's checks on each merge;
+# off = never), PR_UPDATE_MODEL (default haiku).
+# Costs: each update runs the PR's checks, AI review and gate again; Claude's plan only on a real conflict.
+#
+# Runs on the Pi's gate runner (scripts/ci/install-pi-gate-runner.sh, label pi-gate); its hook lets only
+# main's copy of this file run there. It checks out main's .github/scripts only and never runs a PR's code.
+name: pr-update
+
+on:
+  workflow_dispatch:   # by hand only, in the public copy
+
+permissions: {}
+
+# one waiting run per PR (and one for "every PR"): a newer one replaces a waiting one for the same thing only
+concurrency:
+  group: pr-update-${{ inputs.pr || 'all' }}
+  cancel-in-progress: false
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  update:
+    if: >-
+      github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'Docs: update for PR')
+    runs-on: [self-hosted, linux, pi-gate]
+    timeout-minutes: 40
+    permissions:
+      contents: read         # main's .github/scripts
+      pull-requests: write   # open PRs, and its PR comments: without it GitHub refuses them (HTTP 403)
+      issues: write          # PR comments
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned: it runs on the Pi
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Update open PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUSH_TOKEN: ${{ secrets.PR_UPDATE_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ inputs.pr }}
+          GATE_HEAD: ${{ inputs.gate_head }}
+          PR_UPDATE: ${{ vars.PR_UPDATE }}
+          PR_UPDATE_MODEL: ${{ vars.PR_UPDATE_MODEL || 'haiku' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: nice -n 10 uv run --no-project --python 3.12 python -I .github/scripts/pr-update.py
+      # the gate handed this PR over and exited: if this run fails or is stopped, say so (once)
+      - name: Tell the owner a gate-asked run didn't finish
+        if: (failure() || cancelled()) && inputs.gate_head != ''
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ inputs.pr }}
+          GATE_HEAD: ${{ inputs.gate_head }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 -I .github/scripts/pr-update.py --run-failed

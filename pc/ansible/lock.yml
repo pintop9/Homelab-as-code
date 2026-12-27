@@ -19,7 +19,7 @@
       vars:
         pc_remote_msg: "{{ out.stdout | trim }}"
 
-- name: Lock (Pop!_OS)
+- name: Lock (Omarchy)
   hosts: linux
   gather_facts: false
   tasks:

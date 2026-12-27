@@ -166,5 +166,124 @@ class RunOnceTests(unittest.TestCase):
         self.assertEqual([c for c in self.calls if c[0] != "inspect"], [])
 
 
+class ManualTests(unittest.TestCase):
+    """`qbittorrent=manual`: off until ▶️ Start in /schedule, then on until ⏹ Stop."""
+
+    def setUp(self):
+        self.calls = []
+        self.cpu = "80%"          # busy: a manual container is stopped anyway
+        scheduler._state.update(enabled=True, stopped={}, waiting={}, last={}, manual=[])
+        self.p = [mock.patch.object(scheduler, "SCHEDULE", {"qbittorrent": []}),
+                  mock.patch.object(scheduler, "_save", lambda: None)]
+        for p in self.p:
+            p.start()
+
+    def tearDown(self):
+        for p in self.p:
+            p.stop()
+        scheduler._state.update(manual=[], stopped={})
+
+    def _docker(self, info, start_rc=0):
+        def fake(name, *args, timeout=60):
+            self.calls.append(args)
+            if args[0] == "inspect":
+                return 0, info
+            if args[0] == "stats":
+                return 0, self.cpu
+            if args[0] == "start":
+                return start_rc, "" if start_rc == 0 else "joining network namespace: No such container"
+            return 0, ""
+        return fake
+
+    def test_parse(self):
+        got = scheduler.parse_schedule("kometa=02:50-07:00; qbittorrent=manual")
+        self.assertEqual(got, {"kometa": [(170, 420)], "qbittorrent": []})
+        self.assertEqual(scheduler.parse_schedule("-bad=manual"), {})
+
+    def test_running_one_is_stopped_at_once_even_when_busy(self):
+        with mock.patch.object(scheduler, "_docker", self._docker("true false unless-stopped")):
+            scheduler.run_once()
+        self.assertIn(("stop", "qbittorrent"), self.calls)
+        self.assertNotIn("stats", [c[0] for c in self.calls])
+        self.assertEqual(scheduler._state["stopped"], {"qbittorrent": "unless-stopped"})
+        self.assertTrue(scheduler.parked("qbittorrent"))
+
+    def test_stays_off_until_started(self):
+        with mock.patch.object(scheduler, "_docker", self._docker("false false no")):
+            self.assertEqual(scheduler.run_once(), [])
+        self.assertNotIn("start", [c[0] for c in self.calls])
+
+    def test_start_from_the_bot_also_when_stopped_by_hand(self):
+        scheduler._state["manual"] = ["qbittorrent"]
+        with mock.patch.object(scheduler, "_docker", self._docker("false false no")):
+            changes = scheduler.run_once()
+        self.assertIn(("start", "qbittorrent"), self.calls)
+        self.assertIn(("update", "--restart=unless-stopped", "qbittorrent"), self.calls)
+        self.assertIn("started", changes[0])
+        self.assertFalse(scheduler.parked("qbittorrent"))
+
+    def test_started_one_is_left_running(self):
+        scheduler._state["manual"] = ["qbittorrent"]
+        with mock.patch.object(scheduler, "_docker", self._docker("true false unless-stopped")):
+            self.assertEqual(scheduler.run_once(), [])
+        self.assertNotIn("stop", [c[0] for c in self.calls])
+
+    def test_failed_start_falls_back_to_compose(self):
+        scheduler._state["manual"] = ["qbittorrent"]
+        with mock.patch.object(scheduler, "_docker", self._docker("false false no", start_rc=1)), \
+             mock.patch.object(scheduler, "_compose_up", return_value=True) as up:
+            changes = scheduler.run_once()
+        up.assert_called_once_with("qbittorrent")
+        self.assertIn("made anew", changes[0])
+
+    def test_failed_start_and_compose_is_reported(self):
+        scheduler._state["manual"] = ["qbittorrent"]
+        with mock.patch.object(scheduler, "_docker", self._docker("false false no", start_rc=1)), \
+             mock.patch.object(scheduler, "_compose_up", return_value=False):
+            changes = scheduler.run_once()
+        self.assertIn("start failed", changes[0])
+
+    def test_buttons(self):
+        text, kb = scheduler._render()
+        data = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("cs:on:qbittorrent", data)
+        scheduler._state["manual"] = ["qbittorrent"]
+        data = [b.callback_data for row in scheduler._render()[1].inline_keyboard for b in row]
+        self.assertIn("cs:of:qbittorrent", data)
+
+    def _tap(self, data):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        query = SimpleNamespace(data=data, answer=AsyncMock(), edit_message_text=AsyncMock())
+        update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=scheduler.OWNER_ID))
+        with mock.patch.object(scheduler, "run_once", return_value=[]) as once:
+            asyncio.run(scheduler.on_callback(update, SimpleNamespace(bot=AsyncMock())))
+        return query, once
+
+    def test_start_and_stop_taps(self):
+        query, once = self._tap("cs:on:qbittorrent")
+        self.assertEqual(scheduler._state["manual"], ["qbittorrent"])
+        once.assert_called_once()
+        self.assertIn("Stop qbittorrent", str(query.edit_message_text.call_args))
+        self._tap("cs:on:qbittorrent")                       # a second tap doesn't list it twice
+        self.assertEqual(scheduler._state["manual"], ["qbittorrent"])
+        query, _ = self._tap("cs:of:qbittorrent")
+        self.assertEqual(scheduler._state["manual"], [])
+        self.assertIn("Start qbittorrent", str(query.edit_message_text.call_args))
+
+    def test_tap_for_a_container_that_is_not_manual_does_nothing(self):
+        self._tap("cs:on:plex")
+        self.assertEqual(scheduler._state["manual"], [])
+
+    def test_scheduler_off_means_not_parked(self):
+        scheduler._state["enabled"] = False
+        self.assertFalse(scheduler.parked("qbittorrent"))
+
+    def test_windowed_container_is_never_parked(self):
+        with mock.patch.object(scheduler, "SCHEDULE", {"kometa": [(170, 420)]}):
+            self.assertFalse(scheduler.parked("kometa"))
+
+
 if __name__ == "__main__":
     unittest.main()

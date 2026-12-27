@@ -23,6 +23,21 @@ class VideoAlert(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(files), ["/storage/shows/.tv-sonarr/Show/Season 1/Show.S01E02.mkv",
                                          "/storage/shows/Fauda.S05/Fauda.S05E01.mkv"])
 
+    def test_the_five_minute_find_runs_at_low_priority_on_the_media_pc(self):
+        import gsbot2
+        cmds = []
+        with patch.object(gsbot2, "VIDEO_PATHS", ["/storage/shows"]), \
+                patch.object(gsbot2.media_host, "isdir", return_value=True), \
+                patch.object(gsbot2.media_host, "HOST", "media@pc"), \
+                patch.object(gsbot2, "run_command", side_effect=lambda c, timeout=None: cmds.append(c) or ""):
+            gsbot2.scan_videos()
+        cmd = cmds[0]
+        self.assertTrue(cmd.startswith("ssh "))
+        remote = cmd.split(" -- ", 1)[1]           # what runs on the media PC
+        self.assertIn("nice -n 19", remote)
+        self.assertIn("ionice -c3", remote)
+        self.assertLess(remote.index("nice -n 19"), remote.index("find "))
+
     async def test_moved_files_are_not_announced_with_zero_size(self):
         import gsbot2
         d = tempfile.mkdtemp()

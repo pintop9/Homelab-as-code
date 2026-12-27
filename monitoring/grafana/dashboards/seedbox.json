@@ -1,0 +1,405 @@
+{
+  "uid": "pi-seedbox",
+  "title": "Seedbox",
+  "description": "Seedbox sync state: copied torrents, disk usage, errors and category breakdown. From the repo: monitoring/grafana/dashboards/seedbox.json",
+  "tags": ["pi", "seedbox"],
+  "timezone": "Etc/UTC",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "1m",
+  "time": {"from": "now-24h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Now",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 1}
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Synced torrents",
+      "gridPos": {"x": 0, "y": 1, "w": 4, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_synced_total"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {},
+      "description": "Torrents copied to the Pi that are still on the seedbox."
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Total size on Pi",
+      "gridPos": {"x": 4, "y": 1, "w": 4, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_synced_bytes_total"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {},
+      "description": "Total bytes of synced torrents on the Pi (not yet deleted from seedbox)."
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Last synced",
+      "gridPos": {"x": 8, "y": 1, "w": 4, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_last_sync_timestamp_seconds * 1000"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeFromNow",
+          "thresholds": {"mode": "absolute", "steps": [
+            {"color": "green", "value": null},
+            {"color": "orange", "value": 86400000},
+            {"color": "red", "value": 172800000}
+          ]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {},
+      "description": "When the most recent torrent was copied to the Pi."
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Seedbox disk used",
+      "gridPos": {"x": 12, "y": 1, "w": 4, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_disk_used_pct"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {"mode": "absolute", "steps": [
+            {"color": "green", "value": null},
+            {"color": "orange", "value": 80},
+            {"color": "red", "value": 90}
+          ]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {},
+      "description": "Seedbox disk as % of quota (from last du check, cached 1h)."
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Seedbox disk used (bytes)",
+      "gridPos": {"x": 16, "y": 1, "w": 4, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_disk_used_bytes"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {}
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Sync error",
+      "gridPos": {"x": 20, "y": 1, "w": 4, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_error"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {"mode": "absolute", "steps": [
+            {"color": "green", "value": null},
+            {"color": "red", "value": 1}
+          ]},
+          "color": {"mode": "thresholds"},
+          "mappings": [
+            {"type": "value", "options": {"0": {"text": "OK", "color": "green", "index": 0}, "1": {"text": "ERROR", "color": "red", "index": 1}}}
+          ]
+        }
+      },
+      "options": {},
+      "description": "1 when the last sync run ended with an error. Check journalctl -u seedbox-sync."
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "History",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 5, "w": 24, "h": 1}
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Synced torrents over time",
+      "gridPos": {"x": 0, "y": 6, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pi_seedbox_synced_total",
+          "legendFormat": "synced"
+        },
+        {
+          "refId": "B",
+          "expr": "pi_seedbox_deleted_total",
+          "legendFormat": "deleted from seedbox"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        }
+      },
+      "options": {"legend": {"displayMode": "list"}},
+      "description": "Synced = on Pi + still on seedbox. Deleted = removed from seedbox after seeding."
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Seedbox disk usage over time",
+      "gridPos": {"x": 12, "y": 6, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pi_seedbox_disk_used_pct",
+          "legendFormat": "used %"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": {"fillOpacity": 10, "lineWidth": 2},
+          "thresholds": {"mode": "absolute", "steps": [
+            {"color": "green", "value": null},
+            {"color": "orange", "value": 80},
+            {"color": "red", "value": 90}
+          ]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {"legend": {"displayMode": "list"}},
+      "description": "Seedbox disk as % of quota. Updated at most once an hour (du is slow on 1 TB)."
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "By Category",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 14, "w": 24, "h": 1}
+    },
+    {
+      "id": 12,
+      "type": "bargauge",
+      "title": "Synced torrents by category",
+      "gridPos": {"x": 0, "y": 15, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pi_seedbox_synced_by_category",
+          "legendFormat": "{{category}}",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {"orientation": "horizontal", "displayMode": "gradient"},
+      "description": "How many torrents per seedbox category are on the Pi right now."
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Synced by category over time",
+      "gridPos": {"x": 12, "y": 15, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pi_seedbox_synced_by_category",
+          "legendFormat": "{{category}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        }
+      },
+      "options": {"legend": {"displayMode": "table", "calcs": ["last"]}},
+      "description": "Category breakdown over time — shows when new grabs arrive per category."
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "Copy Timing",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 23, "w": 24, "h": 1}
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Last copy duration",
+      "gridPos": {"x": 0, "y": 24, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_last_copy_seconds"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {"mode": "absolute", "steps": [
+            {"color": "green", "value": null},
+            {"color": "orange", "value": 1800},
+            {"color": "red", "value": 3600}
+          ]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {},
+      "description": "How long the most recent successful torrent copy took."
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "Average copy duration",
+      "gridPos": {"x": 6, "y": 24, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_avg_copy_seconds"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {},
+      "description": "Average copy duration across all synced torrents that have timing data."
+    },
+    {
+      "id": 20,
+      "type": "stat",
+      "title": "Total copy time",
+      "gridPos": {"x": 12, "y": 24, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [{"refId": "A", "expr": "pi_seedbox_total_copy_seconds"}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {},
+      "description": "Total time spent copying all synced torrents."
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Copy duration over time",
+      "gridPos": {"x": 0, "y": 28, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {"refId": "A", "expr": "pi_seedbox_last_copy_seconds", "legendFormat": "last copy"},
+        {"refId": "B", "expr": "pi_seedbox_avg_copy_seconds", "legendFormat": "average"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2}
+        }
+      },
+      "options": {"legend": {"displayMode": "list"}},
+      "description": "Copy duration trend — shows whether transfers are getting faster or slower over time."
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "Health",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 23, "w": 24, "h": 1}
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Sync error state",
+      "gridPos": {"x": 0, "y": 24, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pi_seedbox_error",
+          "legendFormat": "error"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "max": 1,
+          "custom": {"fillOpacity": 20, "lineWidth": 2},
+          "thresholds": {"mode": "absolute", "steps": [
+            {"color": "green", "value": null},
+            {"color": "red", "value": 1}
+          ]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {"legend": {"displayMode": "list"}},
+      "description": "1 = sync error active. Check: journalctl -u seedbox-sync -n 50"
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "State file age",
+      "gridPos": {"x": 12, "y": 24, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pi_seedbox_state_age_seconds",
+          "legendFormat": "age"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {"fillOpacity": 10, "lineWidth": 2},
+          "thresholds": {"mode": "absolute", "steps": [
+            {"color": "green", "value": null},
+            {"color": "orange", "value": 1800},
+            {"color": "red", "value": 3600}
+          ]},
+          "color": {"mode": "thresholds"}
+        }
+      },
+      "options": {"legend": {"displayMode": "list"}},
+      "description": "How long ago state.json was last written. >30min means the sync service may be stuck."
+    }
+  ],
+  "links": [
+    {"title": "Raspberry Pi", "type": "link", "url": "/d/pi-overview", "icon": "dashboard"}
+  ]
+}

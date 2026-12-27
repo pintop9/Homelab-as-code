@@ -4,19 +4,25 @@ seedbox_sync.py — pull finished downloads from the seedbox into the Pi's libra
 and clean up PrivTracker torrents on the seedbox once they're safe to remove.
 =================================================================================
 Home is behind CGNAT, so nothing at home can seed. The seedbox downloads
-and seeds; the Pi only keeps a copy. Run every 2 minutes by the seedbox-sync
-systemd timer (install: sudo bash scripts/seedbox/install.sh; SEEDBOX_EVERY_MIN changes it).
+and seeds; the Pi only keeps a copy. Started within seconds of a download finishing by the
+seedbox-watch service (--watch: asks the seedbox's qBittorrent only what changed, every
+SEEDBOX_WATCH_SEC = 15 s), with the seedbox-sync systemd timer as a fallback every
+SEEDBOX_WATCH_FALLBACK_MIN = 15 minutes (every SEEDBOX_EVERY_MIN = 2 with SEEDBOX_WATCH=off).
+Install: sudo bash scripts/seedbox/install.sh (again after changing those settings).
 
   0. Only PrivTracker and BookTracker torrents seed: any other finished torrent (public trackers,
      via Sonarr/Radarr or the bot) is stopped, its files kept for the copy (SEEDBOX_STOP_PUBLIC=off
      turns this off). A torrent whose tracker isn't known yet, or is marked private, is left alone.
+     Seed-only categories (5b) are never stopped: you picked 🌱 Seed only to seed them.
   1. Finished torrents (progress 1) on the seedbox's qBittorrent that aren't
      synced yet (no "synced" tag, not in the state file) are found per category:
      bkt → audiobooks, pt-movies → /storage/movies, … (SEEDBOX_DEST).
   2. Each is copied over SSH (outbound, so CGNAT doesn't matter; the seedbox provider doesn't count
      SSH/SFTP traffic against the upload quota), with rclone (default: several files and
      several streams per file at once, so all 4 Pi cores encrypt and the NL→home latency
-     matters less) or rsync (one stream, but resumes a half-copied file). It lands in
+     matters less; bigger SFTP packets, SEEDBOX_SFTP_CHUNK, and on a CPU without AES
+     instructions, like the Pi 4's, the ChaCha20 cipher first, SEEDBOX_SFTP_CIPHERS)
+     or rsync (one stream, but resumes a half-copied file). It lands in
      a hidden staging folder first (<dest>/.seedbox-incoming, on the same drive; SEEDBOX_INCOMING
      sets another parent) and is moved into place only when complete, so Plex/Jellyfin never see half a folder. Safe to rerun: finished files are skipped.
      Only after the copy exits 0 and the size checks out: tag "synced" on the seedbox.
@@ -25,6 +31,19 @@ systemd timer (install: sudo bash scripts/seedbox/install.sh; SEEDBOX_EVERY_MIN 
      and the app is told to import them now (DownloadedEpisodesScan / DownloadedMoviesScan, move
      mode). Same drive and same container mount, so the import is a rename: no second full copy
      on the Pi, and nothing left behind in the staging folder.
+     A show grab that is one whole season lands as <Show>/Season N, not under its release name
+     (Jellyfin read "… Season 01 [2020-2021] COMPLETE …" as season 120202021). When that season
+     folder is already there, or the grab is one episode or several seasons, the release name stays.
+     A release packed as RAR volumes (scene releases: name.rar + .r00 … .r69, the only video a
+     sample) is unpacked next to its archive first, with 7z or unrar at low priority, because
+     Sonarr/Radarr see only the sample and never import it (2026-12-23: four Yellowstone episodes
+     sat unimported). Only when the whole set is on the Pi, which the sync alone knows. The
+     archive stays, so the copy's size still matches the torrent's. A failed unpack (damaged, a
+     password, no room) removes what it wrote and is reported; SEEDBOX_UNPACK=off turns it off.
+     The bot's show grabs (SEEDBOX_SHOW_FOLDERS, default sb-shows,pt-shows) land inside the show's
+     own folder (/storage/shows/Fauda (2015)/Fauda.S05.1080p…), the one already there for that show
+     or a new clean one, never as a folder of their own at the top: Jellyfin makes one show per top
+     folder, so a season pack up there showed as a second box (scripts/gsbot/showfolders.py).
   3. Plex + Jellyfin rescan (keys from the bot's .env), one Telegram message.
   4. Public clean-up: a public torrent (the bot's /dl, its followed shows, Sonarr/Radarr) is deleted
      from the seedbox, files included, once the Pi has it: for the bot's grabs the Pi's copy is there
@@ -39,9 +58,11 @@ systemd timer (install: sudo bash scripts/seedbox/install.sh; SEEDBOX_EVERY_MIN 
        and older than SEEDBOX_TL_MAX_AGE_DAYS, or the seedbox is ≥ SEEDBOX_DISK_FULL_PCT full.
      SEEDBOX_DELETE_DRY_RUN=true (the default) only logs and tells you what it would delete.
      Every deletion (and would-be deletion) goes to deletions.log.
-  5b. Seed-only categories (SEEDBOX_SEED_ONLY, default pt-hunt,seed: the bot's 🏹 freeleech Hunt grabs)
-     are never copied to the Pi: they only seed, for upload. They leave the seedbox by the PT rules
-     above minus the Pi-copy part: hit-and-run done, and old enough or the seedbox full (dry run too).
+  5b. Seed-only categories (SEEDBOX_SEED_ONLY, default pt-hunt,seed: what the bot sends when you answer
+     🌱 Seed only to its "copy to the Pi?" question, pt-hunt for 🏹 Hunt grabs) are never copied to the
+     Pi: they only seed, for upload. They leave the seedbox by the PT rules above minus the Pi-copy
+     part: hit-and-run done, and old enough or the seedbox full (dry run too). Public seed-only
+     torrents keep seeding and leave by the same rules; BKT ones are never deleted, as above.
   6. Disk warning: when the seedbox passes SEEDBOX_QUOTA_WARN_PCT (default 90) of SEEDBOX_QUOTA_GB,
      one Telegram message (again every 24 h while it stays there) with how much of it is already on
      the Pi, and a ✅ once it's back under. Usage is measured at most once an hour. off turns it off.
@@ -57,6 +78,7 @@ seedbox: just forgotten. Standard library only.
   python3 seedbox_sync.py --check      test the qBittorrent login and SSH, change nothing
   python3 seedbox_sync.py --status     what's synced, waiting, and what clean-up would do
   python3 seedbox_sync.py --dry-run    one run that copies and deletes nothing
+  python3 seedbox_sync.py --watch      stay running: sync as soon as a download finishes (the service)
 
 Config: scripts/seedbox/seedbox.env (git-ignored; template seedbox.env.example).
 """
@@ -103,6 +125,21 @@ ARR_COMMANDS = {"sonarr": ("Sonarr", "DownloadedEpisodesScan", "http://127.0.0.1
 # =============================================================
 # config
 # =============================================================
+USAGE_CMD = 'du -sbD "$HOME" 2>/dev/null | cut -f1'
+OLD_USAGE_CMD = 'du -sb "$HOME" 2>/dev/null | cut -f1'
+
+
+def env_value(v: str) -> str:
+    """One .env value: "quoted" or 'quoted' (a # inside stays), or bare; a "   # comment" after either is
+    dropped. KEY="a b"   # note → a b (before, the quotes stayed when a comment followed)."""
+    v = v.strip()
+    if len(v) >= 2 and v[0] in "\"'":
+        end = v.find(v[0], 1)
+        if end > 0 and re.match(r"\s+#", v[end + 1:]):
+            return v[1:end]             # "value"   # comment
+        if v[-1] == v[0]:
+            return v[1:-1]              # the whole value quoted (a quote inside stays, as before)
+    return "" if v.startswith("#") else re.split(r"\s+#", v, maxsplit=1)[0].strip()   # "value   # comment"
 def read_env(path: str) -> dict:
     out = {}
     try:
@@ -112,15 +149,15 @@ def read_env(path: str) -> dict:
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 k, v = line.split("=", 1)
-                v = v.strip()
-                if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-                    v = v[1:-1]
-                else:
-                    v = "" if v.startswith("#") else re.split(r"\s+#", v, maxsplit=1)[0].strip()   # "value   # comment"
-                out[k.strip()] = v
+                out[k.strip()] = env_value(v)
     except OSError:
         pass
     return out
+
+
+def _off_or(v: str) -> str:
+    """'' for off / none / false / 0 (meaning: leave rclone's own default), else the value."""
+    return "" if v.strip().lower() in ("", "off", "none", "false", "no", "0", "default") else v.strip()
 
 
 class Config:
@@ -128,6 +165,19 @@ class Config:
         e = {**read_env(path), **{k: v for k, v in os.environ.items() if k.startswith("SEEDBOX_")}}
         self.path = path
         g = lambda k, d="": (e.get(k) or d).strip()
+        self.bad: list[str] = []      # settings that aren't numbers: their default is used instead
+
+        def num(key: str, default: float) -> float:
+            """A number setting. A typo no longer stops the sync (and the watcher with it): the default
+            is used, and --check and the log say which setting to fix."""
+            raw = g(key)
+            if not raw:
+                return default
+            try:
+                return float(raw)
+            except ValueError:
+                self.bad.append(f"{key}={raw!r} isn't a number: using {default:g}")
+                return default
         self.qbit_url = g("SEEDBOX_QBIT_URL").rstrip("/")
         self.qbit_user = g("SEEDBOX_QBIT_USER")
         self.qbit_pass = g("SEEDBOX_QBIT_PASS")
@@ -141,21 +191,33 @@ class Config:
                 cat, path_ = part.split(":", 1)
                 self.dest[cat.strip().lower()] = path_.strip()
         self.default_dest = g("SEEDBOX_DEFAULT_DEST")
+        # categories that get only video, subtitles and archives (see files_to_copy); "off" = copy everything
+        vo = _off_or(g("SEEDBOX_VIDEO_ONLY", "sb-movies,sb-shows,sb-small,pt-movies,pt-shows,tv-sonarr,radarr"))
+        self.video_only = {c.strip().lower() for c in vo.split(",") if c.strip() and c.strip().lower() != "off"}
+        # categories for what the owner picks by hand: a program (.exe …) is copied like any other file
+        po = _off_or(g("SEEDBOX_PROGRAMS_OK", "sb-other,pt"))
+        self.programs_ok = {c.strip().lower() for c in po.split(",") if c.strip() and c.strip().lower() != "off"}
         # categories that only seed on the seedbox and are never copied to the Pi (the bot's Hunt grabs)
         self.seed_only = {c.strip().lower() for c in g("SEEDBOX_SEED_ONLY", "pt-hunt,seed").split(",")
                           if c.strip() and c.strip().lower() not in ("off", "none")}
         self.transfer = g("SEEDBOX_TRANSFER", "rclone").lower()
         self.parallel = g("SEEDBOX_PARALLEL", "4")          # rclone: files at once
         self.streams = g("SEEDBOX_STREAMS", "4")            # rclone: streams per big file
+        # rclone SFTP packet size: rclone's default is the RFC's 32k; OpenSSH takes up to 256k, and
+        # bigger packets mean fewer round trips on the long seedbox → home link. off = rclone's default.
+        self.sftp_chunk = _off_or(g("SEEDBOX_SFTP_CHUNK", "255k"))
+        self.sftp_concurrency = _off_or(g("SEEDBOX_SFTP_CONCURRENCY"))   # requests in flight per file
+        # auto = ChaCha20 first when this CPU has no AES instructions (Pi 4), else rclone's own order
+        self.sftp_ciphers = _off_or(g("SEEDBOX_SFTP_CIPHERS", "auto"))
         # KiB/s for both tools; rclone also takes a schedule, e.g. "08:00,4M 23:00,off"
         self.bwlimit = g("SEEDBOX_BWLIMIT", g("SEEDBOX_BWLIMIT_KBPS", "0"))
         self.scan = g("SEEDBOX_SCAN", "on").lower() not in ("off", "0", "false", "no")
         self.notify_on = g("SEEDBOX_NOTIFY", "on").lower() not in ("off", "0", "false", "no")
         self.dry_delete = g("SEEDBOX_DELETE_DRY_RUN", "true").lower() not in ("false", "0", "off", "no")
-        self.min_seed_days = float(g("SEEDBOX_TL_MIN_SEED_DAYS", "10"))
-        self.min_ratio = float(g("SEEDBOX_TL_MIN_RATIO", "1.0"))
-        self.max_age_days = float(g("SEEDBOX_TL_MAX_AGE_DAYS", "30"))
-        self.disk_full_pct = float(g("SEEDBOX_DISK_FULL_PCT", "80"))
+        self.min_seed_days = num("SEEDBOX_TL_MIN_SEED_DAYS", 10.0)
+        self.min_ratio = num("SEEDBOX_TL_MIN_RATIO", 1.0)
+        self.max_age_days = num("SEEDBOX_TL_MAX_AGE_DAYS", 30.0)
+        self.disk_full_pct = num("SEEDBOX_DISK_FULL_PCT", 80.0)
         # Only PrivTracker and BookTracker torrents keep seeding on the seedbox: anything else
         # (public trackers, via Sonarr/Radarr or the bot) is stopped once it has finished downloading.
         self.stop_public = g("SEEDBOX_STOP_PUBLIC", "on").lower() not in ("off", "0", "false", "no")
@@ -165,18 +227,31 @@ class Config:
                               else "dry" if pd in ("dry", "dry-run", "dry_run", "report") else "on")
         # Where copies wait until complete: <this>/<dest folder's name>. Empty = next to each dest.
         self.incoming = g("SEEDBOX_INCOMING").rstrip("/")
+        # show grabs land inside the show's own folder, not at the top of the library (off = at the top)
+        sf = g("SEEDBOX_SHOW_FOLDERS", "sb-shows,pt-shows")
+        self.show_folders = set() if sf.lower() in ("off", "0", "false", "no") else \
+            {c.strip().lower() for c in sf.split(",") if c.strip()}
         # never copy onto the SD card: a library pool or drive that isn't mounted leaves its empty
         # mount folder on /, and a copy there would fill the card and hide behind the pool later
         self.sd_guard = g("SEEDBOX_SD_GUARD", "on").lower() not in ("off", "0", "false", "no")
-        self.quota_gb = float(g("SEEDBOX_QUOTA_GB", "1000"))
+        self.quota_gb = num("SEEDBOX_QUOTA_GB", 1000.0)
+        if self.quota_gb <= 0:
+            self.bad.append(f"SEEDBOX_QUOTA_GB={self.quota_gb:g} must be above 0: using 1000")
+            self.quota_gb = 1000.0
         # warn on Telegram when the seedbox is this full (% of SEEDBOX_QUOTA_GB); off / 0 = never
         qw = g("SEEDBOX_QUOTA_WARN_PCT", "90").lower()
         try:
             self.quota_warn_pct = 0.0 if qw in ("off", "false", "no", "") else max(0.0, float(qw))
         except ValueError:
+            self.bad.append(f"SEEDBOX_QUOTA_WARN_PCT={qw!r} isn't a number: using 90")
             self.quota_warn_pct = 90.0
-        self.usage_cmd = g("SEEDBOX_USAGE_CMD", 'du -sb "$HOME" 2>/dev/null | cut -f1')
-        self.copy_timeout = int(g("SEEDBOX_COPY_TIMEOUT_MIN", "360")) * 60
+        # A seedbox whose home is a symlink answered the first default with the link's
+        # own size (16 bytes), so the quota warning and the "disk full" clean-up never fired.
+        # -D follows it; a seedbox.env copied from the old example gets the new default too.
+        self.usage_cmd = g("SEEDBOX_USAGE_CMD", USAGE_CMD)
+        if self.usage_cmd == OLD_USAGE_CMD:
+            self.usage_cmd = USAGE_CMD
+        self.copy_timeout = int(num("SEEDBOX_COPY_TIMEOUT_MIN", 360.0)) * 60
         # Sonarr/Radarr on the Pi send their grabs to the seedbox under these categories; after the
         # copy, the app is told to import it now (instead of waiting and warning "path not found").
         self.arr = {}
@@ -186,6 +261,12 @@ class Config:
                 if app.strip().lower() in ARR_COMMANDS:
                     self.arr[cat.strip().lower()] = app.strip().lower()
         self.arr_import = g("SEEDBOX_ARR_IMPORT", "on").lower() not in ("off", "0", "false", "no")
+        # a grab of theirs that the sync refuses (a program in it, no video): marked as failed there, so the
+        # release is blocklisted and they look for another one. Its torrent stays on the seedbox (stopped).
+        self.arr_fail_fakes = g("SEEDBOX_ARR_FAIL_FAKES", "on").lower() not in ("off", "0", "false", "no")
+        # a release packed as RAR volumes is unpacked after the copy, before Sonarr/Radarr look at it
+        self.unpack = g("SEEDBOX_UNPACK", "on").lower() not in ("off", "0", "false", "no")
+        self.unpack_timeout = int(num("SEEDBOX_UNPACK_TIMEOUT_MIN", 60.0)) * 60
         # the Pi's folder → the same folder inside the Sonarr/Radarr containers. Pairs you set win;
         # the defaults fill in folders you didn't list. Longest match first.
         pairs: dict[str, str] = {}
@@ -197,6 +278,13 @@ class Config:
                     pairs[host] = inside.rstrip("/")
         self.arr_path_map = sorted(pairs.items(), key=lambda p: -len(p[0]))
         self.arr_appdata = g("SEEDBOX_ARR_APPDATA", "/mnt/HDD/appdata")
+        # --watch (the seedbox-watch service): look every watch_sec, sync when a download finishes
+        self.watch = g("SEEDBOX_WATCH", "on").lower() not in ("off", "0", "false", "no")
+        try:
+            self.watch_sec = max(5, int(g("SEEDBOX_WATCH_SEC", "15")))
+        except ValueError:
+            self.bad.append(f"SEEDBOX_WATCH_SEC={g('SEEDBOX_WATCH_SEC')!r} isn't a whole number: using 15")
+            self.watch_sec = 15
 
     def missing(self) -> list[str]:
         need = {"SEEDBOX_QBIT_URL": self.qbit_url, "SEEDBOX_QBIT_USER": self.qbit_user,
@@ -368,6 +456,98 @@ def arr_import(cfg: Config, t: dict, path: str) -> str:
 
 
 # =============================================================
+# packed releases
+VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".mov", ".wmv", ".mpg")
+SIDE_DIRS = {"sample", "samples", "subs", "subtitles", "proof", "extras", "featurettes"}
+PART_VOLUME = re.compile(r"\.part(\d+)\.rar$", re.I)
+
+
+def first_volume(name: str) -> bool:
+    """name.rar (its .r00 … follow) or name.part1.rar / .part01.rar; never .part02.rar and up."""
+    if not name.lower().endswith(".rar"):
+        return False
+    m = PART_VOLUME.search(name)
+    return not m or int(m.group(1)) == 1
+
+
+def packed_sets(path: str) -> list[str]:
+    """The first volume of every RAR set that hides a release's video: sets in a folder with no
+    video of its own (a sample doesn't count). Sample/, Subs/ and Proof/ are never looked into."""
+    out = []
+    if not os.path.isdir(path):
+        return out
+    for root, dirs, files in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if d.lower() not in SIDE_DIRS)
+        if any(f.lower().endswith(VIDEO_EXT) and "sample" not in f.lower() for f in files):
+            continue      # the video is already here (unpacked before, or never packed)
+        out += [os.path.join(root, f) for f in sorted(files)
+                if first_volume(f)]
+    return out
+
+
+def unpack_cmd(first: str, tool: str) -> list[str]:
+    folder = os.path.dirname(first)
+    if os.path.basename(tool).startswith("unrar"):
+        cmd = [tool, "x", "-o+", "-inul", "-p-", first, folder + os.sep]
+    else:   # 7z / 7zz / 7za: quiet, overwrite a leftover from an interrupted run, never ask for a password
+        cmd = [tool, "x", "-y", "-bso0", "-bsp0", "-p", f"-o{folder}", first]
+    pre = ["nice", "-n", "15"] + (["ionice", "-c3"] if shutil.which("ionice") else [])
+    return pre + cmd
+
+
+def unpack(cfg: Config, path: str) -> tuple[int, list[str]]:
+    """Unpack a copied release's RAR sets next to their archives. (sets unpacked, problems).
+    Nothing to unpack is (0, []). A set that fails leaves no half-written file behind."""
+    if not cfg.unpack:
+        return 0, []
+    firsts = packed_sets(path)
+    if not firsts:
+        return 0, []
+    tool = next((w for w in map(shutil.which, ("7z", "7zz", "7za", "unrar")) if w), "")   # its full path
+    if not tool:
+        return 0, ["packed as RAR and no 7z or unrar on the Pi (sudo apt install 7zip): not unpacked"]
+    done, problems = 0, []
+    for first in firsts:
+        folder, name = os.path.dirname(first), os.path.basename(first)
+        before = set(os.listdir(folder))
+        packed = sum(os.path.getsize(os.path.join(folder, f)) for f in before
+                     if re.search(r"\.(rar|r\d\d+)$", f, re.I))
+        try:
+            free = shutil.disk_usage(folder).free
+        except OSError:
+            free = packed + 1
+        if free < packed + 512 * 1024 * 1024:
+            problems.append(f"{name}: no room to unpack ({human(packed)} needed, {human(free)} free)")
+            continue
+        log(f"unpacking {name!r} ({human(packed)})")
+        why = ""
+        try:
+            p = subprocess.run(unpack_cmd(first, tool), capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, timeout=cfg.unpack_timeout)
+            if p.returncode != 0:
+                why = (p.stderr or p.stdout or "").strip().splitlines()[-1:] or [f"exit {p.returncode}"]
+                why = f"{os.path.basename(tool)} failed ({why[0][:120]})"
+        except subprocess.TimeoutExpired:
+            why = f"{os.path.basename(tool)} took over {cfg.unpack_timeout // 60} min"
+        except OSError as e:
+            why = f"{os.path.basename(tool)} didn't start ({e})"
+        new = sorted(set(os.listdir(folder)) - before)
+        if not why and not any(f.lower().endswith(VIDEO_EXT) for f in new):
+            why = "no video inside"
+        if why:
+            for f in new:   # only what this run wrote: never the archive, never the sample
+                gone = os.path.join(folder, f)
+                try:
+                    shutil.rmtree(gone) if os.path.isdir(gone) else os.remove(gone)
+                except OSError:
+                    pass
+            problems.append(f"{name}: not unpacked, {why}")
+        else:
+            done += 1
+    return done, problems
+
+
+# =============================================================
 # seedbox: qBittorrent Web API + SSH
 # =============================================================
 class QbitError(Exception):
@@ -381,13 +561,19 @@ class Qbit:
         self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
         self.user, self.pw = cfg.qbit_user, cfg.qbit_pass
 
-    def _req(self, path: str, form: dict | None = None, timeout: int = 30) -> bytes:
+    def _req(self, path: str, form: dict | None = None, timeout: int = 30, _again: bool = True) -> bytes:
         data = urllib.parse.urlencode(form).encode() if form is not None else None
         req = urllib.request.Request(self.base + path, data=data, headers={"Referer": self.base})
         try:
             with self.op.open(req, timeout=timeout) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
+            # 403 = the login expired: qBittorrent drops a session after an hour idle, and one
+            # run can copy for longer than that (2026-12-18: 81 GB, then addTags got 403 and the
+            # run failed). Log in again once and retry.
+            if e.code == 403 and _again and path != "/api/v2/auth/login":
+                self.login()
+                return self._req(path, form, timeout, _again=False)
             raise QbitError(f"{path}: HTTP {e.code}") from None
         except Exception as e:
             raise QbitError(f"can't reach the seedbox's qBittorrent ({type(e).__name__}: {e})") from None
@@ -401,6 +587,11 @@ class Qbit:
     def torrents(self) -> list[dict]:
         return json.loads(self._req("/api/v2/torrents/info"))
 
+    def maindata(self, rid: int = 0) -> dict:
+        """/sync/maindata: with rid=0 every torrent, after that only what changed since that rid
+        (a few hundred bytes when nothing did). full_update=true means: start over from this list."""
+        return json.loads(self._req(f"/api/v2/sync/maindata?rid={int(rid)}"))
+
     def add_tag(self, h: str, tag: str) -> None:
         self._req("/api/v2/torrents/addTags", {"hashes": h, "tags": tag})
 
@@ -412,6 +603,19 @@ class Qbit:
 
     def properties(self, h: str) -> dict:
         return json.loads(self._req("/api/v2/torrents/properties?hash=" + urllib.parse.quote(h)))
+
+    def files(self, h: str) -> list[dict]:
+        return json.loads(self._req("/api/v2/torrents/files?hash=" + urllib.parse.quote(h)))
+
+    def start(self, hashes: list[str]) -> None:
+        """Start (qBittorrent 5) or resume (qBittorrent 4) torrents."""
+        form = {"hashes": "|".join(hashes)}
+        try:
+            self._req("/api/v2/torrents/start", form)
+        except QbitError as e:
+            if "HTTP 404" not in str(e):
+                raise
+            self._req("/api/v2/torrents/resume", form)
 
     def stop(self, hashes: list[str]) -> None:
         """Stop (qBittorrent 5) or pause (qBittorrent 4) torrents; their files stay."""
@@ -425,8 +629,11 @@ class Qbit:
 
 
 def ssh_base(cfg: Config) -> list[str]:
+    ctl = os.path.join(os.path.expanduser("~/.ssh"), f"seedbox-mux-{cfg.ssh_host}")
     return ["ssh", "-i", cfg.ssh_key, "-p", str(cfg.ssh_port), "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30", "-o", "StrictHostKeyChecking=accept-new"]
+            "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"ControlPath={ctl}", "-o", "ControlMaster=auto", "-o", "ControlPersist=1000"]
 
 
 def ssh_run(cfg: Config, command: str, timeout: int = 120) -> tuple[int, str]:
@@ -513,15 +720,62 @@ def tags_of(t: dict) -> set[str]:
 def rclone_remote(cfg: Config, path: str) -> str:
     """An inline rclone SFTP remote: no rclone config file needed."""
     opts = [f"host={cfg.ssh_host}", f"user={cfg.ssh_user}", f"port={cfg.ssh_port}",
-            f"key_file='{cfg.ssh_key}'"]
+            f"key_file='{cfg.ssh_key}'", "ask_password=false"]
     kh = os.path.expanduser("~/.ssh/known_hosts")
     if os.path.exists(kh):
         opts.append(f"known_hosts_file='{kh}'")      # check the seedbox's host key, like ssh does
     return ":sftp," + ",".join(opts) + ":" + path
 
 
-def transfer_cmd(cfg: Config, remote: str, target: str, name: str) -> tuple[str, list[str]]:
-    """(tool, command) copying the seedbox's `remote` into the folder `target`."""
+# preferred SFTP ciphers on a CPU without AES instructions (Pi 4): ChaCha20 is done fast in software,
+# AES isn't. The AES ones stay in the list as fallbacks, so any OpenSSH server still matches one.
+CHACHA_FIRST = ("chacha20-poly1305@openssh.com aes128-gcm@openssh.com aes256-gcm@openssh.com "
+                "aes128-ctr aes192-ctr aes256-ctr")
+_rclone_flags: dict = {}
+
+
+def rclone_knows(flag: str) -> bool:
+    """True when the installed rclone has this flag (from `rclone help flags`, asked once per process).
+    An older rclone (Debian's) may lack the SFTP tuning flags: they're then left out, not an error."""
+    if "all" not in _rclone_flags:
+        try:
+            out = subprocess.run(["rclone", "help", "flags"], capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        _rclone_flags["all"] = set(re.findall(r"--[a-z0-9-]+", out or ""))
+    return flag in _rclone_flags["all"]
+
+
+def cpu_has_aes(cpuinfo: str = "/proc/cpuinfo") -> bool:
+    """True when the CPU has AES instructions ("aes" in its flags / Features). The Pi 4 has none,
+    the Pi 5 has them. Unknown (no /proc/cpuinfo) counts as yes: then nothing is changed."""
+    try:
+        with open(cpuinfo, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return True
+    flags = [l.split(":", 1)[1].split() for l in text.splitlines()
+             if ":" in l and l.split(":", 1)[0].strip().lower() in ("features", "flags")]
+    return not flags or any("aes" in f for f in flags)
+
+
+def sftp_flags(cfg: Config) -> list[str]:
+    """rclone flags that make SFTP faster on a long link: bigger packets, more of them in flight,
+    and a cipher this CPU is quick at. Only what's set, and only flags the installed rclone knows."""
+    ciphers = cfg.sftp_ciphers
+    if ciphers.lower() == "auto":
+        ciphers = "" if cpu_has_aes() else CHACHA_FIRST
+    out = []
+    for flag, value in (("--sftp-chunk-size", cfg.sftp_chunk), ("--sftp-concurrency", cfg.sftp_concurrency),
+                        ("--sftp-ciphers", ciphers), ("--sftp-idle-timeout", "2m")):
+        if rclone_knows(flag) and value:
+            out.append(f"{flag}={value}")
+    return out
+
+
+def transfer_cmd(cfg: Config, remote: str, target: str, name: str, listing: str = "") -> tuple[str, list[str]]:
+    """(tool, command) copying the seedbox's `remote` into the folder `target`; with `listing` (a file with
+    one path per line, inside `remote`) only those files."""
     tool = cfg.transfer
     if tool == "rclone" and not shutil.which("rclone"):
         log("rclone isn't installed (sudo apt install rclone): using rsync this time")
@@ -530,16 +784,23 @@ def transfer_cmd(cfg: Config, remote: str, target: str, name: str) -> tuple[str,
         # copyto: a file lands as target/name, a folder's contents go into target/name
         cmd = ["rclone", "copyto", rclone_remote(cfg, remote), os.path.join(target, name),
                f"--transfers={cfg.parallel}", f"--multi-thread-streams={cfg.streams}",
-               "--multi-thread-cutoff=64M", "--retries=3", "--low-level-retries=10",
-               "--stats=0", "--log-level=NOTICE"]
+               "--multi-thread-cutoff=32M",   # start multi-threading earlier: NL→home latency means
+               "--buffer-size=64M",           # one stream per file is slow even for small files
+               "--retries=3", "--low-level-retries=10",
+               "--stats=60s", "--log-level=NOTICE"] + sftp_flags(cfg)
         if cfg.bwlimit not in ("", "0"):
             cmd.append(f"--bwlimit={cfg.bwlimit}")
+        if listing:
+            cmd.append(f"--files-from-raw={listing}")
         return tool, cmd
     cmd = ["rsync", "-a", "--protect-args", "--partial", "--partial-dir=.rsync-partial",
            "-e", " ".join(shlex.quote(x) for x in ssh_base(cfg))]
     if cfg.bwlimit not in ("", "0"):
         cmd.append(f"--bwlimit={cfg.bwlimit}")
-    cmd += [f"{cfg.ssh_user}@{cfg.ssh_host}:{remote}", target + "/"]
+    if listing:
+        cmd += [f"--files-from={listing}", f"{cfg.ssh_user}@{cfg.ssh_host}:{remote}/", os.path.join(target, name) + "/"]
+    else:
+        cmd += [f"{cfg.ssh_user}@{cfg.ssh_host}:{remote}", target + "/"]
     return tool, cmd
 
 
@@ -568,38 +829,184 @@ def on_root_drive(path: str) -> bool:
         return False
 
 
-def copy_one(cfg: Config, t: dict, dest_root: str, dry: bool) -> tuple[bool, str, str]:
-    """Copy one torrent's content to the Pi. Returns (ok, local path, message)."""
+_showfolders = None
+
+
+def showfolders():
+    """scripts/gsbot/showfolders.py (standard library only), or None when it can't be loaded."""
+    global _showfolders
+    if _showfolders is None:
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "showfolders", os.path.join(REPO, "scripts", "gsbot", "showfolders.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _showfolders = mod
+        except Exception as e:  # noqa: BLE001 — then copies land at the top, as before
+            log(f"showfolders.py: {e!r}: show grabs land at the top of the library")
+            _showfolders = False
+    return _showfolders or None
+
+
+def show_folder(cfg: Config, t: dict, dest_root: str, name: str) -> str:
+    """The show folder (name only) a show grab goes into inside dest_root, or "" for the top."""
+    if (t.get("category") or "").lower() not in cfg.show_folders:
+        return ""
+    sf = showfolders()
+    if sf is None:
+        return ""
+    try:
+        tops = [d for d in os.listdir(dest_root)
+                if not d.startswith(".") and os.path.isdir(os.path.join(dest_root, d))]
+    except OSError:
+        return ""
+    sub = sf.folder_for(name, tops, sf.load_aliases())
+    return "" if not sub or sub == name or "/" in sub or sub.startswith(".") else sub
+
+
+def season_folder(t: dict, show_dir: str, name: str) -> str:
+    """"Season 3" for a show grab that is one whole season, so it lands as <Show>/Season 3 and not
+    under its release name: Jellyfin read "Jujutsu Kaisen - Season 01 [2020-2021] COMPLETE …" as
+    season 120202021 (2026-12-22). "" keeps the release name: one episode, several seasons, a single
+    file, or a season folder that is already there and isn't this torrent's own copy."""
+    sf = showfolders()
+    if sf is None or os.path.splitext(name)[1].lower() in VIDEO_EXTS:
+        return ""
+    number = sf.season_number(name)
+    if number is None:
+        return ""
+    try:
+        have = [d for d in os.listdir(show_dir) if os.path.isdir(os.path.join(show_dir, d))]
+    except OSError:
+        have = []
+    there = sf.season_dir(have, number)
+    if not there:
+        return f"Season {number}"
+    # ours from a run that stopped before it was recorded: finish there, don't copy it twice
+    return there if os.path.exists(os.path.join(show_dir, there, season_mark(t))) else ""
+
+
+def season_mark(t: dict) -> str:
+    """A hidden empty file in a season folder this sync named: which torrent's copy it is."""
+    return f".seedbox-{(t.get('hash') or '')[:8]}"
+
+
+VIDEO_EXTS = (".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".mov", ".wmv", ".mpg")
+
+
+# Files that run on a PC. No movie, show or book needs one, so a torrent that has one is refused whole
+# (except in SEEDBOX_PROGRAMS_OK, the owner's own picks): on
+# 2026-12-25 the bot fetched "Dexter S02E09", which was a 1 GB .exe and a 4-minute clip.
+PROGRAM_EXTS = {"exe", "scr", "msi", "bat", "cmd", "lnk", "vbs", "vbe", "wsf", "hta", "ps1", "pif", "cpl", "dll",
+                "jar", "apk", "dmg", "pkg", "deb", "rpm"}
+COPY_VIDEO_EXTS = {"mkv", "mp4", "avi", "m4v", "mov", "wmv", "ts", "m2ts", "mpg", "mpeg", "webm", "vob", "iso"}
+SUB_EXTS = {"srt", "ass", "ssa", "sub", "idx", "sup", "vtt"}
+SAMPLE_RX = re.compile(r"(^|[^a-z])sample([^a-z]|$)", re.I)
+SAMPLE_MAX = 300_000_000
+ARCHIVE_RX = re.compile(r"\.(zip|rar|7z|r\d\d|\d\d\d)$", re.I)
+
+
+def _ext(name: str) -> str:
+    return os.path.splitext(name)[1].lstrip(".").lower()
+
+
+def refusal(cfg: Config, t: dict, files: list[dict]) -> str:
+    """Why this torrent must not be copied to the Pi, or "". Files that weren't downloaded count too: a
+    program that qBittorrent skipped (its own file filter) still gives a fake away."""
+    names = [f.get("name") or "" for f in files]
+    cat = (t.get("category") or "").lower()
+    bad = [n for n in names if _ext(n) in PROGRAM_EXTS]
+    if bad and (cat not in cfg.programs_ok or cat in cfg.video_only):
+        return f"it holds a program ({os.path.basename(bad[0])}), so it's a fake and may be a virus"
+    if names and cat in cfg.video_only \
+            and not any(_ext(n) in COPY_VIDEO_EXTS or ARCHIVE_RX.search(n) for n in names):
+        return "there is no video in it"
+    only = files_to_copy(cfg, t, files)
+    if only is not None and not any(_ext(f["path"]) in COPY_VIDEO_EXTS or ARCHIVE_RX.search(f["path"]) for f in only):
+        return "there is no video in it, only a sample or parts that weren't downloaded"
+    return ""
+
+
+def files_to_copy(cfg: Config, t: dict, files: list[dict]) -> list[dict] | None:
+    """For a movie or show: its video, subtitle and archive files, as [{"path" inside the torrent's folder,
+    "size"}]. None = copy the torrent as it is (other categories, one single file, nothing to leave out)."""
+    if (t.get("category") or "").lower() not in cfg.video_only:
+        return None
+    root = os.path.basename((t.get("content_path") or "").rstrip("/")) + "/"
+    if len(files) < 2 and not any((f.get("name") or "").startswith(root) for f in files):
+        return None
+    keep = [f for f in files if f.get("priority", 1) != 0
+            and (_ext(f["name"]) in COPY_VIDEO_EXTS | SUB_EXTS or ARCHIVE_RX.search(f["name"]))
+            and not (SAMPLE_RX.search(f["name"][len(root):] if f["name"].startswith(root) else f["name"])
+                     and int(f.get("size") or 0) < SAMPLE_MAX)]
+    if len(keep) == len([f for f in files if f.get("priority", 1) != 0]):
+        return None
+    return [{"path": f["name"][len(root):] if f["name"].startswith(root) else f["name"],
+             "size": int(f.get("size") or 0)} for f in keep]
+
+
+def wanted_size(t: dict) -> int:
+    """How much of the torrent the Pi should have: the files copied when some are left out (see files_to_copy)."""
+    only = t.get("only")
+    return sum(f["size"] for f in only) if only is not None else int(t.get("size") or 0)
+
+
+def copy_one(cfg: Config, t: dict, dest_root: str, dry: bool) -> tuple[bool, str, str, float]:
+    """Copy one torrent's content to the Pi. Returns (ok, local path, message, seconds the copy took)."""
     remote = (t.get("content_path") or "").rstrip("/")
     if not remote:
-        return False, "", "no content_path"
+        return False, "", "no content_path yet (tries again next run)", 0
     name = os.path.basename(remote)
     final = os.path.join(dest_root, name)
     if cfg.sd_guard and on_root_drive(dest_root):
         return False, final, (f"{dest_root} is on the SD card (drive or pool not mounted?): not copied, "
-                              "tries again next run (SEEDBOX_SD_GUARD=off allows it)")
+                              "tries again next run (SEEDBOX_SD_GUARD=off allows it)"), 0
+    if not os.path.exists(final):   # a copy already at the top (started before) is finished where it is
+        sub = show_folder(cfg, t, dest_root, name)
+        if sub:
+            final = os.path.join(dest_root, sub, name)
+            season = "" if os.path.exists(final) else season_folder(t, os.path.join(dest_root, sub), name)
+            if season:
+                final = os.path.join(dest_root, sub, season)
+                if os.path.exists(final):   # named and filled by an earlier run that didn't get to record it
+                    have = local_size(final)
+                    if have >= wanted_size(t):
+                        return True, final, f"{human(have)}, already on the Pi", 0
+                    final = os.path.join(dest_root, sub, name)
+    home = os.path.dirname(final)   # dest_root, or the show's folder inside it
     # new: copy outside the library and move it in when complete; already there: update in place
-    target = dest_root if os.path.exists(final) else incoming_dir(cfg, dest_root)
+    target = home if os.path.exists(final) else incoming_dir(cfg, dest_root)
     legacy = os.path.join(dest_root, LEGACY_STAGING)
-    if target != dest_root and os.path.exists(os.path.join(legacy, name)):
+    if target != home and os.path.exists(os.path.join(legacy, name)):
         target = legacy   # a copy started in the default folder: finish it there
-    tool, cmd = transfer_cmd(cfg, remote, target, name)
+    if t.get("only") is None:
+        tool, cmd = transfer_cmd(cfg, remote, target, name)
+    else:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        listing = os.path.join(STATE_DIR, "copy-only.txt")
+        with open(listing, "w", encoding="utf-8") as fh:
+            fh.write("".join(f["path"] + "\n" for f in t["only"]))
+        tool, cmd = transfer_cmd(cfg, remote, target, name, listing)
     if dry:
-        return True, final, f"dry run ({tool})"
+        return True, final, f"dry run ({tool})", 0
     os.makedirs(target, exist_ok=True)
     log(f"{tool} {name!r} → {target}")
+    t0 = time.monotonic()
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=cfg.copy_timeout)
     except subprocess.TimeoutExpired:
-        return False, final, f"{tool} took over {cfg.copy_timeout // 60} min (continues next run)"
+        return False, final, f"{tool} took over {cfg.copy_timeout // 60} min (continues next run)", 0
     except FileNotFoundError:
-        return False, final, f"{tool} isn't installed on the Pi (sudo apt install {tool})"
+        return False, final, f"{tool} isn't installed on the Pi (sudo apt install {tool})", 0
+    elapsed = time.monotonic() - t0
     if p.returncode != 0:
-        return False, final, f"{tool} exit {p.returncode}: {(p.stderr or p.stdout).strip()[-300:]}"
-    if target != dest_root:
+        return False, final, f"{tool} exit {p.returncode}: {(p.stderr or p.stdout).strip()[-300:]}", 0
+    if target != home:
         src = os.path.join(target, name)
         if os.path.exists(final):   # appeared meanwhile (another tool?): keep both, never overwrite
-            final = os.path.join(dest_root, f"{name}.seedbox-{t['hash'][:8]}")
+            final = os.path.join(home, f"{name}.seedbox-{t['hash'][:8]}")
+        os.makedirs(home, exist_ok=True)
         try:
             os.rename(src, final)
         except OSError as e:
@@ -615,27 +1022,35 @@ def copy_one(cfg: Config, t: dict, dest_root: str, dry: bool) -> tuple[bool, str
             os.makedirs(legacy, exist_ok=True)
             shutil.move(src, hidden)
             os.rename(hidden, final)
+        if os.path.basename(final) != name and os.path.isdir(final):
+            try:   # a season folder named here: mark whose copy it is (see season_folder)
+                open(os.path.join(final, season_mark(t)), "a").close()
+            except OSError:
+                pass
         for empty in (target, legacy):
             try:
                 os.rmdir(empty)   # only if empty
             except OSError:
                 pass
-    want, have = int(t.get("size") or 0), local_size(final)
+    want, have = wanted_size(t), local_size(final)
     if have < want:
-        return False, final, f"copied, but only {human(have)} of {human(want)} on the Pi"
-    return True, final, f"{human(have)}, {tool}"
+        return False, final, f"copied, but only {human(have)} of {human(want)} on the Pi", 0
+    return True, final, f"{human(have)}, {tool}", elapsed
 
 
 SEEDING_STATES = {"uploading", "stalledUP", "forcedUP", "queuedUP"}
 PRIVATE_HOSTS = ("privtracker", "privtracker-cdn", "booktracker")
 
 
-def public_seeding(torrents: list[dict]) -> list[dict]:
+def public_seeding(torrents: list[dict], keep: set | frozenset = frozenset()) -> list[dict]:
     """Finished torrents still seeding that are surely not PrivTracker or BookTracker. When in doubt
-    (no tracker known yet, marked private, a private tracker in its magnet), it's left seeding."""
+    (no tracker known yet, marked private, a private tracker in its magnet), it's left seeding.
+    keep: seed-only categories (SEEDBOX_SEED_ONLY), which you sent there to seed."""
     out = []
     for t in torrents:
         if (t.get("state") or "") not in SEEDING_STATES or float(t.get("progress") or 0) < 1:
+            continue
+        if (t.get("category") or "").lower() in keep:
             continue
         if kind(t) or t.get("private") or not (t.get("tracker") or "").strip():
             continue
@@ -644,6 +1059,16 @@ def public_seeding(torrents: list[dict]) -> list[dict]:
             continue
         out.append(t)
     return out
+
+
+def looks_public(t: dict) -> bool:
+    """A public torrent by its list row: a known tracker that isn't PrivTracker / BookTracker, not
+    marked private, no private tracker in its magnet. Unclear (no working tracker yet, or qBittorrent 4
+    with no private field and a private tracker down) → False, so it's treated as private and kept."""
+    if kind(t) or t.get("private") or not (t.get("tracker") or "").strip():
+        return False
+    magnet = urllib.parse.unquote(t.get("magnet_uri") or "").lower()
+    return not any(h in magnet for h in PRIVATE_HOSTS)
 
 
 REAL_TRACKER = re.compile(r"^(https?|udp|wss?)://", re.I)    # not qBittorrent's ** [DHT] ** rows
@@ -667,6 +1092,44 @@ def surely_public(qb: "Qbit", t: dict) -> bool:
         return False
     real = [u.lower() for u in urls if REAL_TRACKER.match(u)]
     return bool(real) and not any(p in u for u in real for p in PRIVATE_HOSTS)
+
+
+def arr_fail(cfg: Config, t: dict) -> str:
+    """The sync refused this torrent (refusal): if Sonarr/Radarr grabbed it, mark it as failed there, the way
+    their own Activity → Remove → "Blocklist release" does: the release is blocklisted and they search for
+    another, and the torrent is left in qBittorrent (removeFromClient=false). Returns '' when it isn't
+    theirs or this is off (SEEDBOX_ARR_FAIL_FAKES), else a short note for the log/Telegram."""
+    app = cfg.arr.get((t.get("category") or "").lower())
+    if not app or not cfg.arr_fail_fakes:
+        return ""
+    label, _cmd, default_url = ARR_COMMANDS[app]
+    key = arr_api_key(cfg, app)
+    if not key:
+        return f"{label}: no API key ({app.upper()}_API_KEY), so it wasn't told; remove it there and search again"
+    url = (read_env(BOT_ENV).get(f"{app.upper()}_URL") or default_url).rstrip("/")
+    h = (t.get("hash") or "").upper()
+    try:
+        unknown = "includeUnknownSeriesItems" if app == "sonarr" else "includeUnknownMovieItems"
+        req = urllib.request.Request(f"{url}/api/v3/queue?" + urllib.parse.urlencode(
+            {"page": 1, "pageSize": 1000, unknown: "true"}), headers={"X-Api-Key": key})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read())
+        records = data.get("records") if isinstance(data, dict) else data
+        # a season pack is one row per episode, all with the torrent's hash
+        ids = [int(x["id"]) for x in records or [] if isinstance(x, dict) and x.get("id") is not None
+               and str(x.get("downloadId") or "").upper() == h]
+        if not ids:
+            return f"{label}: not in its queue any more, so nothing to mark as failed"
+        q = urllib.parse.urlencode({"removeFromClient": "false", "blocklist": "true", "skipRedownload": "false"})
+        req = urllib.request.Request(f"{url}/api/v3/queue/bulk?{q}", data=json.dumps({"ids": ids}).encode(),
+                                     method="DELETE",
+                                     headers={"X-Api-Key": key, "Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=30).read()
+    except Exception as e:
+        log(f"{label}: marking {t.get('name')!r} as failed didn't work: {e}")
+        return f"{label}: couldn't mark it as failed ({str(e)[:80]}); remove it there and search again"
+    log(f"{label}: {t.get('name')!r} marked as failed (blocklisted), it searches for another release")
+    return f"{label} blocklisted it and searches for another release"
 
 
 def arr_imported(cfg: Config, app: str, h: str) -> bool | None:
@@ -711,7 +1174,7 @@ def public_cleanup_candidates(cfg: Config, st: dict, torrents: list[dict], qb: "
             why = f"public, imported by {ARR_COMMANDS[app][0]}"
         else:
             path = rec.get("path") or ""
-            want = int(t.get("size") or 0)
+            want = int(rec.get("wanted") or t.get("size") or 0)   # less when files were left out
             if not path or not os.path.exists(path) or want <= 0 or local_size(path) < want:
                 continue      # the Pi's copy isn't there, or is short
             why = f"public, on the Pi ({human(local_size(path))})"
@@ -726,8 +1189,9 @@ def cleanup_candidates(cfg: Config, st: dict, torrents: list[dict]) -> list[tupl
     out, used_pct = [], None
     now = time.time()
     for t in torrents:
-        if kind(t) != "pt":
-            continue          # BKT (and anything unknown) is never deleted
+        k = kind(t)
+        if k != "pt" and not (seed_only(cfg, t) and looks_public(t)):
+            continue          # BKT (and anything unknown) is never deleted; public seed-only goes like PT
         h = t["hash"]
         rec = st["synced"].get(h)
         if seed_only(cfg, t):
@@ -738,7 +1202,7 @@ def cleanup_candidates(cfg: Config, st: dict, torrents: list[dict]) -> list[tupl
         elif rec.get("arr_import"):
             pass              # Sonarr/Radarr moved it into the library (or it's still waiting here)
         elif not (rec.get("path") or "") or not os.path.exists(rec["path"]) \
-                or local_size(rec["path"]) < int(t.get("size") or 0):
+                or local_size(rec["path"]) < int(rec.get("wanted") or t.get("size") or 0):
             continue          # the Pi's copy isn't there (or is short): keep seeding
         seed_days = float(t.get("seeding_time") or 0) / DAY
         ratio = float(t.get("ratio") or 0)
@@ -810,6 +1274,8 @@ def quota_check(cfg: Config, st: dict, torrents: list[dict], dry: bool) -> None:
 
 
 def run(cfg: Config, dry: bool) -> int:
+    for line in cfg.bad:
+        log(f"⚠ seedbox.env: {line}")
     st = load_state()
     qb = Qbit(cfg)
     try:
@@ -821,14 +1287,29 @@ def run(cfg: Config, dry: bool) -> int:
         return 1
 
     present = {t["hash"] for t in torrents}
-    for h in [h for h in st["synced"] if h not in present]:
-        if not st["synced"][h].get("deleted_on_seedbox"):
-            log(f"{st['synced'][h].get('name')!r} is gone from the seedbox (removed by hand?): forgotten")
-        st["synced"].pop(h)
-        st["notified"].pop(h, None)
+    # grabbed again after the sync deleted it from the seedbox: forget the old copy so it copies again
+    for t in torrents:
+        rec = st["synced"].get(t["hash"])
+        deleted_at = (rec or {}).get("deleted_on_seedbox")
+        if isinstance(deleted_at, (int, float)) and float(t.get("added_on") or 0) >= deleted_at:
+            log(f"{t.get('name')!r} was grabbed again after it left the seedbox: copies to the Pi again")
+            st["synced"].pop(t["hash"])
+            st["notified"].pop(t["hash"], None)
+    # prune synced entries: gone from seedbox (removed by hand) or deleted long ago (>90 days)
+    cutoff = time.time() - 90 * DAY
+    for h in [h for h in list(st["synced"]) if h not in present]:
+        rec = st["synced"][h]
+        deleted_at = rec.get("deleted_on_seedbox")
+        if not rec.get("deleted_on_seedbox"):
+            log(f"{rec.get('name')!r} is gone from the seedbox (removed by hand?): forgotten")
+            st["synced"].pop(h)
+            st["notified"].pop(h, None)
+        elif isinstance(deleted_at, (int, float)) and deleted_at < cutoff:
+            st["synced"].pop(h)   # deleted >90 days ago: no need to keep it
+            st["notified"].pop(h, None)
 
     # 0) public torrents don't seed on the seedbox: stop them as soon as they've finished
-    stopped = public_seeding(torrents) if cfg.stop_public else []
+    stopped = public_seeding(torrents, cfg.seed_only) if cfg.stop_public else []
     if stopped and dry:
         for t in stopped:
             log(f"[dry run] would stop seeding {t.get('name')!r} (not PrivTracker / BookTracker)")
@@ -851,7 +1332,48 @@ def run(cfg: Config, dry: bool) -> int:
         if not dest:
             skipped += 1
             continue
-        ok, path, msg = copy_one(cfg, t, dest, dry)
+        no = st.get("refused", {}).get(t["hash"])
+        if no and no.get("category", "") == (t.get("category") or ""):
+            continue            # looked at again once the owner moves it to another category
+        try:
+            files = qb.files(t["hash"])
+        except QbitError as e:        # never copy what couldn't be looked at
+            problems.append(f"{t.get('name')}: can't read its file list ({e}), tries again next run")
+            continue
+        why = refusal(cfg, t, files)
+        if why:
+            want = next((c for c in sorted(cfg.programs_ok - cfg.video_only) if dest_for(cfg, {**t, "category": c})), "")
+            log(f"🚫 {'[dry run] would refuse' if dry else 'refused'} {t.get('name')!r}: {why}")
+            if not dry:
+                st.setdefault("refused", {})[t["hash"]] = {"name": t.get("name"), "why": why, "at": time.time(),
+                                                            "category": t.get("category") or ""}
+                save_state(st)
+                try:
+                    qb.stop([t["hash"]])
+                except QbitError as e:
+                    log(f"couldn't stop {t.get('name')!r}: {e}")
+                arr = arr_fail(cfg, t)   # only a grab of Sonarr's/Radarr's; '' for anything else
+                telegram(cfg, f"🚫 Not copied to the Pi: {t.get('name')}\nWhy: {why}.\n"
+                              + (f"{arr}.\nIt's stopped on the seedbox; delete it there." if arr else
+                                 "It's stopped on the seedbox; delete it there and look for another release.")
+                              + (f"\nSure you want it? Set its category to {want} in qBittorrent." if want else ""))
+            continue
+        if no and not dry:
+            # refused before, moved to another category by the owner and fine now: it was stopped when it
+            # was refused, so it seeds again (a PrivTracker torrent that stops early is a hit and run)
+            st["refused"].pop(t["hash"], None)
+            save_state(st)
+            if not (cfg.stop_public and looks_public(t)):
+                try:
+                    qb.start([t["hash"]])
+                    log(f"▶ {t.get('name')!r} seeds again: it was refused before, its new category takes it")
+                except QbitError as e:
+                    log(f"couldn't start {t.get('name')!r} again: {e}")
+        t["only"] = files_to_copy(cfg, t, files)
+        try:
+            ok, path, msg, duration = copy_one(cfg, t, dest, dry)
+        except Exception as e:  # one torrent that can't copy must never stop the others
+            ok, path, msg, duration = False, "", f"copy failed ({type(e).__name__}: {e})", 0
         if not ok:
             problems.append(f"{t.get('name')}: {msg}")
             continue
@@ -862,12 +1384,22 @@ def run(cfg: Config, dry: bool) -> int:
             qb.add_tag(t["hash"], "synced")
         except QbitError as e:
             problems.append(f"{t.get('name')}: copied, but tagging failed ({e})")
+        try:
+            n_unpacked, unpack_problems = unpack(cfg, path)
+        except Exception as e:  # an unpack that goes wrong must not undo a good copy
+            n_unpacked, unpack_problems = 0, [f"unpack failed ({type(e).__name__}: {e})"]
+        if n_unpacked:
+            msg = f"{msg}, unpacked"
+        problems += [f"{t.get('name')}: {p}" for p in unpack_problems]
         imported = arr_import(cfg, t, path)
         if imported:
             msg = f"{msg}, {imported}"
         st["synced"][t["hash"]] = {"name": t.get("name"), "category": t.get("category") or "",
                                    "kind": kind(t), "path": path, "size": int(t.get("size") or 0),
-                                   "at": time.time(), "arr_import": imported.endswith("importing")}
+                                   "at": time.time(), "arr_import": imported.endswith("importing"),
+                                   "copy_seconds": round(duration, 1)}
+        if t["only"] is not None:
+            st["synced"][t["hash"]]["wanted"] = wanted_size(t)   # some files were left out
         save_state(st)        # after each one: an interrupted run doesn't redo finished copies
         copied.append((t, path, msg))
         log(f"✔ {t.get('name')!r} → {path} ({msg})")
@@ -958,7 +1490,7 @@ def run(cfg: Config, dry: bool) -> int:
 
 def connectivity(cfg: Config) -> list[tuple[bool | None, str, str]]:
     """Checks for --check and the bot's /trtest: [(ok / None = info, what, detail)]."""
-    out: list[tuple[bool | None, str, str]] = []
+    out: list[tuple[bool | None, str, str]] = [(False, "seedbox.env", line) for line in getattr(cfg, "bad", [])]
     st = load_state()
     try:
         qb = Qbit(cfg)
@@ -1036,8 +1568,153 @@ def status(cfg: Config) -> int:
     if pct is not None:
         warn = f"warns at {cfg.quota_warn_pct:.0f}%" if cfg.quota_warn_pct else "warning off"
         print(f"Seedbox usage: {pct:.0f}% of {cfg.quota_gb:.0f} GB ({warn})")
-    save_state(st)
+    save_usage(st.get("usage"))
     return 0
+
+
+def save_usage(usage) -> None:
+    """Keep the disk check --status just made, without writing back the rest of the state it read
+    minutes ago: a sync that ran meanwhile would lose what it copied. Skipped while a run holds the lock."""
+    if not usage:
+        return
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, "lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        fresh = load_state()
+        if (fresh.get("usage") or {}).get("at", 0) < usage.get("at", 0):
+            fresh["usage"] = usage
+            save_state(fresh)
+
+
+# =============================================================
+# --watch: sync as soon as a download finishes (the seedbox-watch service)
+# =============================================================
+# Home is behind CGNAT, so the seedbox can't call the Pi when a download finishes. Instead the Pi
+# keeps one qBittorrent session open and asks /sync/maindata every SEEDBOX_WATCH_SEC (15 s): only
+# what changed since the last answer, a few hundred bytes while nothing happens. When a torrent
+# reaches 100 %, it runs the same sync the timer runs (same lock, so never two at once). The timer
+# stays as the fallback and for the clean-ups.
+RELOAD = "reload"
+
+
+class Watcher:
+    def __init__(self, path: str, lock_path: str, runner=None):
+        self.path, self.lock_path = path, lock_path
+        self.runner = runner or (lambda cfg: run(cfg, False))
+        self.cfg: Config | None = None
+        self.qb: Qbit | None = None
+        self.cfg_mtime: float | None = None
+        self.code_mtime = self._mtime(os.path.abspath(__file__))
+        self.rid = 0
+        self.rows: dict[str, dict] = {}
+        self.handled: set[str] | None = None   # finished torrents a run already saw (None: no run yet)
+        self.down_since = 0.0                  # the seedbox stopped answering at (0: it answers)
+        self.errors = 0
+        self.lock_busy = False
+
+    @staticmethod
+    def _mtime(path: str) -> float | None:
+        try:
+            return os.path.getmtime(path)
+        except OSError:
+            return None
+
+    def _load(self) -> None:
+        """(Re)read seedbox.env when it changed: new settings, new qBittorrent session."""
+        m = self._mtime(self.path)
+        if self.cfg is None or m != self.cfg_mtime:
+            self.cfg, self.cfg_mtime = Config(self.path), m
+            self.qb, self.rid, self.rows = Qbit(self.cfg), 0, {}
+
+    def poll(self) -> set[str]:
+        """One /sync/maindata call, merged into self.rows. Returns the finished torrents' hashes."""
+        if self.rid == 0:
+            self.qb.login()
+        data = self.qb.maindata(self.rid)
+        if data.get("full_update"):
+            self.rows = {}
+        for h, row in (data.get("torrents") or {}).items():
+            if isinstance(row, dict):
+                self.rows[h] = {**self.rows.get(h, {}), **row, "hash": h}
+        for h in data.get("torrents_removed") or []:
+            self.rows.pop(h, None)
+        self.rid = int(data.get("rid") or 0)
+        return {h for h, t in self.rows.items() if float(t.get("progress") or 0) >= 1}
+
+    def sync_now(self) -> bool:
+        """Run the sync under the lock. False when another run (the timer's) holds it."""
+        os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
+        with open(self.lock_path, "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            try:
+                self.runner(Config(self.path))     # fresh settings for every run
+            except Exception as e:                 # a failed run must never stop the watcher
+                log(f"watch: the sync failed: {type(e).__name__}: {e}")
+            return True
+
+    def step(self) -> float | str:
+        """One round. Returns how long to wait before the next, or RELOAD when this file changed
+        (a deploy): the service then starts again on the new code."""
+        if self._mtime(os.path.abspath(__file__)) != self.code_mtime:
+            return RELOAD
+        self._load()
+        cfg = self.cfg
+        if cfg.missing():
+            log(f"watch: missing in {self.path}: {', '.join(cfg.missing())}")
+            return 300
+        if not cfg.watch:
+            return 60                              # SEEDBOX_WATCH=off: idle, the timer does it all
+        try:
+            done = self.poll()
+        except (QbitError, ValueError) as e:
+            # the timer's run tells you on Telegram; here only the log, and wait longer each time
+            self.errors += 1
+            if not self.down_since:
+                self.down_since = time.time()
+                log(f"watch: the seedbox doesn't answer ({e}); trying again, the timer keeps running")
+            self.rid, self.rows = 0, {}
+            return min(300, cfg.watch_sec * 2 ** min(self.errors, 5))
+        if self.down_since:
+            log(f"watch: the seedbox answers again (after {human_dur(time.time() - self.down_since)})")
+            self.down_since, self.errors = 0.0, 0
+        new = done - (self.handled or set())
+        if new:
+            names = [self.rows[h].get("name") or h[:8] for h in sorted(new)][:3]
+            if self.handled is not None and not self.lock_busy:
+                log(f"watch: finished on the seedbox: {', '.join(map(repr, names))}"
+                    + (f" and {len(new) - 3} more" if len(new) > 3 else "") + ": syncing now")
+            if self.sync_now():
+                self.handled = done                # finished meanwhile: seen on the next round
+                self.lock_busy = False
+            elif not self.lock_busy:               # the timer's run is copying: once in the log
+                self.lock_busy = True
+                log("watch: a sync is already running: syncing as soon as it ends")
+        if self.handled is not None:
+            self.handled &= set(self.rows)         # forget torrents that left the seedbox
+        return cfg.watch_sec
+
+
+def human_dur(s: float) -> str:
+    s = int(s)
+    return f"{s // 3600} h {s % 3600 // 60} min" if s >= 3600 else (f"{s // 60} min" if s >= 60 else f"{s} s")
+
+
+def watch(path: str) -> int:
+    w = Watcher(path, os.path.join(STATE_DIR, "lock"))
+    log(f"watch: started ({path})")
+    while True:
+        wait = w.step()
+        if wait == RELOAD:
+            log("watch: seedbox_sync.py changed (an update): starting again on the new code")
+            os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--watch",
+                                      "--config", path])
+        time.sleep(wait)
 
 
 def main() -> int:
@@ -1046,6 +1723,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="copy nothing, delete nothing")
     ap.add_argument("--check", action="store_true", help="test qBittorrent login + SSH")
     ap.add_argument("--status", action="store_true", help="what's synced/waiting/would be cleaned")
+    ap.add_argument("--watch", action="store_true", help="stay running: sync as soon as a download finishes")
     a = ap.parse_args()
     cfg = Config(a.config)
     if cfg.missing():
@@ -1055,6 +1733,8 @@ def main() -> int:
         return check(cfg)
     if a.status:
         return status(cfg)
+    if a.watch:
+        return watch(a.config)
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "lock"), "w") as lock:
         try:
