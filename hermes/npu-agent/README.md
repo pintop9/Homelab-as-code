@@ -10,7 +10,7 @@ Hermes's small standby on the laptop (NpuLaptop, 192.168.1.11), for when the mai
 | Model | `qwen3.5:9b` in Ollama (GPU) | Phi-4-mini, int4 AWQ, in OVMS on the NPU (`ovms/README.md`) |
 | Manifests | `hermes/manifests` via Argo CD | this overlay, `kubectl apply` (no Argo CD) |
 | Agents | `hermes`, `coder` | `npu-agent` only (short prompt, 10 tools; A2A `/agents/kagent/npu-agent`) |
-| Tools | everything | pi_checkup, system_check, log_search, network_check, media_apps, stack_info, recall, remember, hermes_help; restart_container with the owner's Allow tap |
+| Tools | everything | pi_checkup, system_check, log_search, network_check, media_apps, stack_info, recall, remember, hermes_help; restart_container and web_confirm (a check of an outside site) with the owner's Allow tap |
 | minikube | 6 CPUs, 10 GB | 4 CPUs, 6 GB (WSL capped at 8 GB) |
 | Reachable from | the Pi's bot (8083, 8084) | this laptop only (A2A on WSL's 127.0.0.1:18083) |
 | kagent controller | running | **0 replicas** (standby) |

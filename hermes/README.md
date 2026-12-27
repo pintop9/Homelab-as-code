@@ -9,7 +9,8 @@ Pi over SSH through a small MCP tool server. The Telegram bot talks to it with `
 Read-only checks run without asking. Anything that changes the Pi waits for the owner's Allow/Deny tap:
 `ssh_confirm`, `restart_container`, `remove_media` and `restore_media`. `ssh_run` runs a command its gate
 proves read-only at once, holds anything else for `ssh_confirm`, and never runs a few (reboot, mkfs, dd,
-fsck, reading `.env` / `config.yml` / keys).
+fsck, reading `.env` / `config.yml` / keys / logins / app data). Every request that leaves the home network
+waits for a tap too (`web_confirm`, `browser_navigate`, `http_send`). See "What Hermes can't do on his own".
 
 **Source of truth:** this folder. The live cluster is built only from these files, using the
 commands below. The SSH key and the kagent install are the only things that are not in git. After
@@ -32,12 +33,12 @@ What every file in `hermes/` is: installer config, the kagent manifests, the SSH
 | `manifests/02-ssh-mcp.yaml` | Namespace `hermes-tools`: host inventory ConfigMap (`pi`), the `hermes-ssh` MCP server Deployment/Service, and the kagent RemoteMCPServer. It mounts the Secret `hermes-ssh-key` (not in git). Also `think-switch` (ConfigMap with a copy of `think-switch/think_switch.py`, Deployment, Service `think-switch.hermes-tools:11434`): Hermes's way to Ollama, see "Keep the load small". |
 | `think-switch/think_switch.py` | A small proxy in front of Ollama for Hermes's ModelConfig: a user message whose last line is `/no_think` (the bot's quick-ask mark) goes to Ollama with `"think": false` and Qwen's non-thinking sampling; the marks are removed before the model sees them; an answer that comes back with no text and no tool call (all of it in the thinking, which kagent drops) is asked once more with thinking off (`RESCUE_EMPTY=off` turns that off); everything else passes through. Its log (`kubectl -n hermes-tools logs deploy/think-switch`) has one line per model call: answer and thinking sizes, tool calls, token counts, rescues, never text. Standard library only; runs from the ConfigMap on the tool server's image. After editing it: `python3 hermes/think-switch/embed.py`. Tests: `hermes/ci/tests/test_think_switch.py`. |
 | `manifests/03-harness.yaml` | kagent Harness (golang-adk image, Agent Substrate worker pool). |
-| `manifests/04-agenttemplate.yaml` | **The agents' instructions and tool bindings.** Hermes: ConfigMap `hermes-prompt` (system prompt with a topic index; the playbooks themselves are in `ssh-mcp/playbooks/`) + AgentTemplate `hermes-it`. The Coder: ConfigMap `coder-prompt` + AgentTemplate `coder-it`. `hermes/ci/check-templates.py` (CI) checks that every prompt and reference exists, that every bound tool server and `hermes-ssh` tool really exists (a misspelt tool would otherwise just be missing at runtime), and that tools which change something are only bound with approval. |
+| `manifests/04-agenttemplate.yaml` | **The agents' instructions and tool bindings.** Hermes: ConfigMap `hermes-prompt` (system prompt with a topic index; the playbooks themselves are in `ssh-mcp/playbooks/`) + AgentTemplate `hermes-it`. The Coder: ConfigMap `coder-prompt` + AgentTemplate `coder-it`. `hermes/ci/check-templates.py` (CI) checks that every prompt and reference exists, that every bound tool server and `hermes-ssh` tool really exists (a misspelt tool would otherwise just be missing at runtime), and that tools which change something or reach outside (`web_confirm`, `ssh_confirm`, `browser_navigate`, every browser tool that isn't on a short list) are only bound with approval, in every `*agenttemplate*.yaml`. |
 | `manifests/04a-agenttemplate-k8s-only.yaml` | Old first version that manages the cluster only. Not applied; kept for reference. |
 | `manifests/05-agent.yaml` | The Agents `hermes` (ops) and `coder` (bot code): template + harness. The bot's `/hermes status` picks which one gets your messages; automatic alerts always go to `hermes`. |
 | `manifests/06-playwright-mcp.yaml` | Headless browser MCP server (Playwright MCP, pinned image) in `hermes-tools` + RemoteMCPServer `playwright`. Isolated profile, no screenshots to the model, `--snapshot-mode none`. |
 | `manifests/07-github-mcp.yaml` | GitHub's hosted MCP server as RemoteMCPServer `github`: read-only, toolsets repos/issues/pull_requests/actions. The token comes from Secret `github-mcp` in `kagent` (not in git). |
-| `ssh-mcp/server.py` | The MCP tool server: `list_hosts`, `pi_checkup` (the whole Pi in one call, PROBLEM / WARNING / OK verdicts), `system_check` (hardware and power, processes, OOM kills, boots, clock, timers, security, containers, web UI endpoints), `container_check` (one container in depth: state, CPU samples against its limit, the busiest processes and threads, CPU throttling, the gluetun network it depends on, recent logs grouped by repeated error, and a RESTART verdict: won't help / stopgap only / may help / not needed, so Hermes explains the cause instead of restarting), `log_search` (a phrase in the journal and container logs), `ssh_diagnose` (Hermes's one named-check tool: the plain checks, the `system_check` and `storage_diagnose` checks and a `/var/log` file as `check="log_file"`; Hermes and the Coder are bound to it instead of those three, which stay on the server (the NPU agent binds `system_check`)), `security_audit` (SSH logins and failed logins, open ports, sshd settings, users, security updates), and the new `ssh_diagnose` checks for time sync, OOM kills, timers, container health, reboots and the boot disk, `storage_diagnose`, `library`, `ssh_read_log`, `web_read` (text-only page fetch, capped, internal IPs blocked), `http_request` (curl for URLs and APIs: GET / HEAD / OPTIONS, headers, timeout; status, timing, key headers and a capped, redacted body), `recent_commits` (last N commits of main, from the Pi's checkout), `media_apps` (Sonarr/Radarr/qBittorrent APIs; API keys are read and used on the Pi only), `network_check` (VPN leak check, internet, DNS/Pi-hole, Cloudflare tunnel, ping, port, TLS certificate: trusted, right name, days to expiry; `ssh-mcp/pi_scripts/cert_check.py`), `stack_info` (compose layout without env values, image ages, Watchtower, apt, auto-deploy), `remember`/`recall` (long-term notes in `~/.hermes/notes.jsonl` on the Pi; `recall` ranks them by meaning with `nomic-embed-text` in Ollama, so "downloads stuck" finds a note about gluetun losing the VPN, and falls back to matching words when the PC's Ollama doesn't answer. Env: `EMBED_MODEL` (empty = words only), `OLLAMA_URL`, `RECALL_MIN_SCORE`), `hermes_help` (fixed help text: abilities and approvals), `playbook` (the detailed steps for one topic, such as storage or network, read from `ssh-mcp/playbooks/<topic>.md` when Hermes needs them), `ssh_run` (any command: read-only ones run at once and their output is redacted, changes are held with a request id for the approval-gated `ssh_confirm`, a few are always refused; pending requests live in the pod's memory for 15 min, so `hermes-ssh` stays at 1 replica; cases in `ssh-mcp/tests/test_gate.py`), and the approval-gated `ssh_confirm`, `restart_container`, `remove_media`, `restore_media`, `forget`, `http_send` (POST / PUT / PATCH / DELETE). For the Coder: `code_files`, `code_search`, `code_read`, `stage_edit`, `show_change`, `discard_change` and the approval-gated `open_pr` (see "The Coder"). The scripts the new checks run on the Pi are plain files in `ssh-mcp/pi_scripts/` (test one with `ssh pi@<pi> python3 - <check> < ssh-mcp/pi_scripts/system_check.py`). Baked into the `hermes-ssh-mcp` image (`ssh-mcp/Dockerfile`), built by `.github/workflows/hermes-image.yml`. |
+| `ssh-mcp/server.py` | The MCP tool server: `list_hosts`, `pi_checkup` (the whole Pi in one call, PROBLEM / WARNING / OK verdicts), `system_check` (hardware and power, processes, OOM kills, boots, clock, timers, security, containers, web UI endpoints), `container_check` (one container in depth: state, CPU samples against its limit, the busiest processes and threads, CPU throttling, the gluetun network it depends on, recent logs grouped by repeated error, and a RESTART verdict: won't help / stopgap only / may help / not needed, so Hermes explains the cause instead of restarting), `log_search` (a phrase in the journal and container logs), `ssh_diagnose` (Hermes's one named-check tool: the plain checks, the `system_check` and `storage_diagnose` checks and a `/var/log` file as `check="log_file"`; Hermes and the Coder are bound to it instead of those three, which stay on the server (the NPU agent binds `system_check`)), `security_audit` (SSH logins and failed logins, open ports, sshd settings, users, security updates), and the new `ssh_diagnose` checks for time sync, OOM kills, timers, container health, reboots and the boot disk, `storage_diagnose`, `library`, `ssh_read_log`, `web_read` (text-only page fetch, capped, internal IPs blocked), `http_request` (curl for URLs and APIs: GET / HEAD / OPTIONS, headers, timeout; status, timing, key headers and a capped, redacted body); both answer at once for home addresses and hold anything outside for `web_confirm`, `recent_commits` (last N commits of main, from the Pi's checkout), `media_apps` (Sonarr/Radarr/qBittorrent APIs; API keys are read and used on the Pi only), `network_check` (VPN leak check, internet, DNS/Pi-hole, Cloudflare tunnel, ping, port, TLS certificate: trusted, right name, days to expiry; `ssh-mcp/pi_scripts/cert_check.py`; an outside target is held for `web_confirm`), `stack_info` (compose layout without env values, image ages, container updates, apt, auto-deploy), `remember`/`recall` (long-term notes in `~/.hermes/notes.jsonl` on the Pi; `recall` ranks them by meaning with `nomic-embed-text` in Ollama, so "downloads stuck" finds a note about gluetun losing the VPN, and falls back to matching words when the PC's Ollama doesn't answer. Env: `EMBED_MODEL` (empty = words only), `OLLAMA_URL`, `RECALL_MIN_SCORE`), `hermes_help` (fixed help text: abilities and approvals), `playbook` (the detailed steps for one topic, such as storage or network, read from `ssh-mcp/playbooks/<topic>.md` when Hermes needs them), `ssh_run` (any command: read-only ones run at once and their output is redacted, changes are held with a request id for the approval-gated `ssh_confirm`, a few are always refused; pending requests live in the pod's memory for 15 min, so `hermes-ssh` stays at 1 replica; cases in `ssh-mcp/tests/test_gate.py` and `test_secret_reads.py`), and the approval-gated `ssh_confirm`, `web_confirm` (sends one held outside request), `restart_container`, `remove_media`, `restore_media`, `forget`, `http_send` (POST / PUT / PATCH / DELETE). For the Coder: `code_files`, `code_search`, `code_read`, `stage_edit`, `show_change`, `discard_change` and the approval-gated `open_pr` (see "The Coder"). The scripts the new checks run on the Pi are plain files in `ssh-mcp/pi_scripts/` (test one with `ssh pi@<pi> python3 - <check> < ssh-mcp/pi_scripts/system_check.py`). Baked into the `hermes-ssh-mcp` image (`ssh-mcp/Dockerfile`), built by `.github/workflows/hermes-image.yml`. |
 | `npu-agent/` | The NPU agent: a small standby on the laptop (Phi-4-mini on the NPU), for when this PC is off. See its [README](npu-agent/README.md). |
 | `ssh-mcp/playbooks/` | **Hermes's per-topic playbooks** (containers, system, logs, storage, ssh, downloads, network, stack, memory, library, github, web, issues, improve): which check answers which question and how to read it. Hermes opens one with `playbook(topic)` the first time a chat touches that topic, so they stay out of the fixed prompt. The prompt keeps a one-line index of them; `ssh-mcp/tests/test_playbook.py` checks that the index, the files and the tool bindings agree. Edit a playbook here; it ships with the tool server image. |
 | `ssh-mcp/requirements.txt` | Its Python deps (pinned; installed into the image by `ssh-mcp/Dockerfile`). |
@@ -324,7 +325,7 @@ kagent agent get hermes
 
 ## NPU agent (standby on the laptop)
 
-When this PC is off, a small standby agent can answer on the laptop: Phi-4-mini on its NPU, 10 read-only tools plus `restart_container` with your Allow. Install: `hermes\wsl\install.ps1 -NpuAgent`. Everything else is in [npu-agent/README.md](npu-agent/README.md).
+When this PC is off, a small standby agent can answer on the laptop: Phi-4-mini on its NPU, 10 read-only tools plus `restart_container` and `web_confirm` with your Allow. Install: `hermes\wsl\install.ps1 -NpuAgent`. Everything else is in [npu-agent/README.md](npu-agent/README.md).
 
 ## Windows (WSL) and shared memory
 
@@ -458,28 +459,67 @@ shows systrap itself failing (`SIGSYS`, `seccomp`, or a systrap error), not for 
 
 </details>
 
-## Web tools
+## What Hermes can't do on his own
 
-`web_read` fetches public pages as short plain text; `http_request` is curl for URLs and APIs. Sending data (`http_send`) needs your Allow.
+Text on a web page or in a log can try to give Hermes orders. These rules live in the tool server, so they
+hold even if he believes such text: he can't read a login file, and nothing leaves the home network without your tap.
 
 <details>
 <summary><b>Details</b></summary>
 
-- `web_read` (in `ssh-mcp/server.py`) is for public pages. It returns plain text capped at 6000
+- **Login files are never read, also not with a tap:** `~/.ssh` (except `*.pub`), `~/.codex`, `~/.claude`,
+  `~/.claude.json`, `~/.config/gh`, `~/.docker`, `~/.aws`, `~/.kube`, `~/.netrc`, `.git-credentials`, `.git/config`,
+  `/etc/gsbot*`, every `.env` file, everything under `/mnt/HDD/appdata`, home-folder backups (`~/*.tgz`,
+  `~/*.json`) and the bot's `scripts/gsbot/*.json`. It doesn't matter how the path is written (`~`, `$HOME`,
+  relative, `..`, quotes, `/proc/self/root`, wildcards, `<`). Names and sizes in app data (`ls`, `du`) are fine.
+- **Reading a whole folder that has a login file in it is refused too:** `grep -r`, `tar`, `cp -r`, `find ... -exec cat`,
+  a Docker mount and the like on `~`, `~/.config`, the repo's root, `/mnt/HDD`, `/` and so on. The refusal names the login
+  file. `grep -r` on a folder without one (`/var/log`, `~/Drive/docs`) still waits for your tap.
+- **Read without a tap:** files under `/var/log` and `/opt/logs`, a few status files in `/proc` and `/sys`, and the
+  repo's code, docs and yaml files (not `.git/`, `config/` or files kept only on the Pi). Any other file, and any flag
+  the gate doesn't know, waits for `ssh_confirm`. `ps` with processes' environments waits too.
+- **Outside requests are held:** `web_read`, `http_request` and `network_check` with an outside target look nothing
+  up and send nothing. They give a request id, and `web_confirm(request_id, url)` sends exactly that request (same
+  method, URL and headers), once, within 15 minutes. A page that redirects to another site is held again. In
+  `ssh_run`, `dig`, `nslookup`, `host`, `getent` and `ping` with an outside name are held for `ssh_confirm`.
+- **Runs at once:** home addresses (`192.168.1.x`) and the names in `hosts.yaml`, and the fixed checks (`vpn`,
+  `internet`, `dns` without a target), which always ask the same addresses.
+- **The approval card** shows the full URL first and Hermes's reason last. URLs over 300 characters and commands over
+  1200 are refused, because you couldn't read them in full. If the card can't show everything, it only offers Deny.
+- **What this doesn't solve:** the tool server has no login, so anything else that runs inside the cluster can call it
+  directly, `ssh_confirm` and `web_confirm` included. And the tap itself is applied by kagent: the server trusts that
+  `web_confirm` and `ssh_confirm` only arrive after you allowed them. An approved name is looked up twice (once to check
+  it isn't an internal address, once to connect), and an approved command can do whatever it says, so read the card.
+  The folder rule reads the command's text only: a script file, a link with an innocent name, a path built from
+  variables or a raw disk (`/dev/sda`) can still reach a login file, so those only wait for your tap.
+  Logs can hold passwords too; `redact()` hides the usual shapes, not all of them.
+
+</details>
+
+## Web tools
+
+`web_read` fetches pages as short plain text; `http_request` is curl for URLs and APIs. Home addresses answer at once; every request outside the home network, and all sending (`http_send`), needs your Allow.
+
+<details>
+<summary><b>Details</b></summary>
+
+- `web_read` (in `ssh-mcp/server.py`) is for public pages, one tap each. It returns plain text capped at 6000
   characters, and `find=` returns only the matching lines. Measured: the Hacker News front page is
   4 KB as text against 47 KB (about 12k tokens) as a Playwright snapshot, and Wikipedia is 638 KB as a
   snapshot. A snapshot that size overflows the 16k context, so `browser_snapshot` is not bound.
 - `http_request` is curl for Hermes: `http_request(url, method="GET"|"HEAD"|"OPTIONS", headers, timeout, max_chars)`
   returns the status line, time in ms, a few useful headers, and the body (JSON pretty-printed, HTML as
-  text, binary not shown), capped at 3000 characters by default. It follows redirects, checks every hop
+  text, binary not shown), capped at 3000 characters by default. It follows redirects at home and within an
+  approved site (any other hop is held), checks every hop
   against the same address rules as `web_read` (only public addresses and the home LAN are allowed;
   loopback, cluster, docker and other private networks are not, and an IPv4 address wrapped in IPv6 is
   checked as IPv4), and drops auth headers when a redirect leaves the first host. Header values Hermes
   sends are never echoed, cookie and auth headers in the reply show as `[hidden]`, and the body goes
   through the same `redact()` as GitHub issues. `http_send` does POST / PUT / PATCH / DELETE the same way,
   doesn't follow redirects, and is bound with `requireApproval: true`, so the owner gets Allow / Deny first.
-- Playwright (`browser_navigate`, `browser_find`) is for the Pi's JavaScript web UIs. A login page
-  or `ERR_INVALID_AUTH_CREDENTIALS` means the UI is up. Hermes can't click or type: `browser_click`,
+- Playwright (`browser_navigate`, `browser_find`) is for looking at a JavaScript web UI. kagent sets approval per
+  tool, not per address, so `browser_navigate` needs a tap for home pages too. For "is it up?" Hermes uses
+  `http_request` on the home address instead, which needs none. Hermes can't click or type: `browser_click`,
   `browser_type` and the other Playwright tools are not bound, to keep his tool list short (see "Keep the load small").
 
 </details>
@@ -775,6 +815,8 @@ and each prompt line costs time on the 8 GB GPU and room in the window. Bind onl
 <details>
 <summary><b>Details</b></summary>
 
+- 2026-12-27: `browser_navigate` needs a tap now (kagent approves per tool, not per address). "Is Jellyfin up?"
+  uses `http_request` on the home address instead, no tap. `web_confirm` sends a held outside request.
 - 2026-12-12: unbound the browser tools nothing used (`browser_navigate_back`, `browser_wait_for`,
   `browser_take_screenshot`), the approval-gated `browser_click` / `browser_type`, and GitHub's
   `list_branches`. Hermes keeps `browser_navigate`, `browser_find` and `browser_close` for "is the web

@@ -14,7 +14,7 @@ chart and the compose file stay in sync (`ci/check-compose-sync.py`).
 | `dns` | pihole | `dns` |
 | `aiMemory` | kagent-db (Hermes's memory: Postgres + pgvector, Secret `kagent-db-env` from `kagentdb/db.env`) | `hermes` |
 
-Not in the chart: **watchtower** and its **socket-proxy** (pin image tags instead), the **monitoring** role
+Not in the chart: the **monitoring** role
 (Grafana, VictoriaMetrics, node-exporter, docker-stats: a cluster uses kube-prometheus-stack), the **agent** role
 (gsbot + auto-update are systemd services on the host), and **ai-agent** (Hermes: `hermes/`).
 

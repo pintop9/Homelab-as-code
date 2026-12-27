@@ -220,7 +220,7 @@ These have defaults but should usually be set explicitly in real deployments:
 | `GSBOT_DEBUG` | off | Verbose logs (`1/true/yes/on`). |
 | `PLEX_CONTAINER` | `plex` | Container name for Plex checks/restart actions. |
 | `PLEX_CHECK_INTERVAL` | `30` | Plex up/down check interval (seconds). |
-| `PLEX_DOWN_GRACE` | `120` | Seconds Plex may be down before "🔴 Plex stopped" goes out. Back sooner in a new container (a deploy that changed Plex's settings, safe-update, Watchtower): one "♻️ Plex recreated" note under 🟢 Plex started. Back sooner in the same container (crash, restart): one "🔄 Plex restarted" alert under 🔴 Plex stopped. `0` = alert at the first check that sees it down. |
+| `PLEX_DOWN_GRACE` | `120` | Seconds Plex may be down before "🔴 Plex stopped" goes out. Back sooner in a new container (a deploy that changed Plex's settings, safe-update): one "♻️ Plex recreated" note under 🟢 Plex started. Back sooner in the same container (crash, restart): one "🔄 Plex restarted" alert under 🔴 Plex stopped. `0` = alert at the first check that sees it down. |
 | `ALERT_CHECK_INTERVAL` | `60` | Mounts, read-only and disk-space checks (seconds). |
 | `ALERTS_VIA_GRAFANA` | `auto` | `auto`: the read-only and disk-space checks, and Hermes's load/RAM/heat/disk watch, pause while Grafana sends those alerts (its Telegram values filled in the repo's `.env`, Grafana answering, media drives on the Pi; looked at every 5 min, 15 min without an answer hands them back). `on` = always Grafana, `off` = the bot always checks too (`grafana_alerts.py`). |
 | `GRAFANA_URL` | `http://127.0.0.1:3000` | Where `grafana_alerts.py` asks Grafana's `/api/health`. |
@@ -1074,8 +1074,8 @@ command as before. `/diag` and a restart always read afresh.
 **Buttons:** 🔌 Mount now / 🔄 Restart, 📜 Logs, 🟠 Ask Claude (hands the diagnosis
 to `/claude` to confirm and fix), 🔁 Check again, 🔕 Mute 24h.
 
-A problem has to show up twice in a row (2 minutes) before it alerts, so Watchtower's
-nightly updates stay quiet. You get **✅ Fixed** when it recovers, and a reminder every
+A problem has to show up twice in a row (2 minutes) before it alerts, so an
+update's restarts stay quiet. You get **✅ Fixed** when it recovers, and a reminder every
 6 hours while it doesn't. An alert Telegram didn't take is sent again at the next check.
 
 `/diag` runs the check right now. Settings are in `.env.example` (`AUTODIAG_*`).
@@ -1570,8 +1570,8 @@ A second agent, the Coder (same model), makes small fixes to this bot as pull re
 in `/hermes status`.
 It SSHes into the Pi with its own key and investigates: containers, mounts and mergerfs, USB errors,
 temperature/under-voltage, logs. Read-only checks run on their own. **Every command that changes
-something comes to Telegram first** with the exact command and Hermes's reason, and runs only if
-you tap ✅ Allow. ❌ Deny tells Hermes no, and it can suggest something else. If it asks for the
+something, and every request that leaves the home network, comes to Telegram first** with the exact
+command or URL and Hermes's reason, and runs only if you tap ✅ Allow. ❌ Deny tells Hermes no, and it can suggest something else. If it asks for the
 same thing again in that conversation, the bot denies it for you (no new buttons); after 2 such
 repeats it stops the task and tells you.
 

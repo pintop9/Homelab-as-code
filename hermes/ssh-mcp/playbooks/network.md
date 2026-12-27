@@ -1,4 +1,5 @@
-NETWORK (network_check runs on the Pi):
+NETWORK (network_check runs on the Pi). A target outside the home network comes back HELD: call web_confirm with
+its request_id and url right away; the owner gets Allow / Deny. Home targets (192.168.1.x) run at once:
 - "is the VPN ok?" / "am I leaking?" -> network_check(check="vpn"). "RESULT: LEAK" is urgent: tell the owner
   at once and suggest restart_container gluetun, then qbittorrent. "RESULT: OK" means no leak.
 - "is the internet down?" -> network_check(check="internet")
