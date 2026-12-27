@@ -44,6 +44,7 @@ A Raspberry Pi home media server kept as code:
   runs it, fixes causes on a `doctor/*` branch, tests, then merges to `main`. Nothing reaches `main` untested.
 - `livetv/`: free German channels for Jellyfin Live TV. `setup.py` copies `germany.m3u` into Jellyfin's config, adds it as an
   M3U tuner and adds the TV guide (the owner runs it again after the list changes; a deploy doesn't).
+- `jellyfin/`: our look for Jellyfin's web client: `theme.css` (loads nothing from other sites), set as its Custom CSS by `apply-theme.py` (`--check`, `--undo`); run it again after `theme.css` changes, a deploy doesn't.
 - `picc/`: Pi Command Center, a Textual terminal dashboard (`picc/install.sh`, then `picc`; `picc --demo` anywhere;
   on the PC: `picc/install.sh --pi user@host`, then every read runs over SSH via `remote.py`'s `SSHRunner`).
   Reads go through `source.py`'s Runner as shell strings; parsing lives in `parsers.py` (pure, tested).
