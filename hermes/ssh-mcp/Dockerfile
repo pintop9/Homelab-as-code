@@ -1,7 +1,7 @@
 # Hermes's SSH/web tool server (MCP over streamable HTTP on :8000).
 # Built and pushed by .github/workflows/hermes-image.yml; deployed by Argo CD from hermes/manifests.
 # The image holds code only: the host inventory, known_hosts and the SSH key are mounted at runtime.
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     HOME=/tmp USER=hermes LOGNAME=hermes PORT=8000
