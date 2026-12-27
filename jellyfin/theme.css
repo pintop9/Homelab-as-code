@@ -1,0 +1,360 @@
+/* Our own look for Jellyfin's web client (also what the Jellyfin iPhone app shows).
+   Written for Jellyfin 12.4. Apply it with: python3 jellyfin/apply-theme.py
+   Loads nothing from other sites: no @import, fonts or images. */
+
+/* ---------- Settings: change the look here ---------- */
+:root {
+  --jt-accent: #e50914;          /* progress bars, sign-in, selected things */
+  --jt-accent-rgb: 229 9 20;     /* the same colour as numbers */
+  --jt-bg: #141414;              /* page */
+  --jt-sheet: #242424;           /* menus and dialogs */
+  --jt-raised: #333;             /* grey buttons and fields */
+  --jt-text: #fff;
+  --jt-dim: #b3b3b3;             /* secondary text */
+  --jt-radius: 4px;
+  --jt-gap: 8px;                 /* between posters */
+  --jt-edge: max(16px, 3.3vw);   /* page side margin */
+  --jt-top: env(safe-area-inset-top, 0px);
+  --jt-bottom: env(safe-area-inset-bottom, 0px);
+  --jt-left: max(env(safe-area-inset-left, 0px), var(--jt-edge));
+  --jt-right: max(env(safe-area-inset-right, 0px), var(--jt-edge));
+}
+
+/* Jellyfin's own colour names. 12.4 drops Custom CSS in the dashboard; the
+   .dashboardDocument guards below keep it untouched if that ever changes. */
+:root[data-theme] {
+  color-scheme: dark;
+  --jf-palette-primary-main: var(--jt-accent);
+  --jf-palette-primary-mainChannel: var(--jt-accent-rgb);
+  --jf-palette-primary-light: #ff5a62;
+  --jf-palette-primary-dark: #b20710;
+  --jf-palette-primary-contrastText: #fff;
+  --jf-palette-secondary-main: #fff;
+  --jf-palette-secondary-mainChannel: 255 255 255;
+  --jf-palette-secondary-contrastText: #000;
+  --jf-palette-background-default: var(--jt-bg);
+  --jf-palette-background-paper: var(--jt-sheet);
+  --jf-palette-background-paperChannel: 36 36 36;
+  --jf-palette-AppBar-defaultBg: var(--jt-bg);
+  --jf-palette-text-primary: var(--jt-text);
+  --jf-palette-text-secondary: var(--jt-dim);
+  --jf-card-borderRadius: var(--jt-radius);
+}
+
+/* ---------- Page ---------- */
+html, body, .backgroundContainer, .backgroundContainer.withBackdrop { background-color: var(--jt-bg); }
+.backgroundContainer.backgroundContainer-transparent { background: none; }
+html.transparentDocument, .transparentDocument body { background: transparent; }
+
+body:not(.dashboardDocument) { color: var(--jt-text); -webkit-text-size-adjust: 100%; }
+.layout-desktop .libraryPage { overflow-x: clip; }   /* long rows must not make the page wider */
+body:not(.dashboardDocument) .button-link { color: var(--jt-text); font-weight: 500; }
+
+/* Keyboard and TV remote: always a clear outline */
+body :is(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #fff !important;
+  outline-offset: 2px;
+}
+.card:focus-visible .cardScalable,
+.card.show-focus:focus .cardScalable { outline: 3px solid #fff; outline-offset: 2px; }
+
+/* ---------- Header: clear at the top, dark after scrolling ---------- */
+body:not(.dashboardDocument) header.MuiAppBar-root:not(:empty) {
+  padding-top: var(--jt-top);
+  background: linear-gradient(rgb(0 0 0 / .8), rgb(0 0 0 / .55) 65%, transparent);
+}
+header.MuiAppBar-root:not(:empty) + div { padding-top: var(--jt-top); }
+.skinHeader-withBackground:not(.osdHeader) { background: linear-gradient(rgb(0 0 0 / .75), transparent); }
+
+@supports (animation-timeline: scroll()) {
+  body:not(.dashboardDocument) :is(header.MuiAppBar-root:not(:empty), .skinHeader-withBackground:not(.osdHeader)) {
+    animation: jt-header linear both;
+    animation-timeline: scroll(root);
+    animation-range: 0 160px;
+  }
+  @keyframes jt-header { to { background-color: var(--jt-bg); } }
+}
+
+header .MuiAvatar-root { border-radius: var(--jt-radius); background: var(--jt-raised); color: #fff; width: 32px; height: 32px; }
+body:not(.dashboardDocument) header .MuiIconButton-root { min-width: 44px; min-height: 44px; }
+body:not(.dashboardDocument) header .MuiButton-root { color: #e5e5e5; font-weight: 500; }
+body:not(.dashboardDocument) header .MuiButton-textPrimary { color: #fff; font-weight: 700; }
+header .MuiButton-textPrimary::after {
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: 2px;
+  height: 3px; border-radius: 2px; background: var(--jt-accent);
+}
+
+/* ---------- Rows of posters ---------- */
+.sectionTitle-cards, .sectionTitleTextButton .sectionTitle {
+  font-size: clamp(18px, 1.5vw, 26px);
+  font-weight: 700;
+  letter-spacing: -.01em;
+}
+.homeSectionsContainer .sectionTitleContainer-cards { padding-top: .5em; }
+.layout-mobile .sectionTitleTextButton { min-height: 44px; }
+.emby-scroller:not(.no-padding), .homeSectionsContainer .padded-left,
+.searchResults .padded-left {
+  padding-inline-start: var(--jt-left);
+}
+.itemsContainer[class] > .card > .cardBox { margin: 4px var(--jt-gap) 14px 0 !important; }
+[dir=rtl] .itemsContainer[class] > .card > .cardBox { margin: 4px 0 14px var(--jt-gap) !important; }
+
+.cardBox:not(.visualCardBox) .cardPadder { box-shadow: none; background-color: #2a2a2a; }
+.cardScalable { border-radius: var(--jt-radius); }
+.card .cardText { text-align: start !important; padding-inline: 1px; }
+.card .cardText > .textActionButton, .card .cardText .textActionButton { text-align: start !important; }
+.cardText-first { font-size: 14px; font-weight: 500; padding-top: 6px; }
+.cardText-secondary { font-size: 13px; color: var(--jt-dim); }
+
+/* Home posters speak for themselves; a card without a picture still shows its name inside. */
+.homePage .overflowPortraitCard > .cardBox > .cardText { display: none; }
+
+/* Library tiles are shortcuts, so smaller than the films. Jellyfin paints the name on the picture. */
+.homePage .card[data-type=CollectionFolder] > .cardBox > .cardText { display: none; }
+.homePage .card[data-type=CollectionFolder] { width: min(44vw, 240px); }
+
+/* Watched, unwatched count, progress */
+.countIndicator, .playedIndicator {
+  min-width: 24px; height: 24px; box-sizing: border-box; padding: 0 6px;
+  border: 1px solid rgb(255 255 255 / .45); border-radius: 12px;
+  background: rgb(20 20 20 / .88) !important; color: #fff;
+  font-size: 13px; font-weight: 700; box-shadow: none;
+}
+.playedIndicator { padding: 0; }
+.itemProgressBar { height: 4px; background: rgb(110 110 110 / .9); }
+.itemProgressBarForeground, .itemProgressBarForeground-recording,
+.card .MuiLinearProgress-bar { background: var(--jt-accent); }
+.card .MuiLinearProgress-root { height: 4px; background: rgb(110 110 110 / .9); }
+
+/* The round buttons on cards */
+.cardOverlayButton, .cardOverlayButton.paper-icon-button-light { color: #fff; }
+.cardOverlayButtonIcon { background: rgb(20 20 20 / .85) !important; border: 1px solid #fff; }
+.layout-mobile .card:is(.overflowPortraitCard, .portraitCard) .cardOverlayButton-br { display: none; }
+
+@media (hover: hover) {
+  .layout-desktop .card-hoverable .cardScalable { transition: transform .25s ease; }
+  .layout-desktop .card-hoverable:hover .cardScalable { transform: scale(1.05); }
+  .cardOverlayContainer { background: linear-gradient(transparent 40%, rgb(0 0 0 / .75)); }
+}
+
+@media (max-width: 40em) and (orientation: portrait) {
+  .overflowPortraitCard, .overflowSquareCard { width: 29.5vw; }
+  .overflowBackdropCard, .overflowSmallBackdropCard { width: 62vw; }
+}
+
+/* ---------- Film, show, season and episode pages ---------- */
+.itemDetailPage .itemBackdrop { height: 24px; margin-top: 0 !important; }   /* no picture: no empty hole */
+/* Phones and small windows: Jellyfin draws the big picture in .itemBackdrop. */
+.itemDetailPage .itemBackdrop[style*="url"] {
+  height: 70vh;
+  margin-top: calc(-48px - var(--jt-top)) !important;
+  background-attachment: scroll;
+  background-position: center;
+}
+.itemDetailPage .itemBackdrop[style*="url"]::before { display: none; }
+.itemDetailPage .itemBackdrop[style*="url"]::after {
+  content: ""; position: absolute; inset: 0 0 -1px;
+  background: linear-gradient(rgb(20 20 20 / .35), transparent 30%, transparent 50%, rgb(20 20 20 / .75) 82%, var(--jt-bg));
+}
+/* Wide windows: it is a fixed picture behind the page (.withBackdrop); the page scrolls over it. */
+.backgroundContainer.withBackdrop {
+  background: linear-gradient(90deg, rgb(20 20 20 / .9), rgb(20 20 20 / .45) 55%, transparent);
+}
+[dir=rtl] .backgroundContainer.withBackdrop {
+  background: linear-gradient(-90deg, rgb(20 20 20 / .9), rgb(20 20 20 / .45) 55%, transparent);
+}
+.withBackdrop ~ * .itemBackdrop { height: 38vh; }
+.withBackdrop ~ * .itemDetailPage .detailPageWrapperContainer {
+  background: linear-gradient(transparent, var(--jt-bg) 45vh);
+}
+
+/* With a big picture, the poster and the logo would only repeat the name. */
+.detailLogo,
+.withBackdrop ~ * .detailImageContainer,
+.itemBackdrop[style*="url"] ~ * .detailImageContainer { display: none; }
+/* Without one (actors, collections) the poster stays, above the name. */
+.itemDetailPage .detailImageContainer .card {
+  position: static; float: none; width: 180px; max-width: 45vw; margin: 0 0 16px;
+}
+.itemDetailPage .detailPagePrimaryContainer > .detailImageContainer { padding: 24px var(--jt-left) 0; }
+
+.itemDetailPage :is(.detailPageWrapperContainer, .detailPagePrimaryContainer, .detailRibbon) { background: none; }
+.itemDetailPage .detailPageWrapperContainer { position: relative; }
+.itemDetailPage :is(.detailRibbon, .detailPagePrimaryContent) {
+  padding-inline: var(--jt-left) var(--jt-right) !important;
+}
+.itemDetailPage .detailPagePrimaryContent { padding-top: 0; }
+.itemDetailPage .detailRibbon { display: block; height: auto; margin-top: 0; }
+.itemDetailPage .infoWrapper { padding: 0 !important; }
+.itemDetailPage .detailPageSecondaryContainer { padding-inline-start: var(--jt-left); }
+
+.itemDetailPage :is(h1.itemName, h1.parentName) {
+  font-size: clamp(30px, 4vw, 60px);
+  font-weight: 800; line-height: 1.1; letter-spacing: -.02em;
+  white-space: normal; text-wrap: balance;
+  text-shadow: 0 2px 12px rgb(0 0 0 / .6);
+}
+.itemDetailPage h1 .button-link { font-weight: inherit; }
+.itemDetailPage h3.itemName { font-size: 18px; margin: .4em 0; padding: 0; color: #e5e5e5; }
+.itemDetailPage .itemMiscInfo { font-size: 15px; color: #e5e5e5; padding: 0; }
+.itemDetailPage .mediaInfoOfficialRating { border-color: rgb(255 255 255 / .5); border-radius: 2px; }
+
+/* Buttons: white Play, grey for the rest */
+.itemDetailPage .mainDetailButtons { gap: 10px; flex-wrap: wrap; margin: 18px 0 8px; }
+.itemDetailPage .detailButton {
+  min-width: 48px; height: 48px;
+  padding: 0 !important; border-radius: 50%;
+  background: rgb(42 42 42 / .75); border: 1px solid rgb(255 255 255 / .5); color: #fff;
+}
+.itemDetailPage .detailButton-icon { font-size: 24px !important; }
+.itemDetailPage :is(.btnPlay, .btnReplay) {
+  flex-direction: row; gap: 8px;
+  padding: 0 28px 0 20px !important;
+  border: 0; border-radius: var(--jt-radius);
+  background: #fff; color: #000;
+  font-size: 17px; font-weight: 700;
+}
+.itemDetailPage .btnReplay { background: rgb(109 109 110 / .7); color: #fff; }
+.itemDetailPage :is(.btnPlay, .btnReplay) .detailButton-icon { font-size: 32px !important; }
+/* The label is the button's own tooltip, so it follows Jellyfin's language. */
+.itemDetailPage :is(.btnPlay, .btnReplay)::after { content: attr(title); }
+@media (hover: hover) {
+  .itemDetailPage .detailButton:hover { background: rgb(90 90 90 / .9); border-color: #fff; }
+  .itemDetailPage .btnPlay:hover { background: rgb(255 255 255 / .8); }
+}
+.itemDetailPage .playstatebutton-icon-played,
+.itemDetailPage .ratingbutton-icon-withrating { color: var(--jt-accent); }
+
+/* Text first, then tracks and credits */
+.itemDetailPage .detailSection { display: flex; flex-direction: column; }
+.itemDetailPage .trackSelections { order: 1; margin-top: 14px; }
+.itemDetailPage .itemDetailsGroup { order: 2; margin-top: 14px; }
+.itemDetailPage .detailSection > .verticalSection { order: 3; }
+.itemDetailPage #listChildrenCollapsible { order: 1; margin-top: 14px; }   /* a season's episodes */
+.itemDetailPage :is(.detailSectionContent, .itemDetailsGroup) { max-width: 60em; }
+.itemDetailPage .tagline { margin: 0; font-size: 16px; font-weight: 600; }
+.itemDetailPage .overview { font-size: 15px; line-height: 1.5; color: #e5e5e5; margin: 8px 0; }
+.itemDetailPage .overview p { margin: 0; }
+.itemDetailPage :is(.itemTags, .itemExternalLinks, .detailsGroupItem, .trackSelections) { font-size: 14px; color: var(--jt-dim); }
+.itemDetailPage :is(.selectLabel, .detailsGroupItem .label) { color: var(--jt-dim); font-size: 14px; }
+.itemDetailPage .itemTags { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.itemDetailPage .itemTags .button-link { color: inherit; font-weight: 400; }
+
+/* Episodes */
+.itemDetailPage .listItem-largeImage { padding: 14px 0; border-top: 1px solid #333; border-radius: 0; }
+.itemDetailPage .listItemImage-large { border-radius: var(--jt-radius); overflow: hidden; }
+.itemDetailPage .listItem-largeImage .listItemBodyText:first-child { font-size: 16px; font-weight: 600; }
+.itemDetailPage .listItem-largeImage .secondary { color: var(--jt-dim); }
+.listItemImageButton { background: rgb(20 20 20 / .6); border: 1px solid #fff; color: #fff; }
+@media (hover: hover) {
+  .listItemImageButton:hover { background: #fff; color: #000; }
+  .itemDetailPage .listItem-largeImage:hover { background: #222; }
+}
+.itemDetailPage .listItemProgressBar { position: absolute; bottom: 0; left: 0; right: 0; width: 100%; }
+
+.layout-desktop .itemDetailPage .listItemImage-large { width: 210px; height: 118px; }
+
+/* The same pages on a phone */
+.layout-mobile .itemDetailPage .itemBackdrop[style*="url"] { height: calc(68vw + var(--jt-top)); max-height: 70vh; }
+.layout-mobile .itemDetailPage .itemBackdrop:not([style*="url"]) { margin-top: 0 !important; }
+.layout-mobile .itemBackdrop[style*="url"] ~ .detailPageWrapperContainer { margin-top: -56px; }
+.layout-mobile .itemDetailPage :is(.itemName, .parentName, .itemMiscInfo, .mainDetailButtons) { justify-content: flex-start; text-align: start; }
+.layout-mobile .itemDetailPage :is(h1.itemName, h1.parentName) { margin: 0; }
+.layout-mobile .itemDetailPage .itemMiscInfo { margin-top: 6px; row-gap: 2px; }
+.layout-mobile .itemDetailPage .mainDetailButtons { margin-top: 12px; padding: 0; }
+@media (orientation: portrait) {
+  .layout-mobile .itemDetailPage :is(.btnPlay, .btnReplay) { flex: 1 0 100%; }
+}
+.layout-mobile .itemDetailPage .listItemImage-large { width: 128px; height: 72px; }
+.layout-mobile .itemDetailPage .listItem-bottomoverview { font-size: 13px; line-height: 1.45; margin: 8px 0 0; }
+.layout-mobile .itemDetailPage .listItem-bottomoverview p { margin: 0; }
+.layout-mobile .itemDetailPage .listViewUserDataButtons .btnUserItemRating,
+.layout-mobile .itemDetailPage .listViewUserDataButtons [data-isfavorite] { display: none; }
+.layout-mobile .listItemButton { min-width: 44px; min-height: 44px; }
+
+/* ---------- Library pages ---------- */
+body:not(.dashboardDocument) .MuiButton-containedPrimary { background: var(--jt-raised); border-color: #555 !important; color: #fff; }
+.itemsContainer.vertical-wrap:has(~ .alphaPicker-fixed-right),
+.alphaPicker-fixed-right ~ .itemsContainer.vertical-wrap { padding-inline-end: 24px; }   /* clear of the A-Z strip */
+
+/* ---------- Search ---------- */
+.searchFields { padding-inline: var(--jt-left) var(--jt-right); }
+.searchFieldsInner { gap: 10px; }
+.searchfields-icon { align-self: center; margin: 0; }
+.searchFields .inputContainer { margin: 12px 0; }
+.searchFields .inputLabel { display: none; }
+.searchFields .emby-input { background: var(--jt-raised); border: 0; border-radius: var(--jt-radius); padding: 0 14px; height: 46px; }
+#searchPage .searchSuggestionsItem, #searchPage .searchResults .button-link { font-size: 16px; }
+#searchPage .searchResults div > .button-link { display: inline-flex; min-height: 44px; align-items: center; }
+
+/* ---------- Fields and buttons ---------- */
+.emby-input, .emby-textarea, .emby-select-withcolor { border-radius: var(--jt-radius); }
+.layout-mobile :is(.emby-input, .emby-textarea, .emby-select-withcolor, .MuiInputBase-input) { font-size: 16px; } /* smaller and the iPhone zooms in */
+.itemDetailPage .detailTrackSelect { color: #e5e5e5; opacity: 1; }
+.layout-mobile .itemDetailPage .detailTrackSelect { min-height: 44px; }
+.layout-mobile .trackSelections .selectContainer { align-items: center; }
+.layout-mobile body:not(.dashboardDocument) .MuiButton-root { min-height: 44px; }
+
+/* ---------- Sign in ---------- */
+#loginPage > .padded-left { padding-inline: var(--jt-left) var(--jt-right); }
+#loginPage h1 { font-size: 28px; font-weight: 800; }
+#loginPage .manualLoginForm { max-width: 420px; }
+#loginPage .emby-input { height: 50px; padding: 0 14px; background: var(--jt-raised); border: 1px solid #555; }
+#loginPage .emby-input:focus { border-color: #fff; }
+#loginPage .emby-button { min-height: 48px; border-radius: var(--jt-radius); font-size: 16px; margin: 6px 0; }
+#loginPage .button-submit { background: var(--jt-accent); color: #fff; }
+#loginPage .button-cancel, #loginPage .raised.cancel { background: var(--jt-raised); color: #fff; }
+#loginPage .readOnlyContent { max-width: 420px; margin-inline: auto; }
+#loginPage .squareCard { width: 128px; }
+#loginPage .squareCard .cardText { text-align: center !important; font-size: 15px; color: var(--jt-dim); }
+#loginPage .visualCardBox-cardFooter, #loginPage .cardFooter { background: none; }
+
+/* ---------- Menus, sheets and dialogs ---------- */
+.MuiMenu-paper, .MuiPopover-paper, .MuiDrawer-paper, .MuiDialog-paper { background: var(--jt-sheet) none; }
+.dialog, .actionSheet { background: var(--jt-sheet); }
+.formDialogHeader:not(.formDialogHeader-clear), .formDialogFooter:not(.formDialogFooter-clear) { background: #1c1c1c; }
+.mdl-spinner__layer { border-color: var(--jt-accent); }
+.dialogBackdropOpened { opacity: .7; }
+.actionSheet, .MuiMenu-paper { border-radius: 8px !important; }
+.actionSheetMenuItem { min-height: 44px; font-size: 16px; }
+body:not(.dashboardDocument) .MuiMenuItem-root { min-height: 44px; font-size: 16px; }
+body:not(.dashboardDocument) .MuiDrawer-paper { padding-top: var(--jt-top); min-width: 260px; }
+body:not(.dashboardDocument) .MuiListItemButton-root { min-height: 48px; }
+body:not(.dashboardDocument) .MuiListItemButton-root.Mui-selected { background: none; box-shadow: inset 4px 0 var(--jt-accent); font-weight: 700; }
+
+/* Phone held upright: menus slide in from the bottom, near the thumb */
+@media (max-width: 40em) and (orientation: portrait) {
+  .layout-mobile .actionSheet {
+    position: fixed !important;
+    inset: auto 0 0 !important;
+    margin: 0 !important;
+    width: 100%; max-width: none; max-height: 75vh;
+    border-radius: 14px 14px 0 0 !important;
+    padding-bottom: var(--jt-bottom);
+  }
+  .layout-mobile .actionSheetMenuItem { min-height: 50px; padding-inline: 12px; }
+}
+
+/* ---------- Video player ---------- */
+.videoOsdBottom { background: linear-gradient(transparent, rgb(0 0 0 / .8) 55%, rgb(0 0 0 / .9)); }
+.skinHeader-withBackground.osdHeader { background: linear-gradient(rgb(0 0 0 / .8), transparent); }
+.osdHeader .MuiIconButton-root { min-width: 44px; min-height: 44px; }
+.osdHeader .MuiTypography-root { font-size: 17px; font-weight: 700; }
+.mdl-slider { color: var(--jt-accent); }
+.mdl-slider::-webkit-slider-thumb { background: var(--jt-accent); }
+.mdl-slider::-moz-range-thumb { background: var(--jt-accent); }
+.mdl-slider-background-lower { background-color: var(--jt-accent); }
+.mdl-slider-background-flex { height: 4px; margin-top: -2px; border-radius: 2px; }
+.osdTextContainer { font-variant-numeric: tabular-nums; }
+.layout-mobile .videoOsdBottom .paper-icon-button-light { min-width: 48px; min-height: 48px; }
+.layout-mobile .videoOsdBottom .osdPositionSlider { height: 44px; }
+.layout-mobile .osdTextContainer { font-size: 14px; }
+.videoOsdBottom .paper-icon-button-light:hover { background: none; color: #fff; }
+.skip-button, .upNextDialog-button { background: #fff; color: #000; border-radius: var(--jt-radius); }
+.upNextContainer { background: rgb(20 20 20 / .92); border-radius: 8px; max-width: calc(100vw - 32px); box-sizing: border-box; }
+
+/* ---------- Less motion when the device asks for it ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .cardBox, .cardScalable, .itemBackdrop, .lazy-image-fadein, .lazy-image-fadein-fast { transition: none !important; animation: none !important; }
+  .layout-desktop .card-hoverable:hover .cardScalable { transform: none; }
+}
