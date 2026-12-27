@@ -1712,7 +1712,7 @@ One page anyone can open, with no login: is the Pi up, how busy and how warm it 
 <details>
 <summary><b>What it shows, what it leaves out, and putting it online</b></summary>
 
-- **What it shows.** CPU, memory, temperature, download and upload speed, time since the last restart; each disk and pool with how full it is; the uplink's state; each app as running, starting, unhealthy or stopped; build runners per group (online and busy) and jobs waiting; when the Pi's software was last updated.
+- **What it shows.** CPU, memory, temperature, download and upload speed, time since the last restart; each disk and pool with how full it is; the uplink's state; each app as running, starting, unhealthy or stopped; build runners per group (online and busy) and jobs waiting; when the Pi's software was last updated. Every visitor sees the time in the home time zone (`Etc/UTC`), which follows summer time by itself.
 - **What it leaves out, on purpose.** Addresses and host names, file paths, the names of runners and machines (runners are counted per group), and anything about what is in the libraries. The apps in `STATUS_HIDE` (the download tools by default) are not named: they are counted as "Other apps". An app in `STATUS_IGNORE` (`kometa`: it runs once and stops) is left out.
 - **Why it is safe to expose.** `monitoring/status/server.py` answers `GET /`, `/status.json` and `/health` and nothing else; every other path is 404 and every other method 405. It reads nothing a visitor sends: the figures come from VictoriaMetrics through a fixed list of queries, kept for 30 seconds, so loading the page often doesn't load the Pi. No scripts, no cookies, no outside files; search engines are told not to index it. It listens on `127.0.0.1:9105` only.
 - **It does tell visitors when the Pi is down or busy.** If that is more than you want public, put Cloudflare Access (a login by email) in front of the address instead of leaving it open.
@@ -1967,6 +1967,7 @@ Edit **Section 3** of `pi-recovery-setup.sh` before first run:
 | `DOCKER_IMAGES` | Images to pull | the media stack's images |
 | `COMPOSE_FILE` | Path to docker-compose.yml | `/home/pi/docker/docker-compose.yml` |
 | `CRON_SCHEDULE` | Cron time expression | `0 3 * * 0` (Sun 03:00) |
+| `TIMEZONE` | The Pi's time zone: the bot, timers and cron go by it | `Etc/UTC` |
 
 #### Before running: checklist
 
@@ -1974,7 +1975,7 @@ Edit **Section 3** of `pi-recovery-setup.sh` before first run:
 - [ ] Update `DRIVE_ENTRIES` with real UUIDs
 - [ ] Set `DATA_USER` to your username
 - [ ] After Pi-hole starts, set its admin password: `docker exec pihole pihole setpassword`
-- [ ] Set correct timezone (`TZ=`) in compose file
+- [ ] Set your time zone: `TIMEZONE` in the script and `TZ=` in the compose file
 - [ ] Ensure SSH key auth is set up before enabling `PasswordAuthentication no`
 
 #### Log files

@@ -55,6 +55,13 @@ A Raspberry Pi home media server kept as code:
 - Skills live in the repo-root `.claude/skills/` only (`pi-doctor`, `run-gsbot`, `run-picc`): a skill in a
   subfolder's `.claude/` is not listed in sessions started at the repo root.
 
+## Times
+
+Every time a person reads is Germany time: use the zone's name, `Etc/UTC`, never a fixed offset, so summer time follows by itself.
+On the Pi that is its own clock (`time.localtime`, `date`); a container or pod runs on UTC unless it has `TZ=`, so name the zone there.
+Stored times, API fields and anything compared or parsed stay UTC or epoch seconds. Docker's timestamps are UTC: convert them before
+showing one. `live-snapshot.py` (the public demo) stays UTC on purpose: its public copy must not name the home time zone.
+
 ## Secrets and local files (never commit)
 
 These exist only on the Pi and are git-ignored. Never add them back to git,
