@@ -246,6 +246,8 @@ Do not confuse container rollback with bot rollback:
 - `/fix -> Rollback` goes back one update: to the commit before the latest update, whether a merge's
   deploy or `/fix -> Update` made it. It then holds automatic deploys until the next merge. Outside a
   git checkout it restores that bot backup.
+- `/fix -> Retry the deploy` (shown only when main's newest commit isn't fully applied) runs
+  `pi-deploy.sh` again, health check included, instead of waiting for a newer merge.
 - `pi-deploy.sh` rolls the whole checkout and compose stack back after a failed health check.
 - `safe-update.sh --rollback <service>` restores the image state for one container.
 

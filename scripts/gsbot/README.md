@@ -697,7 +697,7 @@ Needs `TELEGRAM_ALLOWED_USER_ID` (owner only).
   - 🐞 Errors · 📜 Live log (last lines, secrets redacted) · ✅ Self-test (qBittorrent, Jackett,
     TVmaze, disk, all files compile).
   - **📰 What's new**: the last deploy summary (same as `/whatsnew`).
-  - ⬆️ Update · 🔄 Restart · ⏪ Rollback (🧪 Test branch only when `GSBOT_TEST_BRANCH` is set).
+  - ⬆️ Update · 🔄 Restart · ⏪ Rollback · 🔁 Retry the deploy (only when main's newest commit isn't fully applied) (🧪 Test branch only when `GSBOT_TEST_BRANCH` is set).
 - `/fix <what broke>` saves a bug report (recent errors + log) to `bug_reports/`, and opens a
   GitHub issue when `GITHUB_TOKEN` is set (`GSBOT_GITHUB_REPO`, default `your-github-user/homelab-as-code`).
 - **⬆️ Update** works when the bot runs from a git clone of this repo (or `GSBOT_REPO_DIR` points
@@ -711,6 +711,11 @@ Needs `TELEGRAM_ALLOWED_USER_ID` (owner only).
   commit it goes back to and how many commits that is. Only the code changes and the bot restarts;
   containers stay as they are. Automatic updates then wait for the next merge, and ⬆️ Update brings the
   newest code back. A second ⏪ goes one update further back.
+  **🔁 Retry the deploy** shows up only when main's newest commit isn't fully applied: it was rolled
+  back (by the health check or ⏪), or its deploy was cut off. After a confirm it runs
+  `scripts/pi-deploy.sh` again: code, containers and restarts, with the health check on. It runs outside
+  the bot (`systemd-run --user`, unit `pi-deploy-retry`), so restarting the bot doesn't stop it.
+  ⬆️ Update after a rollback brings only the code, so the button stays until the whole update is in.
 - Restart re-executes the bot process itself (works with systemd, tmux or start.sh), and the bot
   messages you "✅ Bot is back" with the build it's running.
 - **🛟 Rescue mode** (`rescue.py`): when the bot crashes while it starts (a module that doesn't load,
