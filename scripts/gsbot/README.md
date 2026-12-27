@@ -81,6 +81,7 @@ This folder contains the Raspberry Pi Telegram bot:
 - `hunt.py` (`/hunt`: popular PrivTracker freeleech to seed on the seedbox, most seeders first)
 - `ratio.py` (`/ratio`: private tracker ratio: the account's, read from PrivTracker / BookTracker with `PT_COOKIE` / `BKT_ID`, and the seedbox qBittorrent's share)
 - `discover.py` (`/discover`: genre → new, trending or acclaimed titles you don't have → 🤖 auto-download, section 11)
+- `trending.py` (🦄 in `/discover`: popular on the 8 big US streaming services, Sunday 10:00 report, section 11)
 - `tonight.py` (`/tonight`: pick a vibe → highly rated, TMDb-checked picks → 🤖 auto-download, section 11)
 - `av_interview.py` (`/avsetup`: the AI asks about your TV + sound gear, fills 🎯 My system)
 - `streamguard.py` (`/stream`: who's watching Plex/Jellyfin, home or outside, upload used, alerts; slows qBittorrent and pauses Kometa/Bazarr while you watch, section 12)
@@ -619,8 +620,23 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
 searches Jackett for `<show> SxxEyy` in the show's quality and sends the best match to
 qBittorrent's shows path, then messages you. Commands: `/follow <show> [quality]`,
 `/watchlist` (manage: check now, pause, quality, unfollow), `/unfollow <show>`, `/checknow`.
-After a `/dl` of a show that is **still airing**, the bot offers **🔔 Follow** (new episodes,
-or also the already-aired episodes of the current season); **🙅 No thanks** is remembered.
+**Asked before downloading.** When you tick episodes of a show (in `/dl` or `/discover`) and tap
+📥 Download, the bot asks once per show before anything is queued:
+
+- **Still running:** **🔔 Follow** = your picks, the rest of the current season that has aired, then each
+  new episode as it airs; **🚫 Don't follow** = just your picks.
+- **Ended:** **📺 All of Season N** (the season you picked from), **📦 The whole show**, or **✋ Just these**.
+  Never follows.
+
+What you picked is never downloaded twice (a picked season pack counts as all its episodes, and a season
+you picked from is fetched episode by episode, not as a pack). It isn't asked for a show you follow, declined
+or already answered: your picks just download. The question and its picks are kept in `WATCHLIST_FILE`,
+so a bot restart before the tap loses nothing; a second tap queues nothing. If TVmaze doesn't answer, the
+picks download as before, without a question. `/follow` and movies are unchanged.
+
+After a `/dl` of a show that is **still airing** without that question (e.g. TVmaze was down), the bot
+offers **🔔 Follow** (new episodes, or also the already-aired episodes of the current season);
+**🙅 No thanks** is remembered.
 
 **📦🔔 Download everything + follow (one tap).** Shown on the `/dl` season picker and on every
 follow card. Finished seasons are fetched as **one season pack each** (no picking 10 episodes by
@@ -1393,11 +1409,22 @@ titles you don't have yet, in one of two modes (a button switches):
 
 Per title: **🤖 Get** searches like `/dl`, then 🧠 AI pick chooses the best release
 for your system and downloads it (by the 🎯 My system rules if no AI is reachable). **🔎** just shows the results so you choose. Shows
-get **Season 1**.
+ask which season either way and you tick the episodes; then the question below (Followed shows) asks how much more.
 
 Add `TMDB_API_KEY` to `.env`: it's the same key as `tmdb: apikey` in Kometa's
 `config.yml`. Without it, the AI suggests from its own knowledge (less reliable; the
 search still checks the title exists).
+
+**🦄 Find me something good** (top of the genre picker, `trending.py`): up to 50 titles
+from Netflix, Hulu, HBO Max, Prime Video, Apple TV+, Disney+, Paramount+ and Peacock (US,
+subscription only), ranked in code, no AI: TMDb popularity, Trakt watchers, how many of the 8
+carry it, and rating. The top 10 show as cards with their platforms; **▶️ All results** pages
+through the list (10 a page, every title has 🤖 Get / 🔎) and **➕ Another 50** gives the next
+ranked slice. Same skips as above (library, qBittorrent, last 60 days). Every **Sunday 10:00**
+(Germany time) a report with 5 movies + 5 shows arrives the same way (🎛 /features → 🧭 Discover
+turns it off); nothing downloads until you tap 🤖 Get. `TRAKT_CLIENT_ID` (trakt.tv → Settings
+→ API apps → Client ID, no redirect URI) is optional: without it the card says "TMDb only".
+Where-to-watch data: JustWatch, through TMDb. Settings: `DISCOVER_TRENDING_*` in `.env.example`.
 
 ### 📌 Plex watchlist downloads itself (`/plexwl`)
 

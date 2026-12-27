@@ -84,7 +84,7 @@ flowchart TB
         watch["watchlist.py"]
         dlv["downloads_view.py"]
         ait["ai_torrents.py 🧠 pick"]
-        disc["discover.py · tonight.py"]
+        disc["discover.py · tonight.py · trending.py"]
         ren["renamer.py"]
         prof["media_profile.py · av_interview.py"]
         sg["streamguard.py /stream"]

@@ -366,7 +366,7 @@ The AI side (local LLM, Hermes, Claude) is explained in
    `torrent2`, `magnet`, `watchlist`, `fixer`, `deploynews`, `updates_view`, `media_profile`,
    `trackers`, `renamer`, `mediamounts`, `vpn`, `streamguard`, `claude_chat`, `codex_chat`,
    `ai_usage`, `api_log`, `keys_view`, `alerts_view`, `autodiag`, `ai_mode`, `local_ai`,
-   `hermes`, `backup_check`, `pcpower`, `ghrunners`, `uplink`, `features`, `ai_torrents`, `discover`, `tonight`, `arr_watchlist`, `av_interview`.
+   `hermes`, `backup_check`, `pcpower`, `ghrunners`, `uplink`, `features`, `ai_torrents`, `discover`, `trending`, `tonight`, `arr_watchlist`, `av_interview`.
 4. Adds the core commands that live in `gsbot2.py` itself: `/start`, `/menu`, `/help`,
    `/status`, `/services`, `/top`, `/temps`, `/downloads`, `/recent`, `/mounts`, `/alerts`,
    `/snooze`, then the generic button handler and the text handler.
@@ -616,7 +616,7 @@ Rules:
 
 ## 11. CI and code review
 
-Crucial checks run on the Pi's own runners; optional ones run on the PC or GitHub. The AI gate merges a clean PR by itself, except PRs that touch protected paths, which need the owner's merge. **A merge to `main` is a deploy.**
+Crucial checks run on the Pi's own runners; optional ones run on the PC or GitHub. The AI gate merges a clean PR by itself, except PRs that touch protected paths or other files only the owner may merge (README → "AI code review + auto-merge"), which need the owner's merge. **A merge to `main` is a deploy.**
 
 <details>
 <summary><b>Check tiers, the CI switch, every workflow, what the gate won't merge</b></summary>
@@ -683,7 +683,7 @@ Each flip is a Telegram message. Set a variable by hand and it sticks until some
 | `hosted-probe.yml` | One line on GitHub's runners: do they take jobs again? Started by `scripts/ci_switch.py` while `HOSTED_CI=off` |
 | `hermes-image.yml` | Builds the Hermes SSH tool image when `hermes/ssh-mcp/` changes. Fails on `main` when no image could be built (`HOSTED_CI=off`): `bash hermes/build-on-pc.sh` on the Pi builds it on the PC |
 | `hermes-health.yml` | On the PC's own runner: Hermes is Ready after each Argo CD sync (one timed question), hourly check, Telegram when down |
-| `ai-review.yml` + `.github/scripts/ai-review-gate.sh` | AI review of every PR; merges a clean one by itself, after its checks pass with no open Codex comments (risky PRs also wait for a Codex review), unless it touches protected paths. While the Pi's checks are still queued it ends instead of holding the Pi's gate runner (its job shows as cancelled, not green), and `ci-alert.yml` wakes it (`GATE_PARK`) |
+| `ai-review.yml` + `.github/scripts/ai-review-gate.sh` | AI review of every PR; merges a clean one by itself, after its checks pass with no open Codex comments (risky PRs also wait for a Codex review), unless it touches protected paths or other files only the owner may merge. While the Pi's checks are still queued it ends instead of holding the Pi's gate runner (its job shows as cancelled, not green), and `ci-alert.yml` wakes it (`GATE_PARK`) |
 | `pr-update.yml` | On the Pi gate runner: when `main` changes, merges it into your open PRs and pushes only the ones in conflict (`PR_UPDATE=all` pushes every one); Claude on the Pi fixes a conflict (cheapest model, conflicted spots only), and one it can't fix gets a PR comment and Telegram (`PR_UPDATE=conflicts` or `off`) |
 | `docs-sync.yml` | After a merge (one run per burst), a no-AI check (`scripts/docs_check.py`) finds docs pointing to things that are gone and `scripts/docs_targets.py` picks the docs to look at; Claude opens a docs-only PR when the docs no longer match and merges it (`DOCS_SYNC=off` stops the PRs, `DOCS_SYNC_AUTOMERGE=off` the merge) |
 | `public-docs-sync.yml` | Last job of docs-sync when docs changed, copies the docs to the public `homelab-as-code`, cleaned (`scripts/public_docs_sync.py`) and leak-checked, as a PR there you merge (`PUBLIC_DOCS_SYNC=off` to stop) |
