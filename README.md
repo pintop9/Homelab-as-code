@@ -994,6 +994,15 @@ the actual `git fetch` and fast-forward itself; GitHub never receives SSH access
   State: `~/.local/state/pi-deploy-good` (last good commit), `pi-deploy-rejected`, and while an update
   is unfinished `pi-deploy-before-<commit>.json` (what ran before, so a retry after a reboot compares with it)). A failed `docker compose up` keeps its full output in
   `pi-deploy-compose-error.log` there (Telegram and the rollback message only get its last line).
+- **An issue for each rollback** (`scripts/rollback_issue.py`): a rolled-back update, or bot code that doesn't
+  compile, opens one GitHub issue: what broke, whether going back helped, the pull requests in the update, and
+  the failed containers' error lines. Its link is in the Telegram message. Passwords, keys, addresses and media
+  paths are taken out first; if that fails, no log lines go in. The last 40 lines of each log stay on the Pi, in
+  `~/.local/state/pi-deploy-rollback-logs-<commit>.json`. The same commit failing again, or a newer one that contains
+  it, adds a comment (the same failure at most once every 6 hours). The issue closes by itself once that commit or a
+  newer one passes the health check. If the Pi was too busy to check, it gets a note and stays open. GitHub not
+  reachable: the next run sends it. It uses the bot's `GITHUB_TOKEN` and `GSBOT_GITHUB_REPO`; no token, no issue. It never
+  changes the deploy itself. Turn it off with `PI_DEPLOY_ISSUE=off` in the repo's `.env` (default `on`).
 - **Pi-hole check** (`scripts/pihole_check.py`, after every deploy): Pi-hole answers DNS on 127.0.0.1 and
   the LAN address, a normal site resolves, an ad domain from gravity gets the blocked reply, and every
   list in `config/pihole/adlists.txt` is loaded in gravity. Read-only (DNS lookups and a read-only
@@ -1237,6 +1246,7 @@ It never merges by itself when the PR:
   - packages: `requirements*.txt`, `package.json`, `package-lock.json`, `Dockerfile`;
 - changes lines that mention secrets, tokens, passwords, API keys or `ALLOWED_USER`;
 - has more than 600 changed lines (the review may have been clipped), or files without a text diff;
+- comes from a branch that starts with `claude/rollback-` (a fix for a rolled-back Pi update), docs included;
 - is not opened by the repo owner, or has the `no-automerge` label.
 In those cases you get "review is clean, but needs your merge" instead. `GATE_NEEDS_YOU=off` (or 🎛 Features →
 🔎 "PR needs you" messages) stops the Telegram message for these; the PR comment that mentions you stays.

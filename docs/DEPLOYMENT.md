@@ -142,10 +142,13 @@ Configure the behavior in the Pi's `.env`:
 | `PI_DEPLOY_HEALTH_IGNORE` | Comma-separated container names | unset |
 | `PI_DEPLOY_HEALTH_BUSY_LOAD` | Load average per core that counts as busy | `3` |
 | `PI_DEPLOY_HEALTH_BUSY_WAIT` | Extra seconds to wait for a busy Pi to calm down | `600` |
+| `PI_DEPLOY_ISSUE` | `on`, `off`: a GitHub issue for each rollback | `on` |
 
 - `on` warns and rolls back.
 - `report` warns but leaves the deployed commit in place.
 - `off` disables automatic rollback and allows a previously rejected commit to retry.
+- A rollback opens one GitHub issue with what broke (`scripts/rollback_issue.py`), without passwords, addresses or
+  media paths. It closes once that commit or a newer one passes the health check.
 
 <details>
 <summary><b>Details</b></summary>
@@ -203,6 +206,7 @@ pi-deploy-good          last commit accepted by the health check
 pi-deploy-rejected      commit the health check rolled back, or whose bot code didn't compile
 pi-deploy-before-*.json snapshot for an interrupted retry
 pi-deploy-compose-error.log  full output of the last failed docker compose up
+pi-deploy-rollback-logs-*.json  last 40 log lines of the rolled-back containers (private, not sent)
 ```
 
 A health rollback is to the **previous commit**, not to an arbitrary container image. `main`
