@@ -81,6 +81,7 @@ This folder contains the Raspberry Pi Telegram bot:
 - `hunt.py` (`/hunt`: popular PrivTracker freeleech to seed on the seedbox, most seeders first)
 - `ratio.py` (`/ratio`: private tracker ratio: the account's, read from PrivTracker / BookTracker with `PT_COOKIE` / `BKT_ID`, and the seedbox qBittorrent's share)
 - `discover.py` (`/discover`: genre → new, trending or acclaimed titles you don't have → 🤖 auto-download, section 11)
+- `discover_more.py` (`/discover` extras: Plex history for 🎯 For you and the skips, Trakt titles for 🔥; no command, section 11)
 - `trending.py` (🦄 in `/discover`: popular on the 8 big US streaming services, Sunday 10:00 report, section 11)
 - `tonight.py` (`/tonight`: pick a vibe → highly rated, TMDb-checked picks → 🤖 auto-download, section 11)
 - `av_interview.py` (`/avsetup`: the AI asks about your TV + sound gear, fills 🎯 My system)
@@ -674,6 +675,7 @@ for `VIDEO_GROUP_QUIET_SECONDS` (default `600`) **and** no torrent with that sho
 downloading. Queue file: `VIDEO_PENDING_FILE` (`video_pending.json`).
 Files the seedbox sync is still copying (`seedbox-incoming`, `.rsync-partial`) are skipped: the
 show is announced once the whole copy has moved into the library, with its final path and size.
+A file that drops out of a folder listing (a drive not answering) and comes back with the same path and time isn't announced again. That is remembered for 30 days in `video_gone_snapshot.json`; a new or replaced file still is.
 
 ### 📰 `/whatsnew` — what each auto-update brought
 
@@ -1392,18 +1394,22 @@ downloads until you tap. Asking Hermes (`/hermes recommend a movie`, "what shoul
 ### ⭐ Discover (`/discover`)
 
 Pick **🎬 Movie** or **📺 Show**, then a genre (or **🎲 Surprise me**). You get 5
-titles you don't have yet, in one of two modes (a button switches):
+titles you don't have yet, in one of three modes (buttons switch):
 
 - **🔥 New & trending** (default): released in the last 3 years (`DISCOVER_RECENT_YEARS`),
   what's trending on TMDb this week first (marked 🔥 trending), then the best-rated recent
   ones (200+ votes for movies, 80+ for shows, rated 6.5+). If a genre runs out of new
-  titles, it's topped up with all-time best.
+  titles, it's topped up with all-time best. With `TRAKT_CLIENT_ID`, Trakt's trending titles are
+  mixed in (same filters).
 - **🏆 All-time best:** TMDb's best-rated titles ever in that genre with plenty of votes
   (2000+ for movies, 500+ for shows).
+- **🎯 For you:** TMDb's recommendations for the last 12 movies or shows played on Plex, the ones
+  recommended most often first, each with *because you watched …*. Same rating floor as 🔥.
+  Needs `TMDB_API_KEY` and `PLEX_TOKEN`; all accounts' plays count.
 - **Ratings are real** (TMDb's). Animation is left out of other genres; talk, news,
   reality, soap and kids shows are left out of new shows.
-- **Skipped:** anything already in your library folders, already in qBittorrent, or suggested
-  to you in the last 60 days. 🔄 Other picks gives you the next ones.
+- **Skipped:** anything already in your library folders, already in qBittorrent, played on Plex,
+  a show you follow, or suggested to you in the last 60 days (🦄 too). 🔄 Other picks gives you the next ones.
 - **The local AI** chooses 5 (in 🔥 mode favouring the newest and trending ones) and says in
   one line why each is worth watching, no spoilers.
 
@@ -1420,7 +1426,7 @@ from Netflix, Hulu, HBO Max, Prime Video, Apple TV+, Disney+, Paramount+ and Pea
 subscription only), ranked in code, no AI: TMDb popularity, Trakt watchers, how many of the 8
 carry it, and rating. The top 10 show as cards with their platforms; **▶️ All results** pages
 through the list (10 a page, every title has 🤖 Get / 🔎) and **➕ Another 50** gives the next
-ranked slice. Same skips as above (library, qBittorrent, last 60 days). Every **Sunday 10:00**
+ranked slice. Same skips as above (library, qBittorrent, Plex history, followed shows, last 60 days). Every **Sunday 10:00**
 (Germany time) a report with 5 movies + 5 shows arrives the same way (🎛 /features → 🧭 Discover
 turns it off); nothing downloads until you tap 🤖 Get. `TRAKT_CLIENT_ID` (trakt.tv → Settings
 → API apps → Client ID, no redirect URI) is optional: without it the card says "TMDb only".

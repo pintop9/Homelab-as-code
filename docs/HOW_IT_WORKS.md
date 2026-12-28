@@ -218,7 +218,7 @@ compose does. Update it with `docker compose pull gluetun && docker compose up -
 
 ### Who gets the CPU first
 
-When the Pi is busy: CI tests first, seedbox copies second, everything else after.
+When the Pi is busy: CI tests first, everything else next, seedbox copies last.
 
 <details>
 <summary><b>Details</b></summary>
@@ -229,10 +229,11 @@ When the Pi is busy, systemd shares the CPU by weight between top-level groups (
 |---|---|---|
 | `pitests.slice` | 400 | The CI test runner and the Pi-hole test (`scripts/ci/install-pi-runner.sh`) |
 | `pigate.slice` | 400 | The two gate runners: AI review and merge gate (`scripts/ci/install-pi-gate-runner.sh`) |
-| `pidownloads.slice` | 200 | Copies from the seedbox: `seedbox-sync`, `seedbox-watch` (`scripts/seedbox/install.sh`) |
 | everything else | 100 | The containers (Plex, Jellyfin, Pi-hole…), the bots, your own shells |
+| `pidownloads.slice` | 50 | Copies from the seedbox: `seedbox-sync`, `seedbox-watch` (`scripts/seedbox/install.sh`) |
 
-Tests come first because a busy Pi made them time out (2026-12-23); copies from the seedbox come second.
+Tests come first because a busy Pi made them time out (2026-12-23); copies from the seedbox come last,
+since a copy ahead of the containers left the Pi barely usable (2026-12-28).
 A weight only matters while the CPU is contended: an idle Pi gives anyone all four cores. The slice
 names have no dash on purpose, since `pi-tests.slice` would sit inside `pi.slice` and only outweigh its
 own siblings. Inside the default slice the containers still share by `cpu_shares` in `docker-compose.yml`.

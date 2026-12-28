@@ -192,9 +192,9 @@ Only `TELEGRAM_BOT_TOKEN` is needed to start. Each other key turns on the featur
 | `TELEGRAM_ALLOWED_USER_ID` | owner-only commands (`/fix`, `/claude`, `/vpn`…) | your numeric id: message @userinfobot |
 | `JACKETT_API_KEY` | `/dl` search | Jackett web UI (`http://<pi>:9117`) → "API Key" box, top right |
 | `QBIT_USER`, `QBIT_PASS` | downloads, `/downloads` | qBittorrent web UI (`http://<pi>:8080`) → Tools → Options → Web UI |
-| `PLEX_TOKEN` | `/mediacheck`, `/stream`, rescans | Plex Web → any movie → ⋯ → Get Info → View XML → `X-Plex-Token=…` at the end of the address |
+| `PLEX_TOKEN` | `/mediacheck`, `/stream`, rescans, 🎯 For you in `/discover` | Plex Web → any movie → ⋯ → Get Info → View XML → `X-Plex-Token=…` at the end of the address |
 | `JELLYFIN_API_KEY` | Jellyfin in `/stream`, rescans | Jellyfin → Dashboard → API Keys → + |
-| `TRAKT_CLIENT_ID` | 🦄 in `/discover` (`trending.py`), optional | trakt.tv → Settings → API apps → Client ID (empty = TMDb only) |
+| `TRAKT_CLIENT_ID` | 🦄 and 🔥 in `/discover` (`trending.py`), optional | trakt.tv → Settings → API apps → Client ID (empty = TMDb only) |
 | `TMDB_API_KEY` | `/discover`, `/tonight` | themoviedb.org → Settings → API → "API Key" (same key as Kometa's `tmdb: apikey`) |
 | `ANTHROPIC_API_KEY` | the Claude fallback for `/ai` (and `/claude` only with `CLAUDE_AUTH=key`) | console.anthropic.com → API Keys → Create Key (`sk-ant-…`). `/claude` normally uses the `claude` CLI installed on the Pi with its own login (`claude` → /login); see `scripts/gsbot/README.md` section 8. |
 | `GITHUB_TOKEN` | `/fix` → Report opens a GitHub issue | github.com → Settings → Developer settings → Fine-grained tokens → this repo, Issues: read and write |
@@ -796,6 +796,10 @@ BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + se
   - It copies into a hidden staging folder inside the destination, `<library>/.seedbox-incoming`
     (same drive; `SEEDBOX_INCOMING` stages elsewhere, but only ever on the big drive), and moves the
     result in when complete, so Plex and Jellyfin never see half a folder.
+  - On a pooled library (mergerfs), `SEEDBOX_DIRECT=/storage/shows:/mnt/Giant/Shows,…` writes new copies
+    straight to that drive, staging included, which saves the pooling's CPU. It goes back to the pool when
+    the drive isn't mounted, lacks room, or isn't one of the pool's folders.
+  - When the Pi is busy, a copy gives way to the containers (`pidownloads.slice`, weight 50).
   - Only after a successful copy and a size check does it tag the torrent `synced` on the seedbox.
   - It never copies onto the SD card: when a destination's drive or pool isn't mounted, the torrent
     waits and you get one Telegram message (`SEEDBOX_SD_GUARD=off` allows it).
@@ -1602,11 +1606,11 @@ Every app that serves something has a Docker health check, and every container r
 | kagent-db | `pg_isready` |
 | gluetun, Pi-hole | their image's own check |
 | socket-proxy-ro | Docker's `/_ping`, asked with wget |
-| Grafana, VictoriaMetrics, node-exporter, docker-stats, seedbox-exporter, uplink-exporter, status-page | their own HTTP check (`/api/health`, `/health`, `/`), asked with wget or Python |
+| Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter, status-page | their own HTTP check (`/api/health`, `/health`, `/`), asked with wget |
 | cloudflared | `tunnel ready`: healthy while at least one connection to Cloudflare is up (its image has no shell or curl) |
 | Kometa, watch sync | none: no server to ask |
 
-Checks run every 30 s and every 5 s while an app starts, and 3 failures in a row mean unhealthy.
+Checks run every 30 s (the monitoring containers: every 60 s) and every 5 s while an app starts, and 3 failures in a row mean unhealthy.
 `no-new-privileges` is off only for Pi-hole (FTL gets its network rights from file capabilities)
 and FlareSolverr (Chromium's sandbox helper). cloudflared also drops every Linux capability.
 
@@ -1695,7 +1699,11 @@ outside (through Cloudflare and the tunnel, `UPLINK_PUBLIC_URL`). When one hasn'
 (about 15 minutes, so a start after a power cut doesn't count), it sends a failure with what failed and
 Healthchecks.io alerts at once; the next run where both answer ends the alert.
 `HEALTHCHECKS_APP_CHECKS=off` goes back to "the Pi is on" only, `HEALTHCHECKS_FAIL_AFTER` changes the 3.
-Built light for a 4 GB Pi, about 250 MB in all:
+Built light for a 4 GB Pi, about 250 MB in all. Their Docker health checks run once a minute and use `wget`, never
+`python -c`: each check starts a new program, and Python had to compile its HTTP modules every time, which cost
+far more CPU than collecting the numbers (measured 2026-12-27). How often numbers are collected
+is a separate setting (`scrape.yml`), and the alerts depend on that one.
+
 
 | part | instead of | memory cap |
 |---|---|---|
