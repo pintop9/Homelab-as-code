@@ -102,6 +102,7 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `scripts/install-healthchecks-ping.sh` | Installs `healthchecks-ping.timer`, which runs `healthchecks-ping.sh` every 5 minutes: pings your Healthchecks.io check, so you hear when the Pi itself is down (URL from `scripts/gsbot/.env`); when Jellyfin hasn't answered on the Pi or from outside for 3 runs, it reports a failure instead |
 | `scripts/install-inotify-limits.sh` | Raises the inotify limits (`/etc/sysctl.d/90-media-inotify.conf`) so Jellyfin and Plex can watch every media folder. Restarts Jellyfin only when it started before the limits were raised, and not while it records or plays (the next run does it). Also a `/steps` row. |
 | `scripts/install-fast-boot.sh` | A faster start after a power cut: Docker no longer waits for the media drives (they are automounts, so an app that opens one too early waits for it), Plex and Jellyfin get the CPU before the background apps until they are ready (`scripts/boot/boot_priority.py`), and what was running is saved whenever Docker stops (`scripts/boot/docker-stopped.sh`). Counts from the next start. Run from `/steps` (`pi-fast-boot`); `--status` shows how long each app took last time, `--remove` undoes it. Logs: `/var/log/pi-boot`. |
+| `scripts/install-docker-live-restore.sh` | Turns on Docker's `live-restore` (in `/etc/docker/daemon.json`, other settings kept) so the containers, Pi-hole included, keep running while Docker itself is down or restarting. Docker reloads, nothing is restarted. Run from `/steps` (`pi-docker-live-restore`); `--status` shows the setting, `--remove` turns it off. |
 | `scripts/install-swap.sh` | Doubles the Pi's compressed swap (zram) to 4 GB: a drop-in in `/etc/rpi/swap.conf.d/` for every boot, plus one more zram device right away, without a reboot. Run from the bot's `/steps` (`pi-swap`); `--status` shows the size, `--remove` goes back to the default at the next reboot. |
 | `pc/auto-update.sh` | The PC's auto-update (Omarchy and WSL): fast-forwards its repos to `main` every 5 minutes (timer from `pc/install-auto-update.sh`) |
 | `pc/auto-update.ps1` | The same for a repo Windows uses itself: fast-forwards it every 5 minutes (Task Scheduler task from `pc/install-auto-update.ps1`) |
@@ -280,7 +281,7 @@ flowchart LR
   place against the home IP, and whether qBittorrent is really behind it. Changing location
   rewrites `SERVER_COUNTRIES` / `SERVER_CITIES` in `vpn.env` and runs `docker compose up -d`; if
   the VPN doesn't come back within `VPN_WAIT` (120 s), the old location is put back.
-- **The guard job** (`vpn.guard_job`, every `VPN_GUARD_INTERVAL` = 300 s) alerts once when the VPN
+- **The guard job** (`vpn.guard_job`, every `VPN_GUARD_INTERVAL` = 300 s) alerts once per kind of problem when the VPN
   is down or qBittorrent lost it (after two checks in a row, since restarts are normal), at once
   if the VPN IP equals the home IP, and again when it's back. Before alerting it fixes the usual
   case: with the VPN healthy, a stopped or detached Jackett / qBittorrent / FlareSolverr is
