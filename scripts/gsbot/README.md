@@ -268,14 +268,15 @@ These have defaults but should usually be set explicitly in real deployments:
 | `DL_META_RESCUE_SECONDS` | `45` — on "fetching metadata" this long → add extra trackers + re-announce |
 | `DL_META_STUCK_SECONDS` | `180` — still no metadata → flagged ⚠️ with a **remove & pick another** button |
 | `DL_TRACK_INTERVAL` / `DL_TRACK_MAX_SECONDS` | `5` / `600` — live tracker refresh rate / how long it watches |
-| `DL_BLOCK_WORDS` | empty |
-| `DL_ADULT_BLOCK_WORDS` | `porn,xxx,onlyfans,brazzers,blowjob,hardcore,camgirl,nsfw` |
 | `DL_MIN_SEEDERS` | `10` |
 | `JACKETT_MAX_PARALLEL` | `12` — max concurrent Jackett requests (indexers are searched in parallel) |
 | `DL_HEARTBEAT_SECONDS` | `3` — how often the `/dl` "Searching…" message refreshes |
 | `DL_SEARCH_MAX_WAIT` | `JACKETT_TIMEOUT + 15` — hard cap on a `/dl` search before showing what was found |
 | `TVMAZE_URL` | `https://api.tvmaze.com` — season lookup for shows (free, no key) |
 | `TVMAZE_TIMEOUT` | `10` |
+
+`/dl`, and the watch list's Hunt, never show a result a site filed as adult (Torznab categories 6000-6999).
+Words in a title hide nothing.
 
 ### Downloads view (optional)
 
@@ -464,8 +465,9 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     or **🌱 Seed only** (it stays on the seedbox to seed, category `seed`, never copied to the Pi). In
     🏹 Hunt, 🌱 Seed only is the first button. Seed-only grabs, public ones too, keep seeding and leave
     the seedbox by the PrivTracker clean-up rules minus the Pi copy (`SEEDBOX_DELETE_DRY_RUN` still
-    applies). Automatic grabs (followed shows, the AI pick's auto-send, Sonarr/Radarr) don't ask: they
-    copy. `DL_ASK_COPY=off` turns the question off.
+    applies). Automatic grabs (followed shows, Sonarr/Radarr) don't ask: they copy. 🧠 AI pick's
+    auto-send (also from `/discover` and `/tonight`) asks the same question first, on the results message.
+    `DL_ASK_COPY=off` turns the question off.
     The question also says where the copy goes and why (**📂 Goes to: 📺 Shows**, "season or episode in
     the name"). **🔄 Wrong, it's a 🎬 Movie** switches it on the spot, before anything is sent; with several
     picks for different folders, each line shows its own.
@@ -1349,7 +1351,8 @@ In episode view it picks one per episode. Its rules:
 4. more seeders wins among similar ones
 
 It explains why, and sends the pick to qBittorrent right away, with the usual live
-tracking on the results message. Results with no seeders aren't offered to it. If the PC
+tracking on the results message (with `QBIT_SEEDBOX=on` it first asks **Copy to the Pi, or seed
+only?**, as 📥 Download does). Results with no seeders aren't offered to it. If the PC
 is off, Claude picks instead (paid; see section 10). If no AI answers (or the answer is
 unusable), the release with the best 🎯 My system score and enough seeders is downloaded
 instead, and the message says so. If the AI finds no good match, nothing is downloaded and
@@ -2230,7 +2233,9 @@ the first piece arrives the file is empty data with a video name.
 `/clean` (📺 Watch → 🧹 Clean-up) finds duplicate videos, junk files, site tags in file and folder names
 (`www.UIndex.com - …`), shows split across more than one folder and public torrents on the seedbox, and
 shows PrivTracker stats. You see each list first; nothing changes until you tap **Yes, delete**,
-**Yes, rename** or **Yes, join**. One exception: a file Sonarr or
+**Yes, rename** or **Yes, join**. A Yes acts only on what its own question listed, once: after
+🔄 Refresh or 🔄 Look again an older question's Yes (or 🔁) changes nothing and asks you to run the check
+again. One exception: a file Sonarr or
 Radarr has just imported loses its site tag on its own, a minute or so after the import. `/clean` lists the
 latest clean-ups, from either way, under **🕘 Recent clean-ups**.
 
@@ -2490,3 +2495,9 @@ another list path.
   still waiting to be sent. `UPLINK_WATCH=off` stops the background check.
 
 </details>
+
+## Jellyfin at night: movies' end credits, and the TV guide
+
+No commands. `creditscan.py` runs Intro Skipper's scan for movies' end credits between 01:00 and 07:00
+(`CREDITS_SCAN_HOURS`) while nobody watches: unwatched movies first, then the rest; `CREDITS_SCAN=off` stops it.
+`tvguide.py` rewrites Jellyfin's TV guide file twice a day (`livetv/guide.py`).

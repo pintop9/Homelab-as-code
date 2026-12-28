@@ -421,7 +421,7 @@ and auto-deploy tells you on Telegram.
   doesn't connect within 2 minutes, the old one is put back automatically.
 - **🔄 Reconnect:** a fresh connection in the same place, for when it's slow.
 - **Guard (every 5 min):** it tells you if the VPN is down, if qBittorrent lost its link to it, or if the VPN IP
-  ever matches your home IP. A leak alerts at once; everything else alerts after two checks, plus a message when it's fixed.
+  ever matches your home IP. A leak alerts at once; everything else alerts after two checks. Each kind of problem is told once, a new kind is told even while another is open, and a failed send is tried again. Plus a message when it's fixed.
   It also fixes the common case itself: if the VPN is fine but Jackett, qBittorrent or FlareSolverr is stopped or still
   on an old VPN connection (Sonarr then says *Connection refused (gluetun:9117)*), it recreates them onto the VPN
   without a message. Only if one breaks again within 30 minutes are you told (`VPN_HEAL=0` turns the fix off).
@@ -656,7 +656,9 @@ By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/
 - **Germany only:** some channels may be blocked outside Germany. The Pi fetches them over the home connection
   (Jellyfin isn't behind the VPN).
 - **TV guide:** the setup also adds what's on now and next, about three days ahead, from a public guide feed
-  (`GUIDE_URL` in `livetv/setup.py`). Jellyfin downloads it itself once a day. Each channel's `tvg-id` in
+  (`FEED_URL` in `livetv/guide.py`). The feed's picture links don't load, so `guide.py` keeps our channels'
+  programmes, gives each one a picture of its channel's logo and writes `guide.xml` into Jellyfin's config; the bot
+  rewrites it twice a day. A recording without a picture gets one from the video. Each channel's `tvg-id` in
   `livetv/germany.m3u` is that feed's id for the channel, which is how Jellyfin matches them: a channel with
   the wrong id shows no programmes. `LIVETV_GUIDE_URL=none` in `.env` leaves the guide out. By hand: Dashboard →
   **Live TV** → **+** next to TV Guide Data Providers → **XMLTV** → the feed's address.
@@ -1952,7 +1954,7 @@ One script turns a fresh SD card into a working Pi: packages, drives, Docker, fi
 7. Create a `docker-compose.yml` only if none exists (never overwrites)
 8. Pull the images in `DOCKER_IMAGES`
 9. Start the containers (`docker compose up -d --remove-orphans`)
-10. Basic hardening: UFW firewall (deny in, allow SSH, web and service ports) and fail2ban; then a Python venv in `/home/<user>/venv` (alias `activate-venv`). Also raises the inotify watch limit so Plex and Jellyfin notice new files (on a Pi that is already set up: `sudo bash scripts/install-inotify-limits.sh`, or the bot's `/steps`). For a faster start after a power cut, `sudo bash scripts/install-fast-boot.sh` (or `/steps` → `pi-fast-boot`)
+10. Basic hardening: UFW firewall (deny in, allow SSH, web and service ports) and fail2ban; then a Python venv in `/home/<user>/venv` (alias `activate-venv`). Also raises the inotify watch limit so Plex and Jellyfin notice new files (on a Pi that is already set up: `sudo bash scripts/install-inotify-limits.sh`, or the bot's `/steps`). For a faster start after a power cut, `sudo bash scripts/install-fast-boot.sh` (or `/steps` → `pi-fast-boot`). To keep the containers, and with them the house's DNS, running while Docker itself is down or restarting, `/steps` → `pi-docker-live-restore`
 11. Install the weekly maintenance cron job, then write Samba's `smb.conf`
 12. Enable SSH, avahi, Samba and fail2ban
 13. Print a final report
@@ -2085,7 +2087,7 @@ Where everything lives in the repo.
 │                                npu-agent/ (small standby on the laptop's NPU)
 ├── cloudflared/              ← tunnel.env.example (Cloudflare Tunnel token for Jellyfin from anywhere)
 ├── watchsync/                ← setup.sh + watchsync.env.example: watch progress Jellyfin ⇄ Plex
-├── livetv/                   ← free German channels for Jellyfin Live TV: germany.m3u + setup.py
+├── livetv/                   ← free German channels for Jellyfin Live TV: germany.m3u + setup.py + guide.py (TV guide with pictures)
 ├── jellyfin/                 ← Jellyfin's look: theme.css + apply-theme.py (on, --check, --undo)
 ├── qbittorrent/              ← VPN + qBittorrent files: vpn.env (git-ignored), vpn.env.example, start-up script (also Sonarr, Radarr, Bazarr)
 ├── config/kometa/            ← Kometa config template (real config.yml is not in git)
