@@ -29,7 +29,7 @@ The same groups as `/menu` (from `SECTIONS` in `menu.py`):
 | Group | Commands |
 |---|---|
 | ⬇️ Get media | `/dl` search and download · `/ab` audiobook · `/magnet` · `/discover` · `/tonight` · `/plexwl` · `/downloads` · `/rename` · `/trackers` · `/freeleech` · `/hunt` · `/ratio` · `/trtest` |
-| 📺 Watch | `/watchlist` · `/follow` · `/unfollow` · `/checknow` · `/stream` · `/mediacheck` · `/watchsync` · `/librarysort` · `/brokenfiles` · `/clean` · `/avprofile` · `/avsetup` |
+| 📺 Watch | `/watchlist` · `/follow` · `/unfollow` · `/checknow` · `/stream` · `/tvsubs` · `/mediacheck` · `/watchsync` · `/librarysort` · `/brokenfiles` · `/clean` · `/avprofile` · `/avsetup` |
 | 🛡 VPN & network | `/vpn` status, country, reconnect · `/dns` Pi-hole · `/speedtest` · `/speedtest device` · `/speedtest seedbox` |
 | 🍓 Pi health | `/status` · `/docker` (`/logs`) · `/diag` · `/fix` · `/top` · `/whatsnew` · `/updates` · `/schedule` · `/keys` · `/apilogs` · `/ghr` · `/uplink` · `/whatsapp` · `/features` · `/steps` · typed only: `/services` · `/mounts` · `/temps` |
 | 🤖 Local AI & Hermes | `/ai` local AI · `/hermes` IT agent · `/pc` · `/exit` |
@@ -2501,3 +2501,27 @@ another list path.
 No commands. `creditscan.py` runs Intro Skipper's scan for movies' end credits between 01:00 and 07:00
 (`CREDITS_SCAN_HOURS`) while nobody watches: unwatched movies first, then the rest; `CREDITS_SCAN=off` stops it.
 `tvguide.py` rewrites Jellyfin's TV guide file twice a day (`livetv/guide.py`).
+
+## English subtitles for new recordings
+
+`/tvsubs` (📺 Watch → 🔤 TV subtitles) lists the shows Jellyfin records as a series; a one-off recording doesn't count.
+Tap a show to turn its English subtitles on or off, see which recordings have them, or make one now (▶️; tap again to
+take it out of the line). Survivor and Shark Tank start on, any other show off.
+
+When Jellyfin finishes recording a show that is on, `recsubs.py` sends the file to the PC, which finds the ad breaks,
+reads the German off the picture and translates it. The `.en.ass` lands next to the recording and you get one message.
+The recording itself isn't touched. An episode takes an hour or two and uses the PC's Claude sign-in (a few hundred
+requests). When the PC is off or Claude is at its limit it waits and goes on later. Left alone: what was recorded before
+the show was switched on, pieces under 20 minutes, and reruns of an episode that has subtitles. `RECSUBS=off` stops it. `RECSUBS_HOST` (the PC's name in `~/.ssh/config`, default `omarchy`), `RECSUBS_DIR` (default `/mnt/Giant/Recordings`) and `RECSUBS_MIN_MINUTES` (default `20`) are in `.env.example`.
+
+- **Checked by itself.** Every finished file is gone over with plain code: missing lines, German showing beside the
+  black box, lines too long for their time, overlaps, lines inside ad breaks. What can be put right is; the rest is one
+  short 🔎 line in the message.
+- **It learns.** After an episode one request asks what the show's guide should remember: new people, nicknames, terms,
+  alliances. The next episode uses it. These notes are in `~/.local/state/recsubs/notes/` on the Pi, not in the repo, each
+  with the air time of its episode: an earlier episode never gets a later one's notes. A rerun counts
+  as its first airing when that was recorded too; otherwise it uses and adds none.
+- **An empty recording.** A channel can block a show on the internet and send a "not available" card instead (Channel 13 does
+  that with Survivor's first airing at 21:15, not with its daytime reruns). The bot says so once, and the rerun gets the subtitles.
+- **A show of its own.** A show that isn't in `shows.json` uses the general guide. To give it a good one, use the
+  `add-subtitled-show` skill (`.claude/skills/`).

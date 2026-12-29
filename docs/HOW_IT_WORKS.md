@@ -394,7 +394,7 @@ The `/menu` buttons and Telegram's "/" list both come from `SECTIONS` in `menu.p
 | Area | Commands | Module |
 |---|---|---|
 | Download | `/dl`, `/ab`, `/magnet`, `/discover`, `/tonight`, `/plexwl`, `/downloads`, `/rename`, `/trackers`, `/freeleech`, `/hunt`, `/trtest` | `torrent2`, `hunt`, `magnet`, `discover`, `tonight`, `arr_watchlist`, `downloads_view`, `renamer`, `trackers` |
-| Watch | `/watchlist`, `/follow`, `/unfollow`, `/checknow`, `/stream`, `/mediacheck`, `/watchsync`, `/librarysort`, `/brokenfiles`, `/clean`, `/avprofile`, `/avsetup` | `watchlist`, `streamguard`, `mediamounts`, `watchsync_now`, `library_sort`, `brokenfiles`, `cleanup`, `media_profile`, `av_interview` |
+| Watch | `/watchlist`, `/follow`, `/unfollow`, `/checknow`, `/stream`, `/tvsubs`, `/mediacheck`, `/watchsync`, `/librarysort`, `/brokenfiles`, `/clean`, `/avprofile`, `/avsetup` | `watchlist`, `streamguard`, `recsubs`, `mediamounts`, `watchsync_now`, `library_sort`, `brokenfiles`, `cleanup`, `media_profile`, `av_interview` |
 | VPN | `/vpn` | `vpn` |
 | Pi health | `/status`, `/services`, `/diag`, `/mounts`, `/top`, `/temps`, `/fix`, `/whatsnew`, `/updates`, `/ghr`, `/uplink`, `/whatsapp`, `/features` | `gsbot2`, `autodiag`, `fixer`, `deploynews`, `updates_view`, `ghrunners`, `uplink`, `whatsapp_watch`, `features` |
 | AI | `/ai`, `/pc`, `/hermes`, `/exit`, `/claude`, `/btw`, `/codex`, `/usage`, `/keys`, `/apilogs` | `local_ai`, `pcpower`, `hermes`, `ai_mode`, `claude_chat`, `codex_chat`, `ai_usage`, `keys_view`, `api_log` |
