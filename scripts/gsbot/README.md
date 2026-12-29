@@ -1064,7 +1064,7 @@ the bot, never in a group.
 
 `autodiag.py` checks every minute that:
 - every drive and mergerfs pool in `/etc/fstab` is mounted and answering
-- every container with a restart policy is running and not crash-looping
+- every container with a restart policy is running and not crash-looping (except the ones the backup line stopped on the phone's hotspot, which start again by themselves)
 
 When something breaks, you get one message with the **likely cause**, what it
 checked, and buttons. Examples:

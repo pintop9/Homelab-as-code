@@ -948,6 +948,57 @@ reported on Telegram. `SEEDBOX_UNPACK=off` turns it off; `SEEDBOX_UNPACK_TIMEOUT
 
 </details>
 
+### 📶 Backup line: the phone's hotspot when the home internet is down
+
+When the home line stops answering for about a minute, the Pi joins your phone's Wi-Fi hotspot
+(left on) and you get a Telegram message. The bot, merging PRs and deploys keep working. When the
+home line has answered for about two minutes, the Pi leaves the hotspot and tells you how long it
+lasted and how much phone data it used. Ethernet is never touched, so the LAN (Pi-hole, SSH, Plex
+and Jellyfin at home) keeps working the whole time, and Wi-Fi stays off while Ethernet works.
+
+<details>
+<summary><b>Set it up, what pauses, how it works</b></summary>
+
+**Set up (once, on the Pi):**
+```
+cp scripts/backup-uplink/hotspot.env.example scripts/backup-uplink/hotspot.env
+nano scripts/backup-uplink/hotspot.env        # HOTSPOT_SSID and HOTSPOT_PASSWORD
+sudo bash scripts/install-backup-uplink.sh    # or tap Run on the bot's card after the merge
+rm scripts/backup-uplink/hotspot.env          # NetworkManager keeps them, root-only
+```
+The installer writes the NetworkManager profile `pi-backup-hotspot` (autoconnect off: only the
+service brings it up), tries it once for a few seconds without moving the Pi's default route, and
+installs the service `pi-backup-uplink`. Run it again in a terminal with no `hotspot.env` to be asked
+for the details instead. Undo: `sudo bash scripts/install-backup-uplink.sh --remove`.
+
+**Paused on the hotspot, started again afterwards** (only what was running):
+
+| What | Why |
+|---|---|
+| `seedbox-watch`, `seedbox-sync.timer`, `seedbox-sync` | no copies from the seedbox on phone data (downloading on the seedbox itself goes on) |
+| cloudflared | no Jellyfin from outside (streams are gigabytes) |
+| Kometa, Watchtower | no artwork or image downloads |
+| the weekly maintenance | skips that week's run (apt and image downloads) |
+
+The bot, the deploy webhook, the Pi's CI runner and Pi-hole keep running. The bot's auto-diagnose
+and the health check-up know these containers are paused on purpose. Change the lists with
+`BACKUP_PAUSE_UNITS` and `BACKUP_PAUSE_CONTAINERS` in `/etc/default/pi-backup-uplink` (root-owned,
+optional), then `sudo systemctl restart pi-backup-uplink`.
+
+**How it decides:** every 20 s (`BACKUP_CHECK_SECONDS`) it pings 1.1.1.1, 8.8.8.8 and 9.9.9.9
+(`BACKUP_TARGETS`) out of the Ethernet port only, so it knows when the home line is back even while
+the Pi is on the hotspot. 3 misses in a row (`BACKUP_FAIL_ROUNDS`) move it to the hotspot, 6 answers
+in a row (`BACKUP_OK_ROUNDS`) move it back. The hotspot connects with its routes ranked below
+Ethernet's (metric 1000 against 100), so Ethernet keeps every route while its addresses are checked;
+only then does it take the default route (metric 50). The LAN keeps its own route on Ethernet
+throughout. A hotspot whose addresses overlap the home network's would take the LAN's traffic, so
+it is brought down again before it ranks above Ethernet, and tried again after 30 minutes. After a reboot during an outage it pauses again and reconnects.
+
+Status: `python3 scripts/backup-uplink/backup_uplink.py --status` · log: `journalctl -u pi-backup-uplink -n 40`
+(state in `/var/lib/pi-backup-uplink/state.json`).
+
+</details>
+
 
 ## 🔧 Running it
 
@@ -1787,7 +1838,7 @@ One page anyone can open, with no login: is the Pi up, how busy and how warm it 
 
 ### 📅 Weekly maintenance and safe updates
 
-Every Sunday at 03:00 the Pi upgrades packages, updates images, prunes Docker (old images, build cache), checks drives and frees space on the SD card (old logs into an archive, caches, the journal). The containers are updated by the **rolling update**: `scripts/safe-update.sh` updates them one at a time, checks each and rolls a broken one back. To go back to updating all at once, put `SAFE_UPDATE=no` in `/etc/default/pi-weekly-maintenance`.
+Every Sunday at 03:00 the Pi upgrades packages, updates images, prunes Docker (old images, build cache), checks drives and frees space on the SD card (old logs into an archive, caches, the journal). The containers are updated by the **rolling update**: `scripts/safe-update.sh` updates them one at a time, checks each and rolls a broken one back. To go back to updating all at once, put `SAFE_UPDATE=no` in `/etc/default/pi-weekly-maintenance`. While the Pi is on the phone's hotspot ([backup line](#-backup-line-the-phones-hotspot-when-the-home-internet-is-down)) the run is skipped (`BACKUP_UPLINK_CHECK=off` runs it anyway).
 
 <details>
 <summary><b>The cron job and safe updates</b></summary>
@@ -2100,6 +2151,7 @@ Where everything lives in the repo.
 │   ├── perf-snapshot.sh      ← measure CPU/load/temperature before and after a change
 │   ├── move-hidden-folders.py ← one-time move of download folders out of the libraries
 │   ├── seedbox/              ← seedbox sync: copies finished downloads home (systemd timer)
+│   ├── backup-uplink/        ← backup line: the phone's hotspot only while the home line is down
 │   ├── ci/                   ← the Pi's PR test runner and the Pi-hole test
 │   └── gsbot/                ← Telegram bot: downloads, alerts, /fix, /claude (see its README)
 ├── docs/HOW_IT_WORKS.md      ← start here: how the whole system works (services, VPN, auto-update, self-healing)
