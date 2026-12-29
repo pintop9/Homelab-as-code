@@ -14,6 +14,9 @@ A Raspberry Pi home media server kept as code:
   holds `fix-plex-mergerfs.sh`.
   `scripts/safe-update.sh` updates containers one at a time with checks and rollback (state in
   `/opt/logs/safe-update/*.json`); the weekly script uses it by default (asks when run by hand, default yes; `SAFE_UPDATE=no` goes back to the old update).
+  `scripts/backup-uplink/backup_uplink.py` (service pi-backup-uplink, root, from `scripts/install-backup-uplink.sh`) moves the
+  Pi to a phone hotspot only after the home line fails (pings out of the Ethernet port) and pauses the heavy jobs meanwhile;
+  it never touches Ethernet, and the hotspot profile never autoconnects. Its `state.json` names what it paused.
 - Start-up: `scripts/install-fast-boot.sh` (root, `/steps` row `pi-fast-boot`) lets Docker start before the media drives and gives
   Plex and Jellyfin the CPU first (`scripts/boot/`, copied to `/usr/local/lib/pi-boot`; start times in `/var/log/pi-boot`).
 - Roles: each machine runs one or more roles (`scripts/roles.sh`, chosen with `./install.sh`, stored as
