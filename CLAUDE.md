@@ -53,7 +53,7 @@ A Raspberry Pi home media server kept as code:
   `_WRITE_OK` in `picc/pihole.py` to allow-type domains or lists.
   Tests: `python3 -m unittest discover -s picc/tests -t .` (CI: `.github/workflows/picc-check.yml`).
 
-- Skills live in the repo-root `.claude/skills/` only (`pi-doctor`, `run-gsbot`, `run-picc`): a skill in a
+- Skills live in the repo-root `.claude/skills/` only (`pi-doctor`, `run-gsbot`, `run-picc`, `add-subtitled-show`): a skill in a
   subfolder's `.claude/` is not listed in sessions started at the repo root.
 
 ## Times
