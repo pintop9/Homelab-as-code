@@ -74,7 +74,7 @@ and never print their contents:
 - `config/kometa/config.yml`
 - `qbittorrent/vpn.env` (VPN private key / password; template `qbittorrent/vpn.env.example`)
 - `cloudflared/tunnel.env` (Cloudflare Tunnel token for Jellyfin from anywhere; template `cloudflared/tunnel.env.example`)
-- `watchsync/watchsync.env` (Plex token + Jellyfin API key for watch sync; written by `watchsync/setup.sh`, template `watchsync/watchsync.env.example`)
+- `watchsync/watchsync.env` (Plex token + Jellyfin API key, or a token of the synced user after `watchsync/setup.sh --user-token`; written by `watchsync/setup.sh`, template `watchsync/watchsync.env.example`)
 - `scripts/offsite/offsite.env` (offsite box qBittorrent password + SSH details; template `offsite.env.example`)
 - bot state: `scripts/gsbot/*.json` (subscribers, alerts, snapshots, `claude_sessions.json`, `codex_sessions.json`, `ai_usage.json`, `alert_history.json`)
 - Plex/Kometa cache under `config/`

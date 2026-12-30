@@ -29,7 +29,7 @@ flowchart TB
         end
 
         subgraph PAD["💻 NpuLaptop laptop<br/>Windows + WSL 2"]
-            npu["NPU agent (standby Hermes)<br/>Phi-4-mini on OVMS"]
+            pad_ci["WSL 2<br/>CI runners pad-ci"]
         end
 
         mini["🖥️ Mini PC · planned<br/>Debian 13 · i5 Quick Sync<br/>media-server + downloader roles"]
@@ -64,7 +64,7 @@ flowchart TB
 |---|---|---|---|
 | 🍓 Raspberry Pi | Pi 4, SD card + USB drives | Raspberry Pi OS Trixie (Debian 13), ARM64 | always on: media stack, DNS, bot, deploys, CI |
 | 💻 GamingPC | Gaming laptop, RTX 4060 (8 GB) | Windows (WSL 2 Debian) and Omarchy, dual boot | GPU: Ollama, Hermes, game streaming, CI |
-| 💻 NpuLaptop | laptop with an NPU | Windows + WSL 2 | standby Hermes when GamingPC is off |
+| 💻 NpuLaptop | laptop with an NPU | Windows + WSL 2 | CI: the `scripts` check while it's online |
 | 🖥️ Mini PC *(planned)* | i5 with Quick Sync, 2-bay enclosure | Debian 13 server | media apps and drives, once moved off the Pi |
 | 🎮 Handheld | Anbernic RG40XX H *(model not in the repo)* | *(not in the repo)* | Moonlight client, pc-remote jobs, game save backups to the Pi |
 | ☁️ Offsite box | a managed offsite box | managed | downloads and seeds private-indexer torrents |
@@ -189,7 +189,7 @@ flowchart TB
 
 ## 💻 NpuLaptop (the NPU laptop)
 
-A small standby Hermes for when GamingPC is off.
+Runs the `scripts` check while it's online, so the Pi doesn't have to.
 
 <details>
 <summary><b>▸ Details</b></summary>
@@ -197,10 +197,8 @@ A small standby Hermes for when GamingPC is off.
 | Layer | What |
 |---|---|
 | Hardware | laptop with an NPU |
-| OS | Windows + WSL 2 (Debian), set up by `hermes\wsl\install.ps1 -NpuAgent` |
-| Apps | OVMS serving Phi-4-mini (int4) on the NPU; minikube + kagent with one agent, `npu-agent` (10 tools), controller at 0 replicas until needed |
-| Reach | local only (A2A on WSL's localhost); OVMS :8765 also from the Pi, for the bot's daily backup check |
-| CI | optional `pad-ci` runners (`hermes/ci/install-ci-runner.sh --pad`) for the `scripts` check while online |
+| OS | Windows + WSL 2 (Debian) |
+| CI | `pad-ci` runners (`hermes/ci/install-ci-runner.sh --pad`) for the `scripts` check while online |
 
 </details>
 
@@ -270,7 +268,6 @@ flowchart LR
     her -- "SSH tools, ✅ before changes" --> pi["the Pi"]
     her -- "issues" --> gh["GitHub"]
     her --- db[("kagent-db on the Pi<br/>shared memory")]
-    npu["NPU agent on NpuLaptop"] -. "standby, same memory" .- db
 ```
 
 </details>

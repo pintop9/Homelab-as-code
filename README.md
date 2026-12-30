@@ -130,7 +130,6 @@ used when no compose file exists yet.
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Deploy, verify and recover the Pi |
 | [scripts/gsbot/README.md](scripts/gsbot/README.md) | The Telegram bot: every command |
 | [hermes/README.md](hermes/README.md) | Hermes, the IT agent |
-| [hermes/npu-agent/README.md](hermes/npu-agent/README.md) | Hermes's small standby on the laptop NPU |
 | [picc/README.md](picc/README.md) | picc, the terminal dashboard |
 | [whatsapp-bot/README.md](whatsapp-bot/README.md) | The WhatsApp translator bot (English ↔ another language) |
 | [helm/pi-stack/README.md](helm/pi-stack/README.md) | The stack on Kubernetes |
@@ -319,24 +318,34 @@ and the new-video scan look at the mini PC).
 | Pi | `agent`, `dns`, `ai-memory`, `monitoring` |
 
 1. **Mini PC:** Debian 13 (server, no desktop), a fixed address in the router (e.g. `192.168.1.4`),
-   `sudo apt install git openssh-server mergerfs`.
-2. **Drives:** stop the media containers on the Pi (`docker compose stop`), put the drives in the
-   2-bay enclosure on the mini PC. Nothing is formatted or copied: copy the drive lines of the Pi's
-   `/etc/fstab` (the UUIDs and the mergerfs pools) to the mini PC's `/etc/fstab`, create the same
-   mount folders, `sudo mount -a`. Check: `ls /storage/shows /storage/movies /mnt/HDD/appdata`.
-3. **Repo + roles on the mini PC:**
+   `sudo apt install git mergerfs`. In Debian's installer leave root's password empty, so your user gets `sudo`,
+   and tick "SSH server" and "standard system utilities".
+2. **Drives:** only after Debian is installed on the mini PC's own drive. Stop the media containers on the Pi
+   (`docker compose stop`), unmount the drives, then put an NVMe stick into each free M.2 slot of the mini PC and every
+   other drive on its USB. Nothing is formatted or copied: copy the drive lines of the Pi's `/etc/fstab` (the UUIDs and the
+   mergerfs pools) to the mini PC's `/etc/fstab`, create the same mount folders, `sudo mount -a`. Check: `ls /storage/shows /storage/movies /mnt/HDD/appdata`.
+3. **Repo + roles on the mini PC.** The repo is private, so give the PC its own read-only key first:
    ```bash
-   git clone https://github.com/your-github-user/homelab-as-code.git ~/homelab-as-code && cd ~/homelab-as-code
-   ./install.sh --roles media-server,downloader     # asks for the VPN key, starts everything
-   sudo usermod -aG docker $USER                    # then log out and in
+   ssh-keygen -t ed25519 -N '' -f ~/.ssh/github_deploy
+   printf 'Host github.com\n  IdentityFile ~/.ssh/github_deploy\n' >> ~/.ssh/config
+   cat ~/.ssh/github_deploy.pub     # GitHub → the repo → Settings → Deploy keys → Add (no write access)
+   git clone git@github.com:your-github-user/homelab-as-code.git ~/homelab-as-code && cd ~/homelab-as-code
+   ./install.sh --roles media-server,downloader     # installs Docker, then asks you to log out and in
+   ./install.sh --roles media-server,downloader     # again after that: asks for the VPN key, starts everything
    ```
    Copy `cloudflared/tunnel.env` and `config/kometa/config.yml` from the Pi if you use them.
-4. **Hardware transcoding** (the i5's Quick Sync), on the mini PC: get the host's render group id
-   with `getent group render | cut -d: -f3`, then run:
-   `cp media/docker-compose.quicksync.yml docker-compose.override.yml && RENDER_GID=$(getent group render | cut -d: -f3) docker compose up -d plex jellyfin`.
-   The override adds that group to both containers so their PUID/PGID can open `/dev/dri/renderD128`;
-   then switch Quick Sync on in Jellyfin / Plex (steps in that file).
-5. **The Pi lets go of the media roles:** `./install.sh` on the Pi, untick media-server, downloader
+   The installer also makes the shared folders (`/storage/shows`, `/mnt/HDD/downloads`, …) for user 1000 when
+   they're missing: Docker would make them as root, and Sonarr, Radarr and qBittorrent couldn't write there.
+   The downloader role starts qBittorrent too. If the offsite box does all the downloading, keep it off: add `qbittorrent:`
+   with `scale: 0` under `services:` in the mini PC's `docker-compose.override.yml`, then `docker compose up -d`.
+4. **Hardware transcoding** (the i5's Quick Sync): `./install.sh` sets it up when it finds an Intel GPU. It copies
+   `media/docker-compose.quicksync.yml` to `docker-compose.override.yml` (which also raises the Pi-sized memory caps) and writes
+   `RENDER_GID`, the group that may open `/dev/dri/renderD128`, into `.env`. Leave that line there: every later
+   `docker compose` command needs it. Then switch Quick Sync on in Jellyfin / Plex (steps in that file).
+5. **Updates on the mini PC:** `sudo bash scripts/install-auto-update.sh`, once. It checks GitHub every 5 minutes and
+   deploys a merge like the Pi does; no webhook or tunnel needed there. It has no bot, so it sends no Telegram
+   messages: `journalctl -u pi-github-webhook -n 50` shows what it did.
+   Then **the Pi lets go of the media roles:** `./install.sh` on the Pi, untick media-server, downloader
    and vpn (their containers are removed; settings were on the drives, which moved).
 6. **Link the bot**, on the Pi: `bash scripts/link-media-pc.sh 192.168.1.4 <user>` (asks the mini
    PC's password once, shows its host key for you to confirm, points the bot's Plex / qBittorrent /
@@ -621,6 +630,11 @@ The first pass can take a few minutes on a big library; after that it only copie
   tells you what changed.
 - **More often or less often:** `echo WATCHSYNC_EVERY=900 >> .env && docker compose up -d watchsync`
   (seconds; 900 = every 15 minutes, uses a bit more CPU).
+- **Without the admin key:** `watchsync/setup.sh --user-token` gives `watchsync` a Jellyfin token of the synced user
+  instead of the API key, which can do everything. No password: the bot's key approves it through Quick Connect, and
+  the file changes only after the token has been tried. For one synced user who isn't a Jellyfin admin
+  (same name on Plex and Jellyfin: add it, `--user-token NAME`; other people then stop syncing). To revoke it:
+  Jellyfin → Dashboard → Devices → `watchsync`. Back to the key: `watchsync/setup.sh --admin-key`.
 - **New token / other user:** `watchsync/setup.sh --reset`.
 - **Ran `./install.sh` again?** Watch sync stays on as long as the media-server role does.
   If it ever isn't running, `watchsync/setup.sh` turns it back on and keeps your tokens.
@@ -658,8 +672,8 @@ By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/
 - **TV guide:** the setup also adds what's on now and next, about three days ahead, from a public guide feed
   (`FEED_URL` in `livetv/guide.py`). The feed's picture links don't load, so `guide.py` keeps our channels'
   programmes, gives each one a picture of its channel's logo and writes `guide.xml` into Jellyfin's config; the bot
-  rewrites it twice a day. A recording without a picture gets one from the video. Each channel's `tvg-id` in
-  `livetv/germany.m3u` is that feed's id for the channel, which is how Jellyfin matches them: a channel with
+  rewrites it twice a day and has Jellyfin read it right away. A recording without a picture gets one from the
+  video. Each channel's `tvg-id` in `livetv/germany.m3u` is that feed's id for the channel, which is how Jellyfin matches them: a channel with
   the wrong id shows no programmes. `LIVETV_GUIDE_URL=none` in `.env` leaves the guide out. By hand: Dashboard →
   **Live TV** → **+** next to TV Guide Data Providers → **XMLTV** → the feed's address.
 - **Recordings:** go to `/mnt/Giant/Recordings` (inside Jellyfin: `/recordings`), the one folder besides its
@@ -667,6 +681,11 @@ By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/
   (`LIVETV_RECORDINGS=none` leaves the setting alone). To record, your Jellyfin user needs "Allow Live TV
   recording management" (Dashboard → Users → the user). Recording copies the stream as it is, so it costs the
   Pi little; an hour is roughly 1–2 GB.
+  - **Reruns:** a series recording takes new episodes only. The guide marks a rerun in its title; `guide.py` turns
+    that into the mark Jellyfin understands. To record a show's reruns too, turn off "Record only new episodes" in that series'
+    settings in Jellyfin (Survivor needs that: Channel 13 blocks its first airing on the internet).
+  - **Deleting:** an admin can delete a recording in Jellyfin (⋮ → Delete media). For another user: Dashboard → Users → the user →
+    "Allow media deletion from" → only **Recordings**. The bot removes the English subtitles it made for it.
 - **Which channels work right now:** `python3 livetv/setup.py --check` (changes nothing).
 - **A channel stopped, or you want another one:** change its address in `livetv/germany.m3u` (look in iptv-org's
   list), merge, and run `python3 livetv/setup.py` again. A merge alone doesn't update Jellyfin's copy.
@@ -2134,8 +2153,7 @@ Where everything lives in the repo.
 ├── install.sh                ← choose this machine's ROLES (menu) and set them up
 ├── docker-compose.yml        ← the whole stack; each service belongs to a role (compose profile)
 ├── helm/pi-stack/            ← the same stack + roles as a Helm chart (Kubernetes), kept in sync by CI
-├── hermes/                   ← Hermes AI agent: install.sh (Linux), wsl/install.ps1 (Windows), terraform/,
-│                                npu-agent/ (small standby on the laptop's NPU)
+├── hermes/                   ← Hermes AI agent: install.sh (Linux), wsl/install.ps1 (Windows), terraform/
 ├── cloudflared/              ← tunnel.env.example (Cloudflare Tunnel token for Jellyfin from anywhere)
 ├── watchsync/                ← setup.sh + watchsync.env.example: watch progress Jellyfin ⇄ Plex
 ├── livetv/                   ← free German channels for Jellyfin Live TV: germany.m3u + setup.py + guide.py (TV guide with pictures)

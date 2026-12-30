@@ -305,6 +305,8 @@ The installer creates `/etc/gsbot-webhook.env`, configures the systemd unit, and
 `sudo systemctl restart gsbot` to the repository owner. Never copy the webhook secret into the
 repository or print it in an issue.
 
+On a machine without the `agent` role (the media PC) it sets up only the 5-minute check: no webhook, no secret.
+
 ## Root steps setup
 
 Once, after the merge that adds them:

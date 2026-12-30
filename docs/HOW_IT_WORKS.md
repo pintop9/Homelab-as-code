@@ -97,7 +97,7 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `docker-compose.yml` | Every container, grouped network / media / misc, with CPU and RAM limits and log caps |
 | `install.sh`, `scripts/roles.sh` | Pick this machine's roles; writes `PI_ROLES` and `COMPOSE_PROFILES` to `.env` |
 | `scripts/pi-deploy.sh` | The auto-update: fast-forward to `main`, apply what changed, report on Telegram |
-| `scripts/install-auto-update.sh` | Installs `pi-github-webhook.service`, which runs `pi-deploy.sh` on each merge (with a 5-minute fallback check) |
+| `scripts/install-auto-update.sh` | Installs `pi-github-webhook.service`, which runs `pi-deploy.sh` on each merge (with a 5-minute fallback check); without the `agent` role, only the check |
 | `scripts/install-ci-switch.sh` | Installs `pi-ci-switch.timer`, which runs `ci_switch.py` every 10 minutes: moves GitHub-runner checks to the PC, and Codex review to the Pi, while they're out; the scripts check to NpuLaptop while it's online, else to the PC (with the `secrets` and `lists` checks) |
 | `scripts/install-healthchecks-ping.sh` | Installs `healthchecks-ping.timer`, which runs `healthchecks-ping.sh` every 5 minutes: pings your Healthchecks.io check, so you hear when the Pi itself is down (URL from `scripts/gsbot/.env`); when Jellyfin hasn't answered on the Pi or from outside for 3 runs, it reports a failure instead |
 | `scripts/install-inotify-limits.sh` | Raises the inotify limits (`/etc/sysctl.d/90-media-inotify.conf`) so Jellyfin and Plex can watch every media folder. Restarts Jellyfin only when it started before the limits were raised, and not while it records or plays (the next run does it). Also a `/steps` row. |
@@ -117,7 +117,7 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `qbittorrent/` | `vpn.env` (git-ignored), its template, gluetun's server cache, the start-up script qBittorrent, Sonarr, Radarr and Bazarr share |
 | `config/kometa/` | Kometa's collections (`libraries.yml`) and the script that applies them to the live config |
 | `cloudflared/` | Template for the Cloudflare Tunnel token (Jellyfin from anywhere) |
-| `media/` | Extra compose file for Intel Quick Sync on a media PC |
+| `media/` | The media PC's extra compose file: Intel Quick Sync and bigger memory caps. `install.sh` puts it in place |
 | `helm/pi-stack/` | The same stack as a Helm chart; CI keeps it in sync with the compose file |
 | `hermes/` | The Hermes IT agent for the LAN PC (kagent manifests, SSH tool server, installers) |
 | `kagentdb/` | Postgres + pgvector setup for Hermes's memory |
@@ -369,7 +369,7 @@ The AI side (local LLM, Hermes, Claude) is explained in
    `torrent2`, `magnet`, `watchlist`, `fixer`, `deploynews`, `updates_view`, `media_profile`,
    `trackers`, `renamer`, `mediamounts`, `vpn`, `streamguard`, `claude_chat`, `codex_chat`,
    `ai_usage`, `api_log`, `keys_view`, `alerts_view`, `autodiag`, `ai_mode`, `local_ai`,
-   `hermes`, `backup_check`, `pcpower`, `ghrunners`, `uplink`, `features`, `ai_torrents`, `discover`, `trending`, `tonight`, `arr_watchlist`, `av_interview`.
+   `hermes`, `pcpower`, `ghrunners`, `uplink`, `features`, `ai_torrents`, `discover`, `trending`, `tonight`, `arr_watchlist`, `av_interview`.
 4. Adds the core commands that live in `gsbot2.py` itself: `/start`, `/menu`, `/help`,
    `/status`, `/services`, `/top`, `/temps`, `/downloads`, `/recent`, `/mounts`, `/alerts`,
    `/snooze`, then the generic button handler and the text handler.
