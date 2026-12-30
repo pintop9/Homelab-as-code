@@ -85,9 +85,9 @@ PAGE_SIZE        = int(_env("DL_MAX_RESULTS", "8"))
 MAX_TOTAL_RESULTS = int(_env("DL_MAX_TOTAL_RESULTS", "40"))
 # Hide low-health torrents from selection list (default: hide 0-seed results).
 DL_MIN_SEEDERS   = int(_env("DL_MIN_SEEDERS", "10"))
-# Private trackers logged in via /trackers (or the Jackett UI) are searched
+# Private indexers logged in via /trackers (or the Jackett UI) are searched
 # automatically on top of the indexers above. "off" disables that.
-DL_PRIVATE_TRACKERS = _env("DL_PRIVATE_TRACKERS", "on").lower() not in ("0", "off", "false", "no")
+DL_PRIVATE_INDEXERS = _env("DL_PRIVATE_INDEXERS", "on").lower() not in ("0", "off", "false", "no")
 # Audiobooks (/ab): Jackett categories + where qBittorrent saves them.
 AB_CATEGORIES = [c.strip() for c in _env("AB_CATEGORIES", "3030").split(",") if c.strip()]
 AB_MIN_SEEDERS = int(_env("AB_MIN_SEEDERS", "1"))
@@ -113,15 +113,15 @@ QBIT_SHOWS_PATH  = _env("QBIT_SHOWS_PATH", "/shows_downloads")
 QBIT_AUDIOBOOKS_PATH = _env("QBIT_AUDIOBOOKS_PATH", "/downloads/audiobooks")
 QBIT_PAUSED      = _env("QBIT_PAUSED", "false").lower() in ("1", "true", "yes")
 QBIT_TIMEOUT     = int(_env("QBIT_TIMEOUT", "20"))
-# QBIT_SEEDBOX=on: new downloads go to the seedbox's qBittorrent (login from scripts/seedbox/seedbox.env),
-# under the category sb-movies / sb-shows / sb-audiobooks / sb-other; the seedbox sync copies them home.
-QBIT_SEEDBOX     = _env("QBIT_SEEDBOX", "off").lower() in ("1", "on", "true", "yes")
-# With the seedbox on, every /dl or 🏹 Hunt grab asks first: copy it to the Pi, or only seed it on the
-# seedbox (category DL_SEED_CATEGORY, which must be in SEEDBOX_SEED_ONLY in seedbox.env).
+# QBIT_OFFSITE=on: new downloads go to the offsite box's qBittorrent (login from scripts/offsite/offsite.env),
+# under the category sb-movies / sb-shows / sb-audiobooks / sb-other; the offsite box sync copies them home.
+QBIT_OFFSITE     = _env("QBIT_OFFSITE", "off").lower() in ("1", "on", "true", "yes")
+# With the offsite box on, every /dl or 🏹 Hunt grab asks first: copy it to the Pi, or only seed it on the
+# offsite box (category DL_SEED_CATEGORY, which must be in OFFSITE_SEED_ONLY in offsite.env).
 # DL_ASK_COPY=off skips the question: /dl grabs copy, Hunt grabs only seed (as before).
 DL_ASK_COPY      = _env("DL_ASK_COPY", "on").lower() not in ("0", "off", "false", "no")
 DL_SEED_CATEGORY = _env("DL_SEED_CATEGORY", "seed") or "seed"
-SEEDBOX_ENV      = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "seedbox", "seedbox.env")
+OFFSITE_ENV      = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "offsite", "offsite.env")
 
 # Optional: keyword block-list for the title filter (comma-separated)
 DL_BLOCK_WORDS   = [w.strip().lower() for w in _env("DL_BLOCK_WORDS", "").split(",") if w.strip()]
@@ -488,7 +488,7 @@ def indexer_chain() -> list[str]:
     if not ids:
         return chain
     usable = [i for i in chain if i == "all" or i in ids]
-    if DL_PRIVATE_TRACKERS and "all" not in usable:
+    if DL_PRIVATE_INDEXERS and "all" not in usable:
         usable += sorted(i for i in _configured_cache.get("private") or () if i in ids and i not in usable)
     return usable or ["all"]
 
@@ -497,25 +497,25 @@ def is_private_indexer(ind: str) -> bool:
     return ind in (_configured_cache.get("private") or ())
 
 
-# How private trackers are named in result lists and download messages. Others use Jackett's title.
-PRIVATE_NAMES = {"privtracker": "PrivTracker", "booktracker": "BookTracker"}
+# How private indexers are named in result lists and download messages. Others use Jackett's title.
+PRIVATE_NAMES = {"privindex": "PrivIndex", "bookindex": "BookIndex"}
 
 
 def indexer_name(ind: str) -> str:
-    """Display name of a Jackett indexer id ("privtracker" -> "PrivTracker")."""
+    """Display name of a Jackett indexer id ("privindex" -> "PrivIndex")."""
     return PRIVATE_NAMES.get(ind) or (_configured_cache.get("titles") or {}).get(ind) or ind
 
 
 def source_name(r: dict) -> str:
-    """The private tracker a result comes from ("PrivTracker"), or "" for public results."""
+    """The private indexer a result comes from ("PrivIndex"), or "" for public results."""
     if not r.get("private"):
         return ""
     tid = (r.get("tracker_id") or "").lower()
-    return PRIVATE_NAMES.get(tid) or r.get("tracker") or indexer_name(tid) or "private tracker"
+    return PRIVATE_NAMES.get(tid) or r.get("tracker") or indexer_name(tid) or "private indexer"
 
 
 def source_badge(r: dict) -> str:
-    """HTML tag that marks a private-tracker result, e.g. "🔐 <b><u>PrivTracker</u></b>"."""
+    """HTML tag that marks a private-indexer result, e.g. "🔐 <b><u>PrivIndex</u></b>"."""
     name = source_name(r)
     return f"🔐 <b><u>{html.escape(name)}</u></b>" if name else ""
 
@@ -1029,11 +1029,11 @@ def _build_multipart(fields: list[tuple[str, str]], boundary: str) -> bytes:
 
 
 _qbit_client: QbitClient | None = None
-_seedbox_client: QbitClient | None = None
+_offsite_client: QbitClient | None = None
 
 
 def _env_value(v: str) -> str:
-    """One seedbox.env value, read like seedbox_sync.env_value: "quoted" (a # inside stays) or bare,
+    """One offsite.env value, read like offsite_sync.env_value: "quoted" (a # inside stays) or bare,
     and a "   # comment" after either is dropped."""
     v = v.strip()
     if len(v) >= 2 and v[0] in "\"'":
@@ -1045,17 +1045,17 @@ def _env_value(v: str) -> str:
     return "" if v.startswith("#") else re.split(r"\s+#", v, maxsplit=1)[0].strip()
 
 
-def _seedbox_settings() -> dict:
-    """SEEDBOX_QBIT_URL / _USER / _PASS from scripts/seedbox/seedbox.env ({} when missing, or when
-    the seedbox is switched off in 🎛 Features)."""
-    if not features.on("seedbox"):
+def _offsite_settings() -> dict:
+    """OFFSITE_QBIT_URL / _USER / _PASS from scripts/offsite/offsite.env ({} when missing, or when
+    the offsite box is switched off in 🎛 Features)."""
+    if not features.on("offsite"):
         return {}
     out = {}
     try:
-        with open(SEEDBOX_ENV, encoding="utf-8") as fh:
+        with open(OFFSITE_ENV, encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
-                if line.startswith("SEEDBOX_QBIT_") and "=" in line:
+                if line.startswith("OFFSITE_QBIT_") and "=" in line:
                     k, v = line.split("=", 1)
                     out[k.strip()] = _env_value(v)
     except OSError:
@@ -1063,42 +1063,42 @@ def _seedbox_settings() -> dict:
     return out
 
 
-def _seedbox_login_set() -> bool:
-    sb = _seedbox_settings()
-    return all(sb.get(k) for k in ("SEEDBOX_QBIT_URL", "SEEDBOX_QBIT_USER", "SEEDBOX_QBIT_PASS"))
+def _offsite_login_set() -> bool:
+    sb = _offsite_settings()
+    return all(sb.get(k) for k in ("OFFSITE_QBIT_URL", "OFFSITE_QBIT_USER", "OFFSITE_QBIT_PASS"))
 
 
-def seedbox_only() -> bool:
-    """True when the Pi has no qBittorrent of its own (QBIT_USER / QBIT_PASS not set) and the seedbox's
-    login is set. Everything then happens on the seedbox: downloads go there whatever QBIT_SEEDBOX
+def offsite_only() -> bool:
+    """True when the Pi has no qBittorrent of its own (QBIT_USER / QBIT_PASS not set) and the offsite box's
+    login is set. Everything then happens on the offsite box: downloads go there whatever QBIT_OFFSITE
     says, and no screen, alert or background job mentions or calls a qBittorrent on the Pi."""
-    return not qbit_is_configured() and _seedbox_login_set()
+    return not qbit_is_configured() and _offsite_login_set()
 
 
 def downloads_ready() -> bool:
-    """True when there is a qBittorrent to send downloads to: the Pi's, or the seedbox's alone."""
-    return qbit_is_configured() or seedbox_only()
+    """True when there is a qBittorrent to send downloads to: the Pi's, or the offsite box's alone."""
+    return qbit_is_configured() or offsite_only()
 
 
-def seedbox_adds_on() -> bool:
-    """True when new downloads should go to the seedbox: QBIT_SEEDBOX=on and its login is set, or the
-    seedbox is the only qBittorrent there is (seedbox_only)."""
-    if not QBIT_SEEDBOX and qbit_is_configured():
+def offsite_adds_on() -> bool:
+    """True when new downloads should go to the offsite box: QBIT_OFFSITE=on and its login is set, or the
+    offsite box is the only qBittorrent there is (offsite_only)."""
+    if not QBIT_OFFSITE and qbit_is_configured():
         return False
-    return _seedbox_login_set()
+    return _offsite_login_set()
 
 
-def _get_seedbox_qbit() -> QbitClient:
-    global _seedbox_client
-    if _seedbox_client is None:
-        sb = _seedbox_settings()
-        _seedbox_client = QbitClient(sb.get("SEEDBOX_QBIT_URL", ""), sb.get("SEEDBOX_QBIT_USER", ""),
-                                     sb.get("SEEDBOX_QBIT_PASS", ""), timeout=QBIT_TIMEOUT)
-    return _seedbox_client
+def _get_offsite_qbit() -> QbitClient:
+    global _offsite_client
+    if _offsite_client is None:
+        sb = _offsite_settings()
+        _offsite_client = QbitClient(sb.get("OFFSITE_QBIT_URL", ""), sb.get("OFFSITE_QBIT_USER", ""),
+                                     sb.get("OFFSITE_QBIT_PASS", ""), timeout=QBIT_TIMEOUT)
+    return _offsite_client
 
 
-def _seedbox_category(save_path: str | None) -> str:
-    """The seedbox category for a Pi save path; the seedbox sync maps it back (SEEDBOX_DEST)."""
+def _offsite_category(save_path: str | None) -> str:
+    """The offsite box category for a Pi save path; the offsite box sync maps it back (OFFSITE_DEST)."""
     return {QBIT_MOVIES_PATH: "sb-movies", QBIT_SHOWS_PATH: "sb-shows",
             QBIT_AUDIOBOOKS_PATH: "sb-audiobooks"}.get(save_path or "", "sb-other")
 
@@ -1135,7 +1135,7 @@ async def qbit_add_async(url: str, *, save_path: str | None = None, category: st
 # host and *can* reach Jackett, so it downloads the .torrent and uploads
 # the file. Afterwards we poll torrents/info by info-hash to confirm.
 QBIT_VERIFY_SECONDS = int(_env("QBIT_VERIFY_SECONDS", "15"))
-# 🏹 Hunt lists are only grabbed from while fresh: PrivTracker's freeleech can end at any time
+# 🏹 Hunt lists are only grabbed from while fresh: PrivIndex's freeleech can end at any time
 HUNT_FRESH_SECONDS = int(_env("HUNT_FRESH_MIN", "30") or "30") * 60
 
 
@@ -1310,55 +1310,55 @@ def qbit_add_verified(result: dict, *, save_path: str | None = None,
              "state_text": str, "error": str, "duplicate": bool}."""
     res = _qbit_add_verified(result, save_path=save_path, category=category,
                              verify_seconds=verify_seconds, seed_only=seed_only)
-    res["client"] = "seedbox" if res.pop("_seedbox", False) else "pi"
+    res["client"] = "offsite" if res.pop("_offsite", False) else "pi"
     return res
 
 
 def _qbit_add_verified(result: dict, *, save_path: str | None, category: str | None,
                        verify_seconds: int | None, seed_only: bool | None = None) -> dict:
-    """seed_only: True = seedbox only, in a seed-only category (never copied to the Pi);
+    """seed_only: True = offsite box only, in a seed-only category (never copied to the Pi);
     False = the usual copy home; None = Hunt results seed only, the rest copy."""
     cat = QBIT_CATEGORY if category is None else category
     path = QBIT_SAVE_PATH if save_path is None else save_path
-    hunt = bool(result.get("seedbox_category"))
+    hunt = bool(result.get("offsite_category"))
     if seed_only is None:
         seed_only = hunt
     if hunt or seed_only:
-        # 🏹 Hunt and seed-only grabs go to the seedbox. Never on the Pi (it can't seed behind CGNAT),
+        # 🏹 Hunt and seed-only grabs go to the offsite box. Never on the Pi (it can't seed behind CGNAT),
         # and Hunt never from a stale list: freeleech can end, and then the download counts.
         why = ""
-        if not seedbox_adds_on():
-            why = ("Hunt grabs go to the seedbox only, and it's off (QBIT_SEEDBOX)" if hunt
-                   else "seed only needs the seedbox, and it's off (QBIT_SEEDBOX)")
+        if not offsite_adds_on():
+            why = ("Hunt grabs go to the offsite box only, and it's off (QBIT_OFFSITE)" if hunt
+                   else "seed only needs the offsite box, and it's off (QBIT_OFFSITE)")
         elif hunt and time.time() - float(result.get("checked_at") or 0) > HUNT_FRESH_SECONDS:
             why = (f"this list is over {HUNT_FRESH_SECONDS // 60} min old and freeleech may have ended: "
                    "open 🏹 Hunt again")
         if why:
             return {"ok": False, "method": "", "hash": "", "torrent": None, "duplicate": False,
                     "state_text": "", "error": why}
-    if seedbox_adds_on():
-        # The Pi fetches the .torrent (the seedbox can't reach Jackett) and uploads it there.
+    if offsite_adds_on():
+        # The Pi fetches the .torrent (the offsite box can't reach Jackett) and uploads it there.
         if seed_only:
-            cat = result.get("seedbox_category") or DL_SEED_CATEGORY
+            cat = result.get("offsite_category") or DL_SEED_CATEGORY
         else:
-            cat = _seedbox_category(save_path)
-        qb, path = _get_seedbox_qbit(), ""
+            cat = _offsite_category(save_path)
+        qb, path = _get_offsite_qbit(), ""
         out = _qbit_add_to(qb, result, cat, path, verify_seconds)
-        out["_seedbox"] = True
+        out["_offsite"] = True
         return out
     return _qbit_add_to(_get_qbit(), result, cat, path, verify_seconds)
 
 
 def seed_only_categories() -> set[str]:
-    """The categories the seedbox sync never copies to the Pi: SEEDBOX_SEED_ONLY in seedbox.env (its
-    default pt-hunt,seed, read with the sync's own rules), plus DL_SEED_CATEGORY."""
-    raw = "pt-hunt,seed"
+    """The categories the offsite box sync never copies to the Pi: OFFSITE_SEED_ONLY in offsite.env (its
+    default px-hunt,seed, read with the sync's own rules), plus DL_SEED_CATEGORY."""
+    raw = "px-hunt,seed"
     try:
-        with open(SEEDBOX_ENV, encoding="utf-8") as fh:
+        with open(OFFSITE_ENV, encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
                 k, sep, v = line.partition("=")
-                if sep and k.strip() == "SEEDBOX_SEED_ONLY":
+                if sep and k.strip() == "OFFSITE_SEED_ONLY":
                     raw = _env_value(v) or raw
     except OSError:
         pass
@@ -1367,7 +1367,7 @@ def seed_only_categories() -> set[str]:
 
 
 def _copy_instead_of_seed(qb, t: dict, cat: str, ih: str) -> tuple[dict, str]:
-    """Already on the seedbox as seed only (🌱 Seed only or 🏹 Hunt) and now asked to 📥 copy it to the
+    """Already on the offsite box as seed only (🌱 Seed only or 🏹 Hunt) and now asked to 📥 copy it to the
     Pi: move it to the copy category, else the sync would never copy it. Returns (row, method)."""
     old = (t.get("category") or "").lower()
     seed = seed_only_categories()
@@ -1378,7 +1378,7 @@ def _copy_instead_of_seed(qb, t: dict, cat: str, ih: str) -> tuple[dict, str]:
     except Exception as e:  # noqa: BLE001 — the grab is still there, it just keeps seeding only
         print(f"[qbit] couldn't move {t.get('name')!r} from {old} to {cat}: {e}")
         return t, "existing"
-    print(f"[qbit] {t.get('name')!r} was seed only ({old}): now {cat}, so the seedbox sync copies it")
+    print(f"[qbit] {t.get('name')!r} was seed only ({old}): now {cat}, so the offsite box sync copies it")
     return dict(t, category=cat), "existing, now copies to the Pi"
 
 
@@ -1503,53 +1503,53 @@ async def qbit_version_async() -> str:
 
 
 def qbit_downloads(category: str | None = None) -> list[dict]:
-    """Synchronous helper for gsbot2 formatter usage. Seedbox only: the seedbox's torrents."""
+    """Synchronous helper for gsbot2 formatter usage. Offsite box only: the offsite box's torrents."""
     effective_category = QBIT_CATEGORY if category is None else category
-    if seedbox_only():
-        return [t for t in seedbox_downloads()
+    if offsite_only():
+        return [t for t in offsite_downloads()
                 if not effective_category or (t.get("category") or "") == effective_category]
     return _get_qbit().downloads(category=effective_category)
 
 
-# --- The seedbox in ⬇️ Downloads ------------------------------------------------------------------
-# ⬇️ Downloads also lists the seedbox's torrents (Sonarr/Radarr grabs, /dl with QBIT_SEEDBOX=on), each
-# marked "_where": "seedbox". Pause, resume, force start, recheck, reannounce and delete go to the
-# seedbox's qBittorrent (RoutedQbit); moving them doesn't (the seedbox's category decides where the
-# sync puts them). DOWNLOADS_SEEDBOX=off hides them.
-DOWNLOADS_SEEDBOX = _env("DOWNLOADS_SEEDBOX", "on").lower() not in ("0", "off", "false", "no")
-# How often the seedbox's list is refreshed. Each refresh asks only for what changed since the last
-# one (/sync/maindata), in the background: the live view never waits on the seedbox.
-SEEDBOX_LIST_TTL = max(3, int(_env("DOWNLOADS_SEEDBOX_TTL", "5") or "5"))
-# The first time (nothing listed yet), wait this long for the seedbox before showing the Pi alone.
-SEEDBOX_FIRST_WAIT = float(_env("DOWNLOADS_SEEDBOX_FIRST_WAIT", "4") or "4")
-SEEDBOX_NO_MOVE = ("that one is on the seedbox: its category decides where the seedbox sync puts it "
+# --- The offsite box in ⬇️ Downloads ------------------------------------------------------------------
+# ⬇️ Downloads also lists the offsite box's torrents (Sonarr/Radarr grabs, /dl with QBIT_OFFSITE=on), each
+# marked "_where": "offsite". Pause, resume, force start, recheck, reannounce and delete go to the
+# offsite box's qBittorrent (RoutedQbit); moving them doesn't (the offsite box's category decides where the
+# sync puts them). DOWNLOADS_OFFSITE=off hides them.
+DOWNLOADS_OFFSITE = _env("DOWNLOADS_OFFSITE", "on").lower() not in ("0", "off", "false", "no")
+# How often the offsite box's list is refreshed. Each refresh asks only for what changed since the last
+# one (/sync/maindata), in the background: the live view never waits on the offsite box.
+OFFSITE_LIST_TTL = max(3, int(_env("DOWNLOADS_OFFSITE_TTL", "5") or "5"))
+# The first time (nothing listed yet), wait this long for the offsite box before showing the Pi alone.
+OFFSITE_FIRST_WAIT = float(_env("DOWNLOADS_OFFSITE_FIRST_WAIT", "4") or "4")
+OFFSITE_NO_MOVE = ("that one is on the offsite box: its category decides where the offsite box sync puts it "
                    "on the Pi, so the bot doesn't move it.")
-_seedbox_list: dict = {"ts": 0.0, "items": [], "error": ""}
-_seedbox_hashes: set[str] = set()
-_seedbox_list_lock = _threading.Lock()      # guards _seedbox_list / _seedbox_hashes
-_seedbox_refresh_lock = _threading.Lock()   # one request to the seedbox at a time, shared by every screen
-_seedbox_sync: dict = {"rid": 0, "torrents": {}}   # /sync/maindata state: hash → full torrent row
-SEEDBOX_OFFLINE_NOTE = "⚠️ The seedbox can't be reached right now: this is what the bot last saw."
-# Where the seedbox sync (scripts/seedbox/seedbox_sync.py) records what it copied to the Pi.
-SEEDBOX_SYNC_STATE = _env("SEEDBOX_SYNC_STATE", "") or os.path.join(
-    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "seedbox-sync", "state.json")
+_offsite_list: dict = {"ts": 0.0, "items": [], "error": ""}
+_offsite_hashes: set[str] = set()
+_offsite_list_lock = _threading.Lock()      # guards _offsite_list / _offsite_hashes
+_offsite_refresh_lock = _threading.Lock()   # one request to the offsite box at a time, shared by every screen
+_offsite_sync: dict = {"rid": 0, "torrents": {}}   # /sync/maindata state: hash → full torrent row
+OFFSITE_OFFLINE_NOTE = "⚠️ The offsite box can't be reached right now: this is what the bot last saw."
+# Where the offsite box sync (scripts/offsite/offsite_sync.py) records what it copied to the Pi.
+OFFSITE_SYNC_STATE = _env("OFFSITE_SYNC_STATE", "") or os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "offsite-sync", "state.json")
 _sync_state: dict = {"mtime": None, "synced": {}}
 
 
-def seedbox_listing_on() -> bool:
-    """DOWNLOADS_SEEDBOX=off hides the seedbox's torrents, unless they are all there is (seedbox_only)."""
-    return (DOWNLOADS_SEEDBOX or not qbit_is_configured()) and _seedbox_login_set()
+def offsite_listing_on() -> bool:
+    """DOWNLOADS_OFFSITE=off hides the offsite box's torrents, unless they are all there is (offsite_only)."""
+    return (DOWNLOADS_OFFSITE or not qbit_is_configured()) and _offsite_login_set()
 
 
 def _synced() -> dict:
-    """hash → {name, path, size, …} from the seedbox sync's state file; re-read only when it changes."""
+    """hash → {name, path, size, …} from the offsite box sync's state file; re-read only when it changes."""
     try:
-        mtime = os.path.getmtime(SEEDBOX_SYNC_STATE)
+        mtime = os.path.getmtime(OFFSITE_SYNC_STATE)
     except OSError:
         return {}
     if mtime != _sync_state["mtime"]:
         try:
-            with open(SEEDBOX_SYNC_STATE, encoding="utf-8") as fh:
+            with open(OFFSITE_SYNC_STATE, encoding="utf-8") as fh:
                 synced = json.load(fh).get("synced") or {}
         except (OSError, ValueError, AttributeError):
             synced = {}
@@ -1557,15 +1557,15 @@ def _synced() -> dict:
     return _sync_state["synced"]
 
 
-def seedbox_local_path(ih: str) -> str:
-    """Where the seedbox sync put this torrent's copy on the Pi, if it's still there; else ""."""
+def offsite_local_path(ih: str) -> str:
+    """Where the offsite box sync put this torrent's copy on the Pi, if it's still there; else ""."""
     path = (_synced().get((ih or "").lower()) or {}).get("path") or ""
     return path if path and os.path.exists(path) else ""
 
 
-def _mark_seedbox(t: dict, offline: bool = False) -> dict:
-    t = dict(t, _where="seedbox")
-    local = seedbox_local_path(t.get("hash") or "")
+def _mark_offsite(t: dict, offline: bool = False) -> dict:
+    t = dict(t, _where="offsite")
+    local = offsite_local_path(t.get("hash") or "")
     if local:
         t["_local_path"] = local
     if offline:
@@ -1573,11 +1573,11 @@ def _mark_seedbox(t: dict, offline: bool = False) -> dict:
     return t
 
 
-def _seedbox_poll() -> list[dict]:
-    """Blocking, one request. The seedbox's torrents, from /sync/maindata: the first call (or after an
+def _offsite_poll() -> list[dict]:
+    """Blocking, one request. The offsite box's torrents, from /sync/maindata: the first call (or after an
     error) gets them all, later calls only what changed, merged into the list kept here."""
-    data = _get_seedbox_qbit().maindata(_seedbox_sync["rid"])
-    torrents = _seedbox_sync["torrents"]
+    data = _get_offsite_qbit().maindata(_offsite_sync["rid"])
+    torrents = _offsite_sync["torrents"]
     if data.get("full_update"):
         torrents = {}
     for h, row in (data.get("torrents") or {}).items():
@@ -1585,80 +1585,80 @@ def _seedbox_poll() -> list[dict]:
             torrents[h] = {**torrents.get(h, {}), **row, "hash": h}
     for h in data.get("torrents_removed") or []:
         torrents.pop(h, None)
-    _seedbox_sync.update(rid=int(data.get("rid") or 0), torrents=torrents)
+    _offsite_sync.update(rid=int(data.get("rid") or 0), torrents=torrents)
     return sorted(torrents.values(), key=lambda t: int(t.get("added_on") or 0), reverse=True)
 
 
-def _seedbox_refresh() -> None:
-    """Blocking. Refresh the cached seedbox list (the caller holds _seedbox_refresh_lock)."""
+def _offsite_refresh() -> None:
+    """Blocking. Refresh the cached offsite box list (the caller holds _offsite_refresh_lock)."""
     try:
-        items = [_mark_seedbox(t) for t in _seedbox_poll()]
+        items = [_mark_offsite(t) for t in _offsite_poll()]
         err = ""
-    except Exception as e:  # seedbox down must never break ⬇️ Downloads
+    except Exception as e:  # offsite box down must never break ⬇️ Downloads
         err = str(e)[:160]
-        print(f"[downloads] seedbox list failed: {err}")
-        _seedbox_sync.update(rid=0, torrents={})   # start over with a full list next time
-        with _seedbox_list_lock:
-            items = [_mark_seedbox(t, offline=True) for t in _seedbox_list["items"]]
-    with _seedbox_list_lock:
-        _seedbox_list.update(ts=time.time(), items=items, error=err)
-        _seedbox_hashes.clear()
-        _seedbox_hashes.update((t.get("hash") or "").lower() for t in items)
+        print(f"[downloads] offsite box list failed: {err}")
+        _offsite_sync.update(rid=0, torrents={})   # start over with a full list next time
+        with _offsite_list_lock:
+            items = [_mark_offsite(t, offline=True) for t in _offsite_list["items"]]
+    with _offsite_list_lock:
+        _offsite_list.update(ts=time.time(), items=items, error=err)
+        _offsite_hashes.clear()
+        _offsite_hashes.update((t.get("hash") or "").lower() for t in items)
 
 
-def _seedbox_refresh_in_background() -> None:
+def _offsite_refresh_in_background() -> None:
     try:
-        _seedbox_refresh()
+        _offsite_refresh()
     finally:
-        _seedbox_refresh_lock.release()
+        _offsite_refresh_lock.release()
 
 
-def _seedbox_changed(gone=()) -> None:
-    """After the bot changed something on the seedbox: drop deleted torrents from the shown list now,
+def _offsite_changed(gone=()) -> None:
+    """After the bot changed something on the offsite box: drop deleted torrents from the shown list now,
     and have the next look refresh it (in the background, like any other refresh). The /sync/maindata
-    state (_seedbox_sync) belongs to the refresh alone: the seedbox reports the removal there itself."""
+    state (_offsite_sync) belongs to the refresh alone: the offsite box reports the removal there itself."""
     gone = {h.lower() for h in gone}
-    with _seedbox_list_lock:
+    with _offsite_list_lock:
         if gone:
-            _seedbox_list["items"] = [t for t in _seedbox_list["items"]
+            _offsite_list["items"] = [t for t in _offsite_list["items"]
                                       if (t.get("hash") or "").lower() not in gone]
-        if _seedbox_list["ts"]:
-            _seedbox_list["ts"] = min(_seedbox_list["ts"], time.time() - SEEDBOX_LIST_TTL)
+        if _offsite_list["ts"]:
+            _offsite_list["ts"] = min(_offsite_list["ts"], time.time() - OFFSITE_LIST_TTL)
 
 
-def seedbox_downloads() -> list[dict]:
-    """The seedbox's torrents as last fetched. When that's older than SEEDBOX_LIST_TTL a refresh starts
-    in the background, so callers (the live view) never wait on the seedbox. Only the very first
-    call waits, up to SEEDBOX_FIRST_WAIT s. While the seedbox can't be reached: the last list it gave,
+def offsite_downloads() -> list[dict]:
+    """The offsite box's torrents as last fetched. When that's older than OFFSITE_LIST_TTL a refresh starts
+    in the background, so callers (the live view) never wait on the offsite box. Only the very first
+    call waits, up to OFFSITE_FIRST_WAIT s. While the offsite box can't be reached: the last list it gave,
     marked "_sb_offline" ([] if it never answered since the bot started)."""
-    with _seedbox_list_lock:
-        stale = time.time() - _seedbox_list["ts"] >= SEEDBOX_LIST_TTL
-        never = _seedbox_list["ts"] == 0.0
-    if stale and _seedbox_refresh_lock.acquire(blocking=False):
-        th = _threading.Thread(target=_seedbox_refresh_in_background, daemon=True, name="seedbox-list")
+    with _offsite_list_lock:
+        stale = time.time() - _offsite_list["ts"] >= OFFSITE_LIST_TTL
+        never = _offsite_list["ts"] == 0.0
+    if stale and _offsite_refresh_lock.acquire(blocking=False):
+        th = _threading.Thread(target=_offsite_refresh_in_background, daemon=True, name="offsite-list")
         th.start()
-        if never:   # nothing to show yet: give the seedbox a moment
-            th.join(SEEDBOX_FIRST_WAIT)
-    elif never and _seedbox_refresh_lock.acquire(timeout=SEEDBOX_FIRST_WAIT):
-        _seedbox_refresh_lock.release()   # another screen fetched it meanwhile
-    with _seedbox_list_lock:
-        return [dict(t) for t in _seedbox_list["items"]]
+        if never:   # nothing to show yet: give the offsite box a moment
+            th.join(OFFSITE_FIRST_WAIT)
+    elif never and _offsite_refresh_lock.acquire(timeout=OFFSITE_FIRST_WAIT):
+        _offsite_refresh_lock.release()   # another screen fetched it meanwhile
+    with _offsite_list_lock:
+        return [dict(t) for t in _offsite_list["items"]]
 
 
-def _seedbox_fallback_row(ih: str) -> dict | None:
-    """What the bot knows about a seedbox torrent while the seedbox is down: the last list it gave,
-    else the seedbox sync's record of the copy on the Pi."""
-    for t in _seedbox_list["items"]:
+def _offsite_fallback_row(ih: str) -> dict | None:
+    """What the bot knows about an offsite box torrent while the offsite box is down: the last list it gave,
+    else the offsite box sync's record of the copy on the Pi."""
+    for t in _offsite_list["items"]:
         if (t.get("hash") or "").lower() == ih.lower():
-            return _mark_seedbox(t, offline=True)
+            return _mark_offsite(t, offline=True)
     rec = _synced().get(ih.lower())
-    local = seedbox_local_path(ih)
+    local = offsite_local_path(ih)
     if not rec or not local:
         return None
     size = int(rec.get("size") or 0)
     return {"hash": ih, "name": rec.get("name") or os.path.basename(local), "size": size,
             "completed": size, "progress": 1.0, "state": "", "category": rec.get("category") or "",
-            "_where": "seedbox", "_local_path": local, "_sb_offline": True}
+            "_where": "offsite", "_local_path": local, "_sb_offline": True}
 
 
 def _local_files(path: str, limit: int = 2000) -> list[dict]:
@@ -1683,13 +1683,13 @@ def _local_files(path: str, limit: int = 2000) -> list[dict]:
     return out
 
 
-# Once everything downloads on the seedbox, the Pi's qBittorrent may be stopped on purpose. ⬇️ Downloads
-# then shows the seedbox alone, with this note, instead of failing on the Pi's qBittorrent.
-PI_QBIT_DOWN_NOTE = "The Pi's qBittorrent isn't answering, so this is the seedbox only."
+# Once everything downloads on the offsite box, the Pi's qBittorrent may be stopped on purpose. ⬇️ Downloads
+# then shows the offsite box alone, with this note, instead of failing on the Pi's qBittorrent.
+PI_QBIT_DOWN_NOTE = "The Pi's qBittorrent isn't answering, so this is the offsite box only."
 _pi_list: dict = {"error": ""}
 
 
-PI_QBIT_PARKED_NOTE = "The Pi's qBittorrent is off, so this is the seedbox only. Start it in /schedule."
+PI_QBIT_PARKED_NOTE = "The Pi's qBittorrent is off, so this is the offsite box only. Start it in /schedule."
 
 
 def pi_qbit_parked() -> bool:
@@ -1710,45 +1710,45 @@ def pi_qbit_note() -> str:
 
 
 def pi_qbit_down() -> bool:
-    """True when the last ⬇️ Downloads read showed the seedbox alone because the Pi's qBittorrent failed."""
-    return bool(_pi_list["error"]) and not seedbox_only()
+    """True when the last ⬇️ Downloads read showed the offsite box alone because the Pi's qBittorrent failed."""
+    return bool(_pi_list["error"]) and not offsite_only()
 
 
 def qbit_downloads_all() -> list[dict]:
-    """Blocking. Every torrent in the Pi's qBittorrent, plus the seedbox's when that's set up.
-    With the seedbox set up, a Pi qBittorrent that's stopped or unreachable leaves the seedbox's list."""
-    if seedbox_only():      # no qBittorrent on the Pi: never asked, and no note about it
+    """Blocking. Every torrent in the Pi's qBittorrent, plus the offsite box's when that's set up.
+    With the offsite box set up, a Pi qBittorrent that's stopped or unreachable leaves the offsite box's list."""
+    if offsite_only():      # no qBittorrent on the Pi: never asked, and no note about it
         _pi_list["error"] = ""
-        sb = seedbox_downloads()
-        if not sb and _seedbox_list["error"]:
-            raise QbitError(f"the seedbox can't be reached right now ({_seedbox_list['error']})")
+        sb = offsite_downloads()
+        if not sb and _offsite_list["error"]:
+            raise QbitError(f"the offsite box can't be reached right now ({_offsite_list['error']})")
         return sb
-    sb_on = seedbox_listing_on()
+    sb_on = offsite_listing_on()
     try:
         items = qbit_downloads(category="")
         _pi_list["error"] = ""
     except Exception as e:
         if not sb_on:
             raise
-        sb = seedbox_downloads()
-        if not sb and _seedbox_list["error"]:
+        sb = offsite_downloads()
+        if not sb and _offsite_list["error"]:
             raise                       # neither answers: show the Pi's error as before
         _pi_list["error"] = str(e)[:160]
-        print(f"[downloads] Pi qBittorrent list failed, showing the seedbox only: {_pi_list['error']}")
+        print(f"[downloads] Pi qBittorrent list failed, showing the offsite box only: {_pi_list['error']}")
         return sb
     if sb_on:
         here = {(t.get("hash") or "").lower() for t in items}
-        items += [t for t in seedbox_downloads() if (t.get("hash") or "").lower() not in here]
+        items += [t for t in offsite_downloads() if (t.get("hash") or "").lower() not in here]
     return items
 
 
-def on_seedbox(ih: str) -> bool:
-    """Seedbox only: every torrent is the seedbox's, also one the list hasn't caught up with yet."""
-    return (ih or "").lower() in _seedbox_hashes or seedbox_only()
+def on_offsite(ih: str) -> bool:
+    """Offsite box only: every torrent is the offsite box's, also one the list hasn't caught up with yet."""
+    return (ih or "").lower() in _offsite_hashes or offsite_only()
 
 
 class RoutedQbit:
-    """The Pi's qBittorrent, except for torrents listed from the seedbox: those go to the seedbox's
+    """The Pi's qBittorrent, except for torrents listed from the offsite box: those go to the offsite box's
     qBittorrent (details, files, pause/resume, delete…). Moving one is refused (QbitError)."""
 
     def __init__(self, pi: "QbitClient"):
@@ -1757,44 +1757,44 @@ class RoutedQbit:
     @staticmethod
     def _split(hashes) -> tuple[list[str], list[str]]:
         hashes = [h for h in hashes if h]
-        return [h for h in hashes if not on_seedbox(h)], [h for h in hashes if on_seedbox(h)]
+        return [h for h in hashes if not on_offsite(h)], [h for h in hashes if on_offsite(h)]
 
     def info(self, hashes: list[str]) -> list[dict]:
         pi, sb = self._split(hashes)
         rows = self.pi.info(pi) if pi else []
         if sb:
             try:
-                rows += [_mark_seedbox(t) for t in _get_seedbox_qbit().info(sb)]
-            except Exception as e:   # seedbox down: what the bot last saw, and the copy on the Pi
-                print(f"[downloads] seedbox info failed: {str(e)[:160]}")
-                rows += [r for r in (_seedbox_fallback_row(h) for h in sb) if r]
+                rows += [_mark_offsite(t) for t in _get_offsite_qbit().info(sb)]
+            except Exception as e:   # offsite box down: what the bot last saw, and the copy on the Pi
+                print(f"[downloads] offsite box info failed: {str(e)[:160]}")
+                rows += [r for r in (_offsite_fallback_row(h) for h in sb) if r]
         return rows
 
     def files(self, ih: str) -> list[dict]:
-        if not on_seedbox(ih):
+        if not on_offsite(ih):
             return self.pi.files(ih)
         try:
-            return _get_seedbox_qbit().files(ih)
-        except Exception as e:   # seedbox down: list the copy on the Pi, if the sync made one
-            local = seedbox_local_path(ih)
+            return _get_offsite_qbit().files(ih)
+        except Exception as e:   # offsite box down: list the copy on the Pi, if the sync made one
+            local = offsite_local_path(ih)
             if local:
                 return _local_files(local)
-            raise QbitError("the seedbox can't be reached right now, and no copy of this one is on "
+            raise QbitError("the offsite box can't be reached right now, and no copy of this one is on "
                             "the Pi yet") from e
 
     def delete(self, hashes: list[str], delete_files: bool = False) -> None:
-        """On the seedbox, delete_files removes the seedbox's files only: the sync's copy on the Pi
+        """On the offsite box, delete_files removes the offsite box's files only: the sync's copy on the Pi
         stays in the library."""
         pi, sb = self._split(hashes)
         if sb:
-            _get_seedbox_qbit().delete(sb, delete_files)
-            _seedbox_changed(gone=sb)
+            _get_offsite_qbit().delete(sb, delete_files)
+            _offsite_changed(gone=sb)
         if pi:
             self.pi.delete(pi, delete_files)
 
     def set_location(self, hashes: list[str], location: str) -> None:
-        if any(on_seedbox(h) for h in hashes):
-            raise QbitError(SEEDBOX_NO_MOVE)
+        if any(on_offsite(h) for h in hashes):
+            raise QbitError(OFFSITE_NO_MOVE)
         self.pi.set_location(hashes, location)
 
     def _call(self, path: str, form: dict | None = None):
@@ -1803,13 +1803,13 @@ class RoutedQbit:
         key = "hashes" if (form or {}).get("hashes") else "hash" if (form or {}).get("hash") else ""
         if not key:
             return self.pi._call(path, form)
-        if path.endswith("/setLocation") and any(on_seedbox(h) for h in form[key].split("|")):
-            raise QbitError(SEEDBOX_NO_MOVE)
+        if path.endswith("/setLocation") and any(on_offsite(h) for h in form[key].split("|")):
+            raise QbitError(OFFSITE_NO_MOVE)
         pi, sb = self._split(form[key].split("|"))
         res = None
         if sb:
-            res = _get_seedbox_qbit()._call(path, dict(form, **{key: "|".join(sb)}))
-            _seedbox_changed()
+            res = _get_offsite_qbit()._call(path, dict(form, **{key: "|".join(sb)}))
+            _offsite_changed()
         if pi:
             res = self.pi._call(path, dict(form, **{key: "|".join(pi)}))
         return res
@@ -1819,16 +1819,16 @@ class RoutedQbit:
 
 
 def qbit_routed() -> RoutedQbit:
-    """Seedbox only: the seedbox's qBittorrent takes every call, also those without a torrent."""
-    return RoutedQbit(_get_seedbox_qbit() if seedbox_only() else _get_qbit())
+    """Offsite box only: the offsite box's qBittorrent takes every call, also those without a torrent."""
+    return RoutedQbit(_get_offsite_qbit() if offsite_only() else _get_qbit())
 
 
-def is_privtracker(t: dict) -> bool:
-    """A qBittorrent torrent from PrivTracker: its tracker, or a pt-* category on the seedbox."""
+def is_privindex(t: dict) -> bool:
+    """A qBittorrent torrent from PrivIndex: its tracker, or a px-* category on the offsite box."""
     tr = ((t.get("tracker") or "") + " " + (t.get("magnet_uri") or "")).lower()
-    if "privtracker" in tr or "privtracker-cdn" in tr:
+    if "privindex" in tr or "privindex-cdn" in tr:
         return True
-    return (t.get("category") or "").lower().startswith("pt-")
+    return (t.get("category") or "").lower().startswith("px-")
 
 
 # =============================================================
@@ -1887,27 +1887,27 @@ def format_result(idx: int, r: dict, pick_link: str = "", selected: bool = False
 PICK_DEEPLINK_PREFIX = "dlp_"   # /start dlp_<tag>_<idx>
 
 
-def is_tl_result(r: dict) -> bool:
-    """A /dl search result from PrivTracker."""
-    return (r.get("tracker_id") or "").lower() == "privtracker" or source_name(r) == "PrivTracker"
+def is_px_result(r: dict) -> bool:
+    """A /dl search result from PrivIndex."""
+    return (r.get("tracker_id") or "").lower() == "privindex" or source_name(r) == "PrivIndex"
 
 
 def is_freeleech(r: dict) -> bool:
-    """A private-tracker result whose download doesn't count against your ratio
+    """A private-indexer result whose download doesn't count against your ratio
     (Jackett's DownloadVolumeFactor is 0). Public trackers are left out: Jackett
     gives many of them a factor of 0 too, which means nothing there."""
-    return r.get("dl_factor") == 0 and (bool(r.get("private")) or is_tl_result(r))
+    return r.get("dl_factor") == 0 and (bool(r.get("private")) or is_px_result(r))
 
 
-# qBittorrent tag a private-tracker grab gets: how much of its download the tracker counts, as Jackett
-# said when it was grabbed (freeleech can end later). 📊 /ratio leaves freeleech out of the seedbox's
+# qBittorrent tag a private-indexer grab gets: how much of its download the tracker counts, as Jackett
+# said when it was grabbed (freeleech can end later). 📊 /ratio leaves freeleech out of the offsite box's
 # downloaded total by these tags.
 RATIO_TAGS = {0.0: "freeleech", 0.5: "halfleech", 1.0: "not-freeleech"}
 
 
 def ratio_tag(r: dict) -> str:
-    """"freeleech" / "halfleech" / "not-freeleech" for a private-tracker result, "" otherwise."""
-    if not (r.get("private") or is_tl_result(r)):
+    """"freeleech" / "halfleech" / "not-freeleech" for a private-indexer result, "" otherwise."""
+    if not (r.get("private") or is_px_result(r)):
         return ""
     f = r.get("dl_factor")
     if f is None:
@@ -1932,7 +1932,7 @@ def public_count(results: list[dict]) -> int:
 
 
 def private_counts(results: list[dict]) -> list[tuple[str, int]]:
-    """[("PrivTracker", 3), …]: how many results come from each private tracker."""
+    """[("PrivIndex", 3), …]: how many results come from each private indexer."""
     counts: dict[str, int] = {}
     for r in results:
         name = source_name(r)
@@ -2274,7 +2274,7 @@ def _view_order(entry: dict) -> list[int]:
     idxs = [i for i, r in enumerate(results)
             if (not qf or mp.quality_key(_av(r)) in qf)
             and (not af or mp.audio_keys(_av(r)) & af)
-            and (src != "pt" or is_tl_result(r))
+            and (src != "px" or is_px_result(r))
             and (src != "fl" or is_freeleech(r))]
     mode = entry.get("sort") or "default"
     seeds = lambda i: int(results[i].get("seeders") or 0)
@@ -2311,8 +2311,8 @@ def _ep_bucket(r: dict) -> tuple:
 
 def _filter_summary(entry: dict) -> str:
     bits = []
-    if entry.get("src") == "pt":
-        bits.append("🔐 PrivTracker only")
+    if entry.get("src") == "px":
+        bits.append("🔐 PrivIndex only")
     elif entry.get("src") == "fl":
         bits.append("🆓 Freeleech only")
     qf, af = entry.get("qf") or [], entry.get("af") or []
@@ -2434,8 +2434,8 @@ def _build_results_view(tag: str, entry: dict) -> tuple[str, InlineKeyboardMarku
         pub = public_count(results)
         lines.append("🔐 " + " · ".join(f"<b>{n}</b> from <b>{html.escape(k)}</b>" for k, n in priv)
                      + " <i>(private: seed it)</i>"
-                     + (f" · 🌐 <b>{pub}</b> public" + (" <i>(no seeding, removed from the seedbox once "
-                                                         "on the Pi)</i>" if seedbox_adds_on() else "")
+                     + (f" · 🌐 <b>{pub}</b> public" + (" <i>(no seeding, removed from the offsite box once "
+                                                         "on the Pi)</i>" if offsite_adds_on() else "")
                         if pub else ""))
     n_fl = sum(1 for r in results if is_freeleech(r))
     if n_fl and not entry.get("freeleech_view"):
@@ -2452,7 +2452,7 @@ def _build_results_view(tag: str, entry: dict) -> tuple[str, InlineKeyboardMarku
     lines.append("")
     if not order:
         lines.append("😶 <i>No results match these filters — change 🎞 Quality / 🔊 Audio"
-                     + (" or tap 🌐 All trackers" if entry.get("src") in ("pt", "fl") else "") + ".</i>")
+                     + (" or tap 🌐 All trackers" if entry.get("src") in ("px", "fl") else "") + ".</i>")
     bot_username = entry.get("bot_username") or ""
     prev_group = None
     for idx in page_idx:
@@ -2508,14 +2508,14 @@ def _build_results_view(tag: str, entry: dict) -> tuple[str, InlineKeyboardMarku
         flip = "old" if sort_mode == "new" else "new"
         rows[-1].append(InlineKeyboardButton("⇅ " + ("Oldest first" if flip == "old" else "Newest first"),
                                              callback_data=f"dl:o:{tag}:{flip}"))
-    # 🔐 PrivTracker only / 🆓 Freeleech only ↔ 🌐 All trackers: only when they'd change the list
-    n_tl = sum(1 for r in results if is_tl_result(r))
-    if entry.get("src") in ("pt", "fl"):
+    # 🔐 PrivIndex only / 🆓 Freeleech only ↔ 🌐 All trackers: only when they'd change the list
+    n_px = sum(1 for r in results if is_px_result(r))
+    if entry.get("src") in ("px", "fl"):
         rows.append([InlineKeyboardButton(f"🌐 All trackers ({len(results)})", callback_data=f"dl:S:{tag}:all")])
     else:
         src_row = []
-        if n_tl and n_tl < len(results):
-            src_row.append(InlineKeyboardButton(f"🔐 PrivTracker only ({n_tl})", callback_data=f"dl:S:{tag}:pt"))
+        if n_px and n_px < len(results):
+            src_row.append(InlineKeyboardButton(f"🔐 PrivIndex only ({n_px})", callback_data=f"dl:S:{tag}:px"))
         if n_fl and n_fl < len(results):
             src_row.append(InlineKeyboardButton(f"🆓 Freeleech only ({n_fl})", callback_data=f"dl:S:{tag}:fl"))
         if src_row:
@@ -3184,8 +3184,8 @@ async def _run_dl_search(msg, context: ContextTypes.DEFAULT_TYPE, flow: dict) ->
         await _edit_msg(
             msg, f"❌ No results actually matching <b>{html.escape(label)}</b> were found "
                  f"(min seeders {AB_MIN_SEEDERS if is_ab else DL_MIN_SEEDERS})."
-                 + ("\n<i>Log in to BookTracker with /trackers for far more audiobooks.</i>"
-                    if is_ab and "booktracker" not in (_configured_cache.get("private") or ()) else ""),
+                 + ("\n<i>Log in to BookIndex with /trackers for far more audiobooks.</i>"
+                    if is_ab and "bookindex" not in (_configured_cache.get("private") or ()) else ""),
             parse_mode="HTML")
         return
     by_episode = False
@@ -3256,7 +3256,7 @@ async def _run_dl_search(msg, context: ContextTypes.DEFAULT_TYPE, flow: dict) ->
 
 
 async def ab_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/ab <title or author> — audiobook search (BookTracker when logged in via /trackers)."""
+    """/ab <title or author> — audiobook search (BookIndex when logged in via /trackers)."""
     query = " ".join(context.args).strip()
     if not query:
         await update.message.reply_text(
@@ -3457,7 +3457,7 @@ def _track_view(tag: str, trk: dict, final: str = "") -> tuple[str, InlineKeyboa
     head = (f"📥 <b>Sending {len(items)} to qBittorrent</b>" if trk.get("phase") == "send"
             else f"📊 <b>Tracking {ok} download{'s' if ok != 1 else ''}</b>")
     if trk.get("seed_only"):
-        lines = [head, f"<i>🌱 Seedbox only · category <code>{html.escape(trk['seed_only'])}</code></i>",
+        lines = [head, f"<i>🌱 Offsite box only · category <code>{html.escape(trk['seed_only'])}</code></i>",
                  "<i>🌱 It seeds there for upload and is never copied to the Pi.</i>"]
     else:
         lines = [head, f"<i>📂 <code>{html.escape(trk.get('path') or '(default)')}</code>"
@@ -3465,11 +3465,11 @@ def _track_view(tag: str, trk: dict, final: str = "") -> tuple[str, InlineKeyboa
                        + "</i>"]
     if trk.get("seed_only"):
         pass
-    elif any(it.get("client") == "seedbox" for it in items) or (trk.get("phase") == "send"
-                                                             and seedbox_adds_on()):
-        lines.append("<i>🌱 On the seedbox: it seeds there, and a copy comes home to the folder above.</i>")
+    elif any(it.get("client") == "offsite" for it in items) or (trk.get("phase") == "send"
+                                                             and offsite_adds_on()):
+        lines.append("<i>🌱 On the offsite box: it seeds there, and a copy comes home to the folder above.</i>")
     elif any(it.get("source") and it.get("status") in ("ok", "stuck") for it in items):
-        lines.append("<i>🔐 Private tracker: keep it seeding in qBittorrent (hit-and-run rules).</i>")
+        lines.append("<i>🔐 Private indexer: keep it seeding in qBittorrent (hit-and-run rules).</i>")
     lines.append("")
     body = [_track_line(it) for it in items]
     if sum(len(x) for x in body) > 3000:
@@ -3525,8 +3525,8 @@ async def _track_edit(context, entry: dict, tag: str, trk: dict, final: str = ""
 
 
 def _client_for(it: dict) -> "QbitClient":
-    """The qBittorrent a tracked item was sent to (the seedbox's or the Pi's)."""
-    return _get_seedbox_qbit() if it.get("client") == "seedbox" or seedbox_only() else _get_qbit()
+    """The qBittorrent a tracked item was sent to (the offsite box's or the Pi's)."""
+    return _get_offsite_qbit() if it.get("client") == "offsite" or offsite_only() else _get_qbit()
 
 
 def _poll_items(live: list[dict]) -> list[dict] | None:
@@ -3537,7 +3537,7 @@ def _poll_items(live: list[dict]) -> list[dict] | None:
     for it in live:
         by_client.setdefault(it.get("client") or "pi", []).append(it["hash"])
     for client, hashes in by_client.items():
-        qb = _get_seedbox_qbit() if client == "seedbox" or seedbox_only() else _get_qbit()
+        qb = _get_offsite_qbit() if client == "offsite" or offsite_only() else _get_qbit()
         try:
             rows += qb.info(hashes)
         except Exception as e:
@@ -3567,10 +3567,10 @@ def _batch_folders(entry: dict, picks: list[int]) -> str:
 
 
 def _batch_seed_category(entry: dict, picks: list[int]) -> str:
-    """The seedbox category a batch only seeds in ("" when it's copied to the Pi).
+    """The offsite box category a batch only seeds in ("" when it's copied to the Pi).
     entry["seed_only"]: the answer to "copy to the Pi?" (None = not asked: Hunt seeds, the rest copy)."""
     results = entry["results"]
-    hunt = next((results[i]["seedbox_category"] for i in picks if results[i].get("seedbox_category")), "")
+    hunt = next((results[i]["offsite_category"] for i in picks if results[i].get("offsite_category")), "")
     choice = entry.get("seed_only")
     if choice is None:
         return hunt
@@ -3578,13 +3578,13 @@ def _batch_seed_category(entry: dict, picks: list[int]) -> str:
 
 
 def copy_question_needed(entry: dict) -> bool:
-    """Ask "copy to the Pi, or only seed?" before sending: only when downloads go to the seedbox."""
-    return DL_ASK_COPY and seedbox_adds_on()
+    """Ask "copy to the Pi, or only seed?" before sending: only when downloads go to the offsite box."""
+    return DL_ASK_COPY and offsite_adds_on()
 
 
 def _copy_question_view(tag: str, entry: dict, picks: list[int]) -> tuple[str, InlineKeyboardMarkup]:
     results = entry.get("results", [])
-    hunt = any(results[i].get("seedbox_category") for i in picks)
+    hunt = any(results[i].get("offsite_category") for i in picks)
     n = len(picks)
     what = "it" if n == 1 else f"these {n}"
     lines = [f"📥 <b>Copy {what} to the Pi?</b>", ""]
@@ -3599,10 +3599,10 @@ def _copy_question_view(tag: str, entry: dict, picks: list[int]) -> tuple[str, I
         kind, why = folders[0]
         lines.append(f"📂 Goes to: <b>{_FOLDER_LABELS[kind]}</b>" + (f" <i>({html.escape(why)})</i>" if why else ""))
     lines += ["",
-              "📥 <b>Copy to the Pi</b>: the seedbox downloads it, seeds it, and a copy comes home "
+              "📥 <b>Copy to the Pi</b>: the offsite box downloads it, seeds it, and a copy comes home "
               "for Plex and Jellyfin.",
-              "🌱 <b>Seed only</b>: it stays on the seedbox just to seed (upload ratio) and is never "
-              "copied to the Pi. It leaves the seedbox by the usual clean-up rules."]
+              "🌱 <b>Seed only</b>: it stays on the offsite box just to seed (upload ratio) and is never "
+              "copied to the Pi. It leaves the offsite box by the usual clean-up rules."]
     copy = InlineKeyboardButton("📥 Copy to the Pi", callback_data=f"dl:w:{tag}:pi")
     seed = InlineKeyboardButton("🌱 Seed only", callback_data=f"dl:w:{tag}:seed")
     first = [seed, copy] if hunt else [copy, seed]      # 🏹 Hunt is for upload: seed only first
@@ -3749,19 +3749,19 @@ def switch_media_type(entry: dict) -> tuple[str, int, str]:
             r.pop("save_path", None)
     trk = entry.get("tracking") or {}
     sent = [it for it in trk.get("items", []) if it.get("status") in ("ok", "stuck") and it.get("hash")]
-    there = [it["hash"] for it in sent if it.get("client") == "seedbox" or seedbox_only()]
+    there = [it["hash"] for it in sent if it.get("client") == "offsite" or offsite_only()]
     hashes = [it["hash"] for it in sent if it["hash"] not in there]
     if trk:
         trk["path"], trk["media_type"] = path, new
     moved, errors = 0, []
     if trk and not trk.get("seed_only"):
-        # the seedbox's category decides where the sync puts the copy; once it's copied, that's settled
+        # the offsite box's category decides where the sync puts the copy; once it's copied, that's settled
         gone = [it["hash"] for it in trk.get("items", []) if it.get("status") == "removed" and it.get("hash")]
-        home = [h for h in there + gone if seedbox_local_path(h)]
+        home = [h for h in there + gone if offsite_local_path(h)]
         todo = [h for h in there if h not in home]
         if todo:
             try:
-                _set_seedbox_category(todo, _seedbox_category(path))
+                _set_offsite_category(todo, _offsite_category(path))
                 moved += len(todo)
             except Exception as e:  # noqa: BLE001 — shown to the user
                 errors.append(str(e))
@@ -3776,22 +3776,22 @@ def switch_media_type(entry: dict) -> tuple[str, int, str]:
     return new, moved, "; ".join(errors)
 
 
-def _set_seedbox_category(hashes: list[str], cat: str) -> None:
+def _set_offsite_category(hashes: list[str], cat: str) -> None:
     """Blocking. qBittorrent refuses a category it doesn't have, so it's made first."""
-    qb = _get_seedbox_qbit()
+    qb = _get_offsite_qbit()
     try:
         qb._call("/api/v2/torrents/createCategory", {"category": cat, "savePath": ""})
     except Exception:  # noqa: BLE001 — it exists already (HTTP 409)
         pass
     qb._call("/api/v2/torrents/setCategory", {"hashes": "|".join(hashes), "category": cat})
-    _seedbox_changed()
+    _offsite_changed()
 
 
 def _fire_show_hooks(context, entry: dict, trk: dict) -> None:
     if entry.get("media_type") != "show" or not any(it["status"] == "ok" for it in trk["items"]):
         return
     if trk.get("seed_only"):
-        return            # only seeds on the seedbox: it never reaches the library, nothing to follow
+        return            # only seeds on the offsite box: it never reaches the library, nothing to follow
     info = {
         "title": entry.get("show_title") or (entry.get("parsed") or {}).get("title") or "",
         "tvmaze_id": entry.get("tvmaze_id"),
@@ -3834,7 +3834,7 @@ async def _track_loop(context, tag: str, entry: dict, trk: dict) -> None:
                         waited = time.time() - it["meta_since"]
                         private = bool((entry.get("results") or [{}] * (it["idx"] + 1))[it["idx"]].get("private"))
                         if waited >= DL_META_RESCUE_SECONDS and not it.get("rescued") and EXTRA_TRACKERS \
-                                and not private and it.get("client") != "seedbox":
+                                and not private and it.get("client") != "offsite":
                             it["rescued"] = True
                             await asyncio.to_thread(_rescue_metadata, it["hash"])
                         if waited >= DL_META_STUCK_SECONDS:
@@ -3888,7 +3888,7 @@ async def on_dl_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     #   dl:p:<tag>:<idx>            — (old messages) send just result idx
     #   dl:b:<tag>:<idx> / dl:z:<tag> — toggle one result / clear the selection
     #   dl:d:<tag>                  — send every selected result, then live-track them
-    #   dl:w:<tag>:pi|seed|back     — seedbox on: copy them to the Pi, or only seed (asked after dl:d)
+    #   dl:w:<tag>:pi|seed|back     — offsite box on: copy them to the Pi, or only seed (asked after dl:d)
     #   dl:r:<tag>:<idx>            — remove a stuck torrent + back to the results
     #   dl:v:<tag> / dl:k2:<tag>    — open /downloads / stop the live tracker
     #   dl:x:<tag>                  — cancel result selection
@@ -3897,7 +3897,7 @@ async def on_dl_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     #   dl:s:<flow_id>:<n>          — season picker (0 = complete, -1 = none)
     #   dl:t:<flow_id>:<tvmaze_id>  — pick between same-name shows
     #   dl:n:<sid> / dl:k:<sid>     — running search: show results now / cancel
-    #   dl:S:<tag>:pt|all          — 🔐 PrivTracker only / 🌐 All trackers
+    #   dl:S:<tag>:px|all          — 🔐 PrivIndex only / 🌐 All trackers
 
     flows = context.user_data.setdefault(DL_FLOW_KEY, {})
 
@@ -4049,13 +4049,13 @@ async def on_dl_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                           disable_web_page_preview=True)
         return
 
-    # dl:S:<tag>:pt|fl|all — 🔐 PrivTracker only / 🆓 Freeleech only / 🌐 All trackers
+    # dl:S:<tag>:px|fl|all — 🔐 PrivIndex only / 🆓 Freeleech only / 🌐 All trackers
     if len(parts) >= 4 and parts[1] == "S":
         entry = pending.get(parts[2])
         if not entry:
             await _safe_edit(query, "⚠️ This selection expired. Run /dl again.")
             return
-        entry["src"] = parts[3] if parts[3] in ("pt", "fl") else ""
+        entry["src"] = parts[3] if parts[3] in ("px", "fl") else ""
         entry["page"] = 0
         text, kb = _build_results_view(parts[2], entry)
         await _safe_edit(query, text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
@@ -4172,7 +4172,7 @@ async def on_dl_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         entry["chat_id"], entry["message_id"] = query.message.chat_id, query.message.message_id
         if copy_question_needed(entry):
-            # One more question first: copy to the Pi, or only seed on the seedbox (dl:w)
+            # One more question first: copy to the Pi, or only seed on the offsite box (dl:w)
             entry["ask_picks"] = picks
             text, kb = _copy_question_view(tag, entry, picks)
             await _safe_edit(query, text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
@@ -4355,8 +4355,8 @@ async def trtest_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append(f"<b>TVmaze</b> ⚠️ {html.escape(str(e)[:80])} — season picker will be manual")
     lines.append("")
 
-    # --- qBittorrent (seedbox only: there is none on the Pi, the seedbox part below covers it) ---
-    if seedbox_only():
+    # --- qBittorrent (offsite box only: there is none on the Pi, the offsite box part below covers it) ---
+    if offsite_only():
         pass
     elif not qbit_is_configured():
         lines.append(f"<b>qBittorrent</b> · <code>{html.escape(QBIT_URL)}</code>")
@@ -4377,8 +4377,8 @@ async def trtest_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception as e:
             lines.append(f"   ❌ Unexpected: <code>{html.escape(repr(e))}</code>")
 
-    # --- Seedbox (scripts/seedbox: downloads there, copies to the Pi) ---
-    sb_lines, sb_hints = await asyncio.to_thread(_seedbox_check)
+    # --- Offsite box (scripts/offsite: downloads there, copies to the Pi) ---
+    sb_lines, sb_hints = await asyncio.to_thread(_offsite_check)
     if sb_lines:
         if lines[-1]:
             lines.append("")
@@ -4396,49 +4396,49 @@ async def trtest_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _edit_msg(msg, "\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
 
 
-def _seedbox_check() -> tuple[list[str], list[str]]:
-    """/trtest's seedbox part: the same checks as `seedbox_sync.py --check`.
-    Nothing (no section) when the seedbox sync isn't set up on this machine."""
+def _offsite_check() -> tuple[list[str], list[str]]:
+    """/trtest's offsite box part: the same checks as `offsite_sync.py --check`.
+    Nothing (no section) when the offsite box sync isn't set up on this machine."""
     import importlib.util
-    if not features.on("seedbox"):
-        return ["<b>Seedbox</b> ➖ switched off in /features"], []
+    if not features.on("offsite"):
+        return ["<b>Offsite box</b> ➖ switched off in /features"], []
     here = os.path.dirname(os.path.abspath(__file__))
-    script = os.path.join(here, "..", "seedbox", "seedbox_sync.py")
-    env = os.path.join(here, "..", "seedbox", "seedbox.env")
+    script = os.path.join(here, "..", "offsite", "offsite_sync.py")
+    env = os.path.join(here, "..", "offsite", "offsite.env")
     if not os.path.exists(script):
         return [], []
     if not os.path.exists(env):
-        return ["<b>Seedbox</b> ➖ not set up <i>(scripts/seedbox/seedbox.env)</i>"], []
+        return ["<b>Offsite box</b> ➖ not set up <i>(scripts/offsite/offsite.env)</i>"], []
     try:
-        spec = importlib.util.spec_from_file_location("seedbox_sync", script)
+        spec = importlib.util.spec_from_file_location("offsite_sync", script)
         sb = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sb)
         cfg = sb.Config(env)
         if cfg.missing():
-            return ([f"<b>Seedbox</b> ❌ missing in seedbox.env: {html.escape(', '.join(cfg.missing()))}"],
-                    ["Fill in scripts/seedbox/seedbox.env (template seedbox.env.example)."])
-        out = [f"<b>Seedbox</b> · <code>{html.escape(cfg.ssh_host)}</code>"]
+            return ([f"<b>Offsite box</b> ❌ missing in offsite.env: {html.escape(', '.join(cfg.missing()))}"],
+                    ["Fill in scripts/offsite/offsite.env (template offsite.env.example)."])
+        out = [f"<b>Offsite box</b> · <code>{html.escape(cfg.ssh_host)}</code>"]
         hints = []
         for ok, what, detail in sb.connectivity(cfg):
             icon = "✅" if ok else ("❌" if ok is False else "ℹ️")
             out.append(f"   {icon} {html.escape(what)}: {html.escape(detail)}")
             if ok is False:
-                hints.append({"qBittorrent": "Seedbox qBittorrent: check SEEDBOX_QBIT_URL / user / password "
-                                             "(the seedbox's control panel).",
-                              "SSH": "Seedbox SSH: is the key on the seedbox? ssh-copy-id -i "
-                                     "~/.ssh/seedbox_ed25519.pub <user>@<host>",
+                hints.append({"qBittorrent": "Offsite box qBittorrent: check OFFSITE_QBIT_URL / user / password "
+                                             "(the offsite box's control panel).",
+                              "SSH": "Offsite box SSH: is the key on the offsite box? ssh-copy-id -i "
+                                     "~/.ssh/offsite_ed25519.pub <user>@<host>",
                               "copy tool": "Install rclone on the Pi: sudo apt install rclone",
-                              "last run": "Seedbox sync failed last time: journalctl -u seedbox-sync -n 50",
-                              }.get(what, f"Seedbox {what}: {detail}"))
+                              "last run": "Offsite box sync failed last time: journalctl -u offsite-sync -n 50",
+                              }.get(what, f"Offsite box {what}: {detail}"))
         return out, hints
     except Exception as e:
-        return [f"<b>Seedbox</b> ⚠️ check failed: <code>{html.escape(str(e)[:120])}</code>"], []
+        return [f"<b>Offsite box</b> ⚠️ check failed: <code>{html.escape(str(e)[:120])}</code>"], []
 
 
 # =============================================================
-# 🆓 /freeleech — PrivTracker torrents that don't count against your ratio
+# 🆓 /freeleech — PrivIndex torrents that don't count against your ratio
 # =============================================================
-PT_INDEXER = _env("PT_INDEXER", "privtracker")
+PX_INDEXER = _env("PX_INDEXER", "privindex")
 # Torznab categories asked for: 2000 = movies, 5000 = TV (sub-categories included).
 FREELEECH_CATEGORIES = [c.strip() for c in _env("FREELEECH_CATEGORIES", "2000,5000").split(",") if c.strip()]
 
@@ -4455,10 +4455,10 @@ def _guess_save_path(r: dict) -> str:
 
 def find_freeleech(query: str = "", categories: list[str] | None = None,
                    raw: bool = False, seen: set | None = None) -> tuple[list[dict], int, str]:
-    """Blocking. Ask Jackett's PrivTracker indexer (no query = its newest uploads) and keep
+    """Blocking. Ask Jackett's PrivIndex indexer (no query = its newest uploads) and keep
     the freeleech ones. Returns (freeleech results, how many were checked, error).
     categories: Torznab categories (default FREELEECH_CATEGORIES; [] = every category).
-    raw: the query is PrivTracker search syntax (like tags:FREELEECH), not title words, so
+    raw: the query is PrivIndex search syntax (like tags:FREELEECH), not title words, so
     results aren't checked for its words.
     seen: gets every checked result's key, to count unique ones over several searches."""
     cats = FREELEECH_CATEGORIES if categories is None else categories
@@ -4466,17 +4466,17 @@ def find_freeleech(query: str = "", categories: list[str] | None = None,
         return [], 0, "JACKETT_API_KEY is not configured"
     refresh_configured_indexers()
     ids = _configured_cache["ids"]
-    if ids is not None and PT_INDEXER not in ids:
-        return [], 0, "PrivTracker isn't set up in Jackett (log in with /trackers)"
-    _status, results, err = _jackett_search_one(PT_INDEXER, query, cats or None)
+    if ids is not None and PX_INDEXER not in ids:
+        return [], 0, "PrivIndex isn't set up in Jackett (log in with /trackers)"
+    _status, results, err = _jackett_search_one(PX_INDEXER, query, cats or None)
     if err and not results:
         return [], 0, err
-    results = merge_results(results if raw else _accept_results(PT_INDEXER, query, results), verbose=False)
+    results = merge_results(results if raw else _accept_results(PX_INDEXER, query, results), verbose=False)
     if seen is not None:
         seen.update(_result_dedupe_key(r) for r in results)
     free = []
     for r in results:
-        r["private"] = True   # it came from the PrivTracker indexer
+        r["private"] = True   # it came from the PrivIndex indexer
         if is_freeleech(r):
             r["save_path"] = _guess_save_path(r)
             free.append(r)
@@ -4485,11 +4485,11 @@ def find_freeleech(query: str = "", categories: list[str] | None = None,
 
 
 async def freeleech_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/freeleech [name] — PrivTracker freeleech: the newest uploads, or a search."""
+    """/freeleech [name] — PrivIndex freeleech: the newest uploads, or a search."""
     query = " ".join(context.args).strip()
     msg = await update.message.reply_text(
-        "🆓 <b>PrivTracker freeleech</b>\n<i>🔎 Checking "
-        + (f"PrivTracker for <b>{html.escape(query)}</b>" if query else "PrivTracker's newest uploads")
+        "🆓 <b>PrivIndex freeleech</b>\n<i>🔎 Checking "
+        + (f"PrivIndex for <b>{html.escape(query)}</b>" if query else "PrivIndex's newest uploads")
         + "…</i>", parse_mode="HTML")
     context.application.create_task(_run_freeleech(msg, context, query))
 
@@ -4509,7 +4509,7 @@ async def _run_freeleech(msg, context: ContextTypes.DEFAULT_TYPE, query: str) ->
     where = (f"for <b>{html.escape(query)}</b>" if query else "among the newest movies and TV")
     if not free:
         await _edit_msg(
-            msg, f"🆓 No PrivTracker freeleech {where} right now"
+            msg, f"🆓 No PrivIndex freeleech {where} right now"
                  + (f" ({checked} torrent(s) checked)." if checked else ".")
                  + "\n<i>Try <code>/freeleech &lt;name&gt;</code> to look for a title.</i>",
             parse_mode="HTML")
@@ -4517,10 +4517,10 @@ async def _run_freeleech(msg, context: ContextTypes.DEFAULT_TYPE, query: str) ->
     tag = _new_tag()
     pending_map = context.user_data.setdefault(PENDING_KEY, {})
     entry = {
-        "query": "🆓 PrivTracker freeleech" + (f" · {query}" if query else ""),
+        "query": "🆓 PrivIndex freeleech" + (f" · {query}" if query else ""),
         "parsed": {}, "results": free, "full_results": free, "page": 0,
         "media_type": None, "quality": None, "save_path": QBIT_SAVE_PATH,
-        "notes": [f"{len(free)} of {checked} PrivTracker torrent(s) "
+        "notes": [f"{len(free)} of {checked} PrivIndex torrent(s) "
                   + (f"for {query!r}" if query else "(newest movies and TV)")
                   + " are freeleech: downloads don't count against your ratio, uploads do. Still seed them."],
         "by_episode": False, "detected": "", "freeleech_view": True,

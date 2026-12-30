@@ -173,7 +173,7 @@ class Screen(unittest.IsolatedAsyncioTestCase):
             # Overview lists the demo's problems, worst first
             attention = app.query_one("#attention", OptionList)
             texts = [str(attention.get_option_at_index(i).prompt) for i in range(attention.option_count)]
-            self.assertTrue(any("seedbox-sync" in t for t in texts))
+            self.assertTrue(any("offsite-sync" in t for t in texts))
             self.assertTrue(any("jellyfin" in t for t in texts))
 
             # number keys switch tabs
@@ -212,7 +212,7 @@ class Screen(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.5)
             attention = app.query_one("#attention", OptionList)
             idx = next(i for i in range(attention.option_count)
-                       if "seedbox-sync" in str(attention.get_option_at_index(i).prompt))
+                       if "offsite-sync" in str(attention.get_option_at_index(i).prompt))
             attention.focus()
             attention.highlighted = idx
             await pilot.press("enter")
@@ -220,7 +220,7 @@ class Screen(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one(TabbedContent).active, "services")
             table = app.query_one("#pane-services", ListPane).table
             row_key, _ = table.coordinate_to_cell_key(table.cursor_coordinate)
-            self.assertEqual(row_key.value, "seedbox-sync.service")
+            self.assertEqual(row_key.value, "offsite-sync.service")
 
     async def test_help_opens_and_closes(self):
         app = CommandCenter(DemoSource(seed=1), refresh_s=60)

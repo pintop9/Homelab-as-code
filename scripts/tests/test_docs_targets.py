@@ -17,10 +17,10 @@ DOCS = {
     "docs/HOW_IT_WORKS.md": "# How\nThe webhook deploys.\n",
     "docs/HOMELAB.md": "# Homelab\n",
     "docs/CI.md": "Set `DOCS_SYNC_MODEL` to change the model. The `/ratio` command shows it.\n",
-    "docs/SEEDBOX.md": "Sync runs `scripts/seedbox/seedbox_sync.py` every 2 min.\n",
+    "docs/OFFSITE.md": "Sync runs `scripts/offsite/offsite_sync.py` every 2 min.\n",
     "scripts/gsbot/README.md": "# Bot\n",
     "pc/README.md": "Run `install.sh`.\n",
-    ".claude/skills/x/SKILL.md": "mentions seedbox_sync.py\n",
+    ".claude/skills/x/SKILL.md": "mentions offsite_sync.py\n",
 }
 
 
@@ -68,10 +68,10 @@ class Targets(Base):
         self.assertIn("docs/HOW_IT_WORKS.md", got)
         self.assertIn("docs/HOMELAB.md", got)
         self.assertNotIn("README.md", got)          # the root README isn't everyone's nearest README
-        self.assertNotIn("docs/SEEDBOX.md", got)
+        self.assertNotIn("docs/OFFSITE.md", got)
 
     def test_doc_naming_the_file(self):
-        self.assertIn("docs/SEEDBOX.md", self.targets(["scripts/seedbox/seedbox_sync.py"]))
+        self.assertIn("docs/OFFSITE.md", self.targets(["scripts/offsite/offsite_sync.py"]))
 
     def test_generic_names_dont_pick(self):
         self.assertNotIn("pc/README.md", self.targets(["hermes/install.sh"]))
@@ -92,27 +92,27 @@ class Targets(Base):
         self.assertEqual(self.targets(["scripts/tests/test_x.py", "docs/CI.md"], diff), [])
 
     def test_stale_docs_are_picked(self):
-        stale = "- docs/SEEDBOX.md:1: `scripts/x.py` names a path that isn't in the repo\n- gone.md:3: x\n"
-        self.assertEqual(self.targets(["docs/CI.md"], stale=stale), ["docs/SEEDBOX.md"])
+        stale = "- docs/OFFSITE.md:1: `scripts/x.py` names a path that isn't in the repo\n- gone.md:3: x\n"
+        self.assertEqual(self.targets(["docs/CI.md"], stale=stale), ["docs/OFFSITE.md"])
 
     def test_never_claude_or_github(self):
-        got = self.targets(["scripts/seedbox/seedbox_sync.py"])
+        got = self.targets(["scripts/offsite/offsite_sync.py"])
         self.assertFalse(any(p.startswith((".claude/", ".github/")) for p in got))
 
 
 class CommandLine(Base):
     def test_cli(self):
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
-            fh.write("scripts/seedbox/seedbox_sync.py\nscripts/tests/test_a.py\n")
+            fh.write("scripts/offsite/offsite_sync.py\nscripts/tests/test_a.py\n")
         try:
             out = subprocess.run([sys.executable, "-I", os.path.join(REPO, "scripts/docs_targets.py"),
                                   "--root", self.root, "--files", fh.name, "--stale", "/nonexistent"],
                                  capture_output=True, text=True, check=True).stdout.split()
-            self.assertIn("docs/SEEDBOX.md", out)
+            self.assertIn("docs/OFFSITE.md", out)
             rel = subprocess.run([sys.executable, "-I", os.path.join(REPO, "scripts/docs_targets.py"),
                                   "--relevant", "--files", fh.name], capture_output=True, text=True,
                                  check=True).stdout.split()
-            self.assertEqual(rel, ["scripts/seedbox/seedbox_sync.py"])
+            self.assertEqual(rel, ["scripts/offsite/offsite_sync.py"])
         finally:
             os.unlink(fh.name)
 

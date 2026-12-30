@@ -448,7 +448,7 @@ def _recreate(names: list[str]) -> tuple[bool, str]:
 def _dependents() -> list[str]:
     """The apps behind the VPN, minus one that is off on purpose (/schedule, `name=manual`, not
     started): the guard would otherwise report it as down and start it again."""
-    names = [n for n in DEPENDENTS if n != QBIT_CTR or not _seedbox_only()]
+    names = [n for n in DEPENDENTS if n != QBIT_CTR or not _offsite_only()]
     try:
         import scheduler
         return [n for n in names if not scheduler.parked(n)]
@@ -456,19 +456,19 @@ def _dependents() -> list[str]:
         return names
 
 
-def _seedbox_only() -> bool:
-    """Downloads run on the seedbox and the Pi has no qBittorrent: it isn't guarded, restarted or
+def _offsite_only() -> bool:
+    """Downloads run on the offsite box and the Pi has no qBittorrent: it isn't guarded, restarted or
     listed here any more. Jackett and FlareSolverr still are."""
     try:
         import torrent2
-        return torrent2.seedbox_only()
+        return torrent2.offsite_only()
     except Exception:  # noqa: BLE001
         return False
 
 
 def _traffic() -> str:
     """What goes through the VPN, for the screen's wording."""
-    return "searches" if _seedbox_only() else "downloads"
+    return "searches" if _offsite_only() else "downloads"
 
 
 def _restart_dependents(only_detached: bool) -> list[str]:
@@ -542,7 +542,7 @@ def render(st: dict) -> str:
                      + ("" if d["running"] else " · stopped"))
     if probs:
         lines += [""] + [f"• {html.escape(p)}" for p in probs]
-    what = "searches" if _seedbox_only() else "downloads and searches"
+    what = "searches" if _offsite_only() else "downloads and searches"
     lines += ["", f"<i>Always on: if the VPN drops, {what} have no internet, so "
                   "they never use your home IP.</i>"]
     return "\n".join(lines)

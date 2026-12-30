@@ -1,4 +1,4 @@
-"""🧹 /clean (cleanup.py): duplicates, junk, public seedbox torrents, PrivTracker list."""
+"""🧹 /clean (cleanup.py): duplicates, junk, public offsite box torrents, PrivIndex list."""
 import json
 import os
 import subprocess
@@ -273,7 +273,7 @@ class Scripts(unittest.TestCase):
         big = self.make("S/S.S01E01.mkv", 60 * MB)
         sample = self.make("S/Sample/s.mkv", 5 * MB)
         exe = self.make("S/setup.exe", 10)
-        self.make(".seedbox-incoming/S.S01E02.mkv", 60 * MB)
+        self.make(".offsite-incoming/S.S01E02.mkv", 60 * MB)
         os.makedirs(os.path.join(self.root, "Empty"))
         out = run_script(cl.SCAN_PY, {"roots": [self.root], "video": list(cl.VIDEO_EXTS), "junk": list(cl.JUNK_EXTS),
                                       "min": cl.MIN_VIDEO, "sample_max": cl.SAMPLE_MAX, "part_age": 0})
@@ -305,12 +305,12 @@ class Scripts(unittest.TestCase):
 
 
 class FakeSync:
-    """The bits of seedbox_sync that /clean uses."""
+    """The bits of offsite_sync that /clean uses."""
     def __init__(self, torrents, synced=None):
         self.t, self.synced, self.deleted, self.logged = torrents, synced or {}, [], []
 
     def kind(self, t):
-        return "pt" if "privtracker" in (t.get("tracker") or "") else ""
+        return "px" if "privindex" in (t.get("tracker") or "") else ""
 
     def surely_public(self, qb, t):
         return not t.get("private") and bool(t.get("tracker"))
@@ -336,15 +336,15 @@ class FakeSync:
 
 class Cfg:
     arr = {"tv-sonarr": "sonarr"}
-    seed_only = {"pt-hunt", "seed"}
+    seed_only = {"px-hunt", "seed"}
 
 
-class Seedbox(unittest.TestCase):
+class Offsite(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.NamedTemporaryFile()
         self.addCleanup(self.tmp.close)
         self.mod = FakeSync([
-            {"hash": "tl1", "name": "PT", "tracker": "https://tracker.privtracker.example/a", "size": 100,
+            {"hash": "px1", "name": "PX", "tracker": "https://tracker.privindex.example/a", "size": 100,
              "progress": 1, "seeding_time": 90000, "downloaded": 100, "uploaded": 250, "ratio": 2.5, "added_on": 2},
             {"hash": "pub1", "name": "Pub on Pi", "tracker": "udp://open.tracker:80", "size": 100, "progress": 1},
             {"hash": "pub2", "name": "Pub only here", "tracker": "udp://open.tracker:80", "size": 100, "progress": 0.4},
@@ -356,7 +356,7 @@ class Seedbox(unittest.TestCase):
             synced={"pub1": {"path": self.tmp.name}, "arr1": {"arr_import": True}})
         self.sb = (self.mod, Cfg(), self.mod)
 
-    def test_public_list_never_has_private_or_tl(self):
+    def test_public_list_never_has_private_or_px(self):
         items = cl.public_list(self.sb)
         self.assertEqual({i["hash"]: i["on_pi"] for i in items}, {"pub1": True, "pub2": False, "arr1": True})
         self.assertIn("3 public torrents", cl.public_text(items))
@@ -371,7 +371,7 @@ class Seedbox(unittest.TestCase):
     def test_delete_checks_again(self):
         items = cl.public_list(self.sb)
         self.mod.t[1]["private"] = True                      # changed since the list was shown
-        with patch("torrent2._seedbox_changed") as changed:
+        with patch("torrent2._offsite_changed") as changed:
             res = cl.delete_public(items, self.sb)
         self.assertEqual(self.mod.deleted, ["pub2", "arr1"])
         self.assertEqual(len(res["failed"]), 1)
@@ -380,15 +380,15 @@ class Seedbox(unittest.TestCase):
 
     def test_seed_only_is_never_offered_or_deleted(self):
         self.assertNotIn("seed1", [i["hash"] for i in cl.public_list(self.sb)])
-        with patch("torrent2._seedbox_changed"):
+        with patch("torrent2._offsite_changed"):
             res = cl.delete_public([{"hash": "seed1", "name": "Pub seed only"}], self.sb)
         self.assertEqual(self.mod.deleted, [])
         self.assertEqual(res["failed"], [["Pub seed only", "seed only now: kept"]])
 
-    def test_tl_list(self):
-        rows = cl.pt_list(self.sb)
-        self.assertEqual([r["hash"] for r in rows], ["tl1"])
-        text = cl.pt_text(rows)
+    def test_px_list(self):
+        rows = cl.px_list(self.sb)
+        self.assertEqual([r["hash"] for r in rows], ["px1"])
+        text = cl.px_text(rows)
         self.assertIn("1d 1h", text)
         self.assertIn("ratio 2.50", text)
 

@@ -36,13 +36,13 @@ SELF_CHECKS='^(ai-review|ai-review-gate)$'      # this workflow's own jobs
 RULES="$(dirname "$0")/required-checks.tsv"     # mandatory checks, read from the default branch
 # Paths that always need the owner: CI, review config, deploy path, secrets and their templates.
 # These also make a PR Codex-risky; being in OWNER_FILES or OWNER_DIRS below doesn't.
-PROTECTED='^\.github/|^\.pr_agent\.toml$|^\.gitignore$|^\.gitattributes$|(^|/)\.env|\.env\.example$|^scripts/pi-deploy\.sh$|^scripts/install-auto-update\.sh$|^scripts/steps/|^scripts/boot/|^scripts/(ci/)?install-[^/]*\.sh$|^scripts/seedbox/install\.sh$|^picc/install\.sh$|^whatsapp-bot/install\.sh$|^scripts/gsbot/rootsteps\.py$|^scripts/gsbot/install-service\.sh$|^pc/pc-step\.ps1$|^pc/install-pc-steps\.(ps1|sh)$|^hermes/ci/(install-(ci|pc)-runner|hermes-heal|os)\.sh$|^hermes/wsl/keep-wsl-running\.ps1$|^cloudflared/|^qbittorrent/vpn|secret|credential|token'
+PROTECTED='^\.github/|^\.pr_agent\.toml$|^\.gitignore$|^\.gitattributes$|(^|/)\.env|\.env\.example$|^scripts/pi-deploy\.sh$|^scripts/install-auto-update\.sh$|^scripts/steps/|^scripts/boot/|^scripts/(ci/)?install-[^/]*\.sh$|^scripts/offsite/install\.sh$|^picc/install\.sh$|^whatsapp-bot/install\.sh$|^scripts/gsbot/rootsteps\.py$|^scripts/gsbot/install-service\.sh$|^pc/pc-step\.ps1$|^pc/install-pc-steps\.(ps1|sh)$|^hermes/ci/(install-(ci|pc)-runner|hermes-heal|os)\.sh$|^hermes/wsl/keep-wsl-running\.ps1$|^cloudflared/|^qbittorrent/vpn|secret|credential|token'
 # More files with real power over the Pi, the PC or the safeguards. Kept apart from PROTECTED so they don't use up
 # Codex reviews. scripts/tests/test_ai_review_gate.py (OwnerFilesTest) lists what must and mustn't match.
 OWNER_FILES='^(docker-)?compose[^/]*\.ya?ml$|^media/docker-compose|^qbittorrent/custom-cont-init\.d/'   # containers
 OWNER_FILES+='|^scripts/(github_webhook|deploy_health|ci_switch|pihole_check|dora|sd_cleanup|pihole_list_health|pihole_list_vet|public_docs_sync)\.py$'
 OWNER_FILES+='|^scripts/(roles|safe-update|pi-weekly-maintenance|pi-recovery-setup|drive-onboard|pihole-allowlist|pihole-adlists|pihole-backup|healthchecks-ping)\.sh$'
-OWNER_FILES+='|^scripts/post-merge/|^scripts/seedbox/seedbox_sync\.py$|^config/kometa/apply-config\.sh$|^kagentdb/(backup\.sh$|setup)|^whatsapp-bot/index\.js$'
+OWNER_FILES+='|^scripts/post-merge/|^scripts/offsite/offsite_sync\.py$|^config/kometa/apply-config\.sh$|^kagentdb/(backup\.sh$|setup)|^whatsapp-bot/index\.js$'
 OWNER_FILES+='|(^|/)install[^/]*\.(sh|ps1)$|^hermes/wsl/(setup|ollama-relay)\.sh$|^hermes/host-dns\.sh$|^watchsync/setup\.sh$|^pc/(auto-update\.(sh|ps1)|firmware\.ps1)$|^pc/ansible/.*\.ya?ml$|^handheld/save-backup\.sh$'
 OWNER_FILES+='|^\.gitleaks(\.toml|ignore)$|^config/pihole/(allowlist|never-block)\.txt$'   # leak guards, Pi-hole
 OWNER_FILES+='|(^|/)(CLAUDE|AGENTS)(\.[^/]*)?\.md$|(^|/)\.claude/|(^|/)\.mcp\.json$|^hermes/ssh-mcp/playbooks/'   # what the AI agents are told

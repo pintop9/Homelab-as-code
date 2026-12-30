@@ -971,16 +971,16 @@ def _onoff(v: bool) -> str:
     return "✅ On" if v else "❌ Off"
 
 
-# Seedbox only: the bot renames through a qBittorrent next to the files, and the seedbox's files are
-# the seedbox's own (the sync copies them as they are), so /rename has nothing to work on.
-SEEDBOX_ONLY_TEXT = ("✏️ <b>Episode naming</b>\n\nNot available with the seedbox: the bot doesn't rename "
+# Offsite box only: the bot renames through a qBittorrent next to the files, and the offsite box's files are
+# the offsite box's own (the sync copies them as they are), so /rename has nothing to work on.
+OFFSITE_ONLY_TEXT = ("✏️ <b>Episode naming</b>\n\nNot available with the offsite box: the bot doesn't rename "
                      "files there, and its copies arrive on the Pi under their own names. Sonarr and Radarr "
                      "name what they import; /clean drops site tags from the rest.")
 
 
 async def render_panel(context, note: str = "") -> tuple[str, InlineKeyboardMarkup]:
-    if torrent.seedbox_only():
-        return SEEDBOX_ONLY_TEXT, InlineKeyboardMarkup([])
+    if torrent.offsite_only():
+        return OFFSITE_ONLY_TEXT, InlineKeyboardMarkup([])
     s = await asyncio.to_thread(load_settings)
     log = await asyncio.to_thread(load_log)
     # The buttons below show each setting; the quote says what they do, opened only if you want it.
@@ -1094,7 +1094,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     action = parts[1] if len(parts) > 1 else "open"
     arg = parts[2] if len(parts) > 2 else ""
     note = ""
-    if torrent.seedbox_only():      # a button on an older message: only the panel's note is left
+    if torrent.offsite_only():      # a button on an older message: only the panel's note is left
         action = "open"
     if action == "set" and arg:
         s = await asyncio.to_thread(load_settings)

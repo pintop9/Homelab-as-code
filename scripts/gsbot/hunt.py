@@ -1,30 +1,30 @@
 """
-🏹 hunt.py — freeleech Hunt: PrivTracker freeleech torrents worth seeding for upload  (/hunt)
+🏹 hunt.py — freeleech Hunt: PrivIndex freeleech torrents worth seeding for upload  (/hunt)
 =================================================================
-Freeleech downloads don't count against your PrivTracker ratio, but what you upload does. So a
-popular freeleech torrent on the seedbox is free ratio. /hunt (🏹 Freeleech hunt in ⬇️ Get media):
-  • asks Jackett's PrivTracker indexer for freeleech-tagged torrents (PrivTracker search
+Freeleech downloads don't count against your PrivIndex ratio, but what you upload does. So a
+popular freeleech torrent on the offsite box is free ratio. /hunt (🏹 Freeleech hunt in ⬇️ Get media):
+  • asks Jackett's PrivIndex indexer for freeleech-tagged torrents (PrivIndex search
     tags:FREELEECH, HUNT_QUERY), once per entry of HUNT_CATEGORIES (all, movies, TV by default)
-    so the list reaches further back than one page. Jackett returns PrivTracker's newest first
+    so the list reaches further back than one page. Jackett returns PrivIndex's newest first
     and one page per search, so plain newest uploads (what this did at first) are mostly minutes
     old with a handful of seeders. If the tag search finds no freeleech, it falls back to that.
   • keeps the freeleech ones (same test as /freeleech: Jackett's download factor is 0)
-  • drops what's too big (HUNT_MAX_GB) or wouldn't fit in the seedbox's free room
+  • drops what's too big (HUNT_MAX_GB) or wouldn't fit in the offsite box's free room
   • ranks the rest by popularity: most seeders first, then leechers (who you upload to), and
     shows the best HUNT_LIMIT
 It is the normal results list: tap a name to pick it, then 📥. Nothing is grabbed by itself.
-With PT_COOKIE set, the notes also show your PrivTracker account ratio (ratio.py, 📊 /ratio).
+With PX_COOKIE set, the notes also show your PrivIndex account ratio (ratio.py, 📊 /ratio).
 
 After 📥 the bot asks whether to copy it to the Pi (torrent2's copy question; 🌱 Seed only is the
-first button here). Seed only goes to the seedbox in category pt-hunt (HUNT_CATEGORY). The seedbox
-sync treats that category as seed-only (SEEDBOX_SEED_ONLY): it's never copied to the Pi, and it
-leaves the seedbox by the PrivTracker clean-up rules once its hit-and-run is done. 📥 Copy to the Pi
-sends it like any /dl grab (sb-movies / sb-shows / sb-other, by its PrivTracker category).
+first button here). Seed only goes to the offsite box in category px-hunt (HUNT_CATEGORY). The offsite box
+sync treats that category as seed-only (OFFSITE_SEED_ONLY): it's never copied to the Pi, and it
+leaves the offsite box by the PrivIndex clean-up rules once its hit-and-run is done. 📥 Copy to the Pi
+sends it like any /dl grab (sb-movies / sb-shows / sb-other, by its PrivIndex category).
 DL_ASK_COPY=off skips the question: every Hunt grab only seeds.
 
 Freeleech can end at any time, and then the rest of a download counts. So the list is checked
 live when you open it, a grab from a list older than HUNT_FRESH_MIN (30) minutes is refused, and
-the size cap keeps downloads short. With the seedbox off (QBIT_SEEDBOX), /hunt says so and stops:
+the size cap keeps downloads short. With the offsite box off (QBIT_OFFSITE), /hunt says so and stops:
 the Pi can't seed from behind CGNAT.
 
 No callback prefix of its own: the list's buttons are /dl's (dl:).
@@ -56,11 +56,11 @@ def _float(name: str, default: float) -> float:
 
 HUNT_LIMIT = int(_float("HUNT_LIMIT", 10))
 HUNT_MAX_GB = _float("HUNT_MAX_GB", 30)          # 0 = no cap
-HUNT_CATEGORY = _env("HUNT_CATEGORY", "pt-hunt")  # the seedbox qBittorrent category (seed-only)
-# One PrivTracker search per entry: a Torznab category, or "all" for every category. Each search
-# is one page of PrivTracker's newest, so a few of them reach further back.
+HUNT_CATEGORY = _env("HUNT_CATEGORY", "px-hunt")  # the offsite box qBittorrent category (seed-only)
+# One PrivIndex search per entry: a Torznab category, or "all" for every category. Each search
+# is one page of PrivIndex's newest, so a few of them reach further back.
 HUNT_CATEGORIES = [c.strip() for c in _env("HUNT_CATEGORIES", "all,2000,5000").split(",") if c.strip()]
-# PrivTracker search syntax for freeleech only; "off" = plain newest uploads
+# PrivIndex search syntax for freeleech only; "off" = plain newest uploads
 HUNT_QUERY = _env("HUNT_QUERY", "tags:FREELEECH")
 GB = 1e9
 
@@ -99,16 +99,16 @@ def search(query: str) -> tuple[list[dict], int, str]:
 ROOM_MAX_AGE = 3 * 3600   # the sync measures every hour; older than this, it's not running
 
 
-def seedbox_room() -> tuple[float | None, float | None]:
-    """(free bytes, used %) from the seedbox sync's last disk check (hourly; ignored after ROOM_MAX_AGE),
+def offsite_room() -> tuple[float | None, float | None]:
+    """(free bytes, used %) from the offsite box sync's last disk check (hourly; ignored after ROOM_MAX_AGE),
     (None, None) when it isn't known."""
     try:
         here = os.path.dirname(os.path.abspath(__file__))
         spec = importlib.util.spec_from_file_location(
-            "seedbox_sync", os.path.join(here, "..", "seedbox", "seedbox_sync.py"))
+            "offsite_sync", os.path.join(here, "..", "offsite", "offsite_sync.py"))
         sync = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sync)
-        cfg = sync.Config(t.SEEDBOX_ENV)
+        cfg = sync.Config(t.OFFSITE_ENV)
         usage = sync.load_state().get("usage") or {}
         used = usage.get("used")
         if used is None or cfg.quota_gb <= 0 or time.time() - float(usage.get("at") or 0) > ROOM_MAX_AGE:
@@ -137,23 +137,23 @@ def pick(free: list[dict], room: float | None) -> tuple[list[dict], int, int]:
 
 def find() -> dict:
     """Blocking. Everything the list needs, or {"error": …}."""
-    if not t.seedbox_adds_on():
-        return {"error": "🏹 Hunt grabs only seed on the seedbox, and sending downloads there is off. "
-                         "Turn it on with QBIT_SEEDBOX=on in the bot's .env (the Pi can't seed from home)."}
+    if not t.offsite_adds_on():
+        return {"error": "🏹 Hunt grabs only seed on the offsite box, and sending downloads there is off. "
+                         "Turn it on with QBIT_OFFSITE=on in the bot's .env (the Pi can't seed from home)."}
     query = "" if HUNT_QUERY.lower() in ("", "off", "none") else HUNT_QUERY
     free, checked, err = search(query)
     newest = not query
     if query and not err and not free:
-        # PrivTracker didn't take the tag search: look at the newest uploads instead
+        # PrivIndex didn't take the tag search: look at the newest uploads instead
         free, checked, err = search("")
         newest = True
     if err:
         return {"error": err}
-    room, pct = seedbox_room()
+    room, pct = offsite_room()
     picks, too_big, no_room = pick(free, room)
     now = time.time()
     for r in picks:
-        r["seedbox_category"] = HUNT_CATEGORY
+        r["offsite_category"] = HUNT_CATEGORY
         r["checked_at"] = now
         r["save_path"] = t._guess_save_path(r)   # where a copy goes if you pick 📥 Copy to the Pi
     return {"picks": picks, "free": len(free), "checked": checked, "too_big": too_big,
@@ -161,7 +161,7 @@ def find() -> dict:
 
 
 def ratio_line() -> str:
-    """Your PrivTracker account ratio (📊 /ratio), when PT_COOKIE is set and it can be read."""
+    """Your PrivIndex account ratio (📊 /ratio), when PX_COOKIE is set and it can be read."""
     try:
         import ratio
         return ratio.hunt_line()
@@ -170,34 +170,34 @@ def ratio_line() -> str:
 
 
 def notes(found: dict) -> list[str]:
-    where = ("newest PrivTracker torrent(s) are freeleech" if found.get("newest")
-             else "PrivTracker freeleech torrent(s) checked")
+    where = ("newest PrivIndex torrent(s) are freeleech" if found.get("newest")
+             else "PrivIndex freeleech torrent(s) checked")
     head = (f"{found['free']} of {found['checked']} {where}." if found.get("newest")
             else f"{found['free']} {where}.")
     if t.DL_ASK_COPY:
-        out = [head + " After you pick, I ask: 🌱 seed only on the seedbox (never copied to the Pi), or "
-               "📥 copy to the Pi too. Either way it leaves the seedbox by the PrivTracker clean-up rules."]
+        out = [head + " After you pick, I ask: 🌱 seed only on the offsite box (never copied to the Pi), or "
+               "📥 copy to the Pi too. Either way it leaves the offsite box by the PrivIndex clean-up rules."]
     else:
-        out = [head + " Grabs only seed on the seedbox (never copied to the Pi) and leave it by the "
-               "PrivTracker clean-up rules."]
+        out = [head + " Grabs only seed on the offsite box (never copied to the Pi) and leave it by the "
+               "PrivIndex clean-up rules."]
     skipped = []
     if found["too_big"]:
         skipped.append(f"{found['too_big']} over {HUNT_MAX_GB:g} GB")
     if found["no_room"]:
-        skipped.append(f"{found['no_room']} bigger than the seedbox's free room")
+        skipped.append(f"{found['no_room']} bigger than the offsite box's free room")
     if skipped:
         out.append("Left out: " + ", ".join(skipped) + ".")
     if found.get("ratio"):
         out.append(found["ratio"])
     if found["pct"] is not None:
-        out.append(f"Seedbox {found['pct']:.0f}% full ({found['room'] / GB:.0f} GB free).")
+        out.append(f"Offsite box {found['pct']:.0f}% full ({found['room'] / GB:.0f} GB free).")
     out.append(f"Freeleech can end: grab within {t.HUNT_FRESH_SECONDS // 60} min, or open 🏹 Hunt again.")
     return out
 
 
 async def hunt_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = await update.effective_message.reply_text(
-        "🏹 <b>Freeleech hunt</b>\n<i>🔎 Searching PrivTracker's freeleech (takes a few seconds)…</i>",
+        "🏹 <b>Freeleech hunt</b>\n<i>🔎 Searching PrivIndex's freeleech (takes a few seconds)…</i>",
         parse_mode="HTML")
     context.application.create_task(_run(msg, context))
 
@@ -215,7 +215,7 @@ async def _run(msg, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if not found["picks"]:
         why = next((n for n in notes(found) if n.startswith("Left out:")), "")
-        await t._edit_msg(msg, "🏹 No freeleech worth grabbing on PrivTracker right now"
+        await t._edit_msg(msg, "🏹 No freeleech worth grabbing on PrivIndex right now"
                                f" ({found['checked']} checked, {found['free']} freeleech)."
                                + (f"\n<i>{html.escape(why)}</i>" if why else "")
                                + "\n<i>Try again later: new freeleech shows up all the time.</i>",
@@ -242,5 +242,5 @@ async def _run(msg, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 def register(app) -> None:
     app.add_handler(CommandHandler(["hunt", "flhunt"], hunt_command))
-    print(f"✅ /hunt registered  (PrivTracker freeleech for upload: top {HUNT_LIMIT}, "
-          f"≤ {HUNT_MAX_GB:g} GB, seedbox category {HUNT_CATEGORY})")
+    print(f"✅ /hunt registered  (PrivIndex freeleech for upload: top {HUNT_LIMIT}, "
+          f"≤ {HUNT_MAX_GB:g} GB, offsite box category {HUNT_CATEGORY})")

@@ -1,7 +1,7 @@
 """
-🔐 Private trackers for gsbot (PrivTracker, BookTracker, any Jackett tracker)
+🔐 Private indexers for gsbot (PrivIndex, BookIndex, any Jackett tracker)
 =================================================================
-/trackers opens a panel where you log in to private trackers from Telegram.
+/trackers opens a panel where you log in to private indexers from Telegram.
 
 How it works
   • The login is handed to Jackett (its admin API) — Jackett checks it with the
@@ -12,7 +12,7 @@ How it works
     automatically — see torrent2.indexer_chain(). Results are marked 🔐 and
     downloaded as .torrent files through Jackett (private torrents never get
     extra public trackers added).
-  • /ab <title> searches audiobooks (BookTracker + public sites).
+  • /ab <title> searches audiobooks (BookIndex + public sites).
 
 Env
   JACKETT_HOST / JACKETT_API_KEY   (shared with torrent2)
@@ -63,29 +63,29 @@ FLOW_TTL = 15 * 60
 PRIVATE_TYPES = ("private", "semi-private")
 
 KNOWN = {
-    "privtracker": {
-        "name": "PrivTracker", "icon": "🎬", "what": "movies & shows",
-        "help": ("Your PrivTracker <b>username</b> and <b>password</b>. If your account uses 2FA, "
-                 "also the <b>Alt 2FA token</b> (PrivTracker → Profile → Alt 2FA Token) — "
+    "privindex": {
+        "name": "PrivIndex", "icon": "🎬", "what": "movies & shows",
+        "help": ("Your PrivIndex <b>username</b> and <b>password</b>. If your account uses 2FA, "
+                 "also the <b>Alt 2FA token</b> (PrivIndex → Profile → Alt 2FA Token) — "
                  "otherwise just skip that step."),
     },
-    "booktracker": {
-        "name": "BookTracker", "icon": "🎧", "what": "audiobooks & ebooks",
-        "help": ("BookTracker logs in with a <b>bkt_id</b>, not your password:\n"
-                 "1. booktracker.example → <b>Preferences → Security</b>\n"
+    "bookindex": {
+        "name": "BookIndex", "icon": "🎧", "what": "audiobooks & ebooks",
+        "help": ("BookIndex logs in with a <b>bkx_id</b>, not your password:\n"
+                 "1. bookindex.example → <b>Preferences → Security</b>\n"
                  "2. Create a session for the IP your Pi uses (pick <b>ASN-locked</b> if your "
                  "home IP changes)\n"
-                 "3. Copy the long <code>bkt_id</code> value and send it here."),
+                 "3. Copy the long <code>bkx_id</code> value and send it here."),
     },
 }
 FIELD_PROMPTS = {
     "username": "👤 Send your <b>username</b>",
     "password": "🔑 Send your <b>password</b>",
     "alt2fatoken": "🔐 Send your <b>Alt 2FA token</b> — or tap ⏭ Skip if you don't use 2FA",
-    "bkt_id": "🔑 Send your <b>bkt_id</b>",
+    "bkx_id": "🔑 Send your <b>bkx_id</b>",
 }
 _NOT_SECRET = {"username", "user", "email", "login"}
-_REQUIRED = {"username", "password", "bkt_id"}
+_REQUIRED = {"username", "password", "bkx_id"}
 
 
 def _clean(text: str, limit: int = 300) -> str:
@@ -300,7 +300,7 @@ def _label(tid: str, c: dict | None = None) -> str:
 
 async def render_panel(note: str = "") -> tuple[str, InlineKeyboardMarkup]:
     rows: list[list[InlineKeyboardButton]] = []
-    lines = ["🔐 <b>Private trackers</b>",
+    lines = ["🔐 <b>Private indexers</b>",
              "<i>Logins are checked and kept by Jackett. Messages you send while logging in "
              "are deleted right away.</i>", ""]
     try:
@@ -327,7 +327,7 @@ async def render_panel(note: str = "") -> tuple[str, InlineKeyboardMarkup]:
             rows.append([InlineKeyboardButton(f"🔑 Log in to {k['name']}", callback_data=f"tk:add:{tid}")])
     others = [c for c in conf if c.get("type") in PRIVATE_TYPES and c["id"] not in KNOWN]
     if others:
-        lines += ["", "<b>Other private trackers in Jackett</b>"]
+        lines += ["", "<b>Other private indexers in Jackett</b>"]
         for c in others:
             err = _clean(c.get("last_error") or "", 120)
             lines.append(f"{'⚠️' if err else '✅'} {html.escape(c.get('name') or c['id'])}"
@@ -338,11 +338,11 @@ async def render_panel(note: str = "") -> tuple[str, InlineKeyboardMarkup]:
               "🔎 <code>/dl</code> searches every logged-in tracker automatically "
               "(🔐 marks their results).",
               "🎧 <code>/ab &lt;title&gt;</code> searches audiobooks."]
-    if not torrent.DL_PRIVATE_TRACKERS:
-        lines.append("⚠️ <i>DL_PRIVATE_TRACKERS=off — /dl ignores private trackers.</i>")
+    if not torrent.DL_PRIVATE_INDEXERS:
+        lines.append("⚠️ <i>DL_PRIVATE_INDEXERS=off — /dl ignores private indexers.</i>")
     if note:
         lines += ["", note]
-    rows.append([InlineKeyboardButton("➕ Other private tracker", callback_data="tk:other"),
+    rows.append([InlineKeyboardButton("➕ Other private indexer", callback_data="tk:other"),
                  InlineKeyboardButton("🔄 Refresh", callback_data="tk:open")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
@@ -350,7 +350,7 @@ async def render_panel(note: str = "") -> tuple[str, InlineKeyboardMarkup]:
 def _flow_view(flow: dict, extra: str = "") -> tuple[str, InlineKeyboardMarkup]:
     name = flow.get("name") or "a tracker"
     if flow["step"] == "id":
-        text = ("➕ <b>Another private tracker</b>\n\n"
+        text = ("➕ <b>Another private indexer</b>\n\n"
                 "Send its name or Jackett id (e.g. <code>iptorrents</code>, "
                 "<code>filelist</code>, <code>bibliotik</code>).")
         kb = [[InlineKeyboardButton("❌ Cancel", callback_data="tk:cancel")]]
@@ -416,14 +416,14 @@ async def _finish(bot, context, flow: dict) -> None:
     if ok:
         print(f"[trackers] logged in to {tid}")
         note = (f"✅ <b>Logged in to {html.escape(name)}.</b> /dl will search it from now on"
-                + (" · try <code>/ab &lt;title&gt;</code> for audiobooks" if tid == "booktracker" else "") + ".")
+                + (" · try <code>/ab &lt;title&gt;</code> for audiobooks" if tid == "bookindex" else "") + ".")
         text, kb = await render_panel(note)
         await _show(bot, flow, text, kb)
         return
     print(f"[trackers] login to {tid} failed: {err}")
     text = f"❌ <b>{html.escape(name)} login failed</b>\n\n<code>{html.escape(err[:300])}</code>"
-    if tid == "booktracker":
-        text += ("\n\n<i>A bkt_id only works from the IP (or ASN) it was created for — "
+    if tid == "bookindex":
+        text += ("\n\n<i>A bkx_id only works from the IP (or ASN) it was created for — "
                  "make the session for your Pi's internet connection.</i>")
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Try again", callback_data=f"tk:add:{tid}"),
                                 InlineKeyboardButton("⬅️ Trackers", callback_data="tk:open")]])
@@ -570,4 +570,4 @@ def register(app) -> None:
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text), group=-1)
     app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^tk:"))
     app.add_handler(CommandHandler(["trackers", "tracker"], trackers_cmd))
-    print(f"✅ Private trackers registered  (/trackers · admin password set: {bool(JACKETT_ADMIN_PASSWORD)})")
+    print(f"✅ Private indexers registered  (/trackers · admin password set: {bool(JACKETT_ADMIN_PASSWORD)})")

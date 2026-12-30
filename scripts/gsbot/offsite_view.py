@@ -1,23 +1,23 @@
 """
-📤 seedbox_view.py — live status of what is being copied from the seedbox  (/uploads)
+📤 offsite_view.py — live status of what is being copied from the offsite box  (/uploads)
 =================================================================
-The seedbox sync (scripts/seedbox/seedbox_sync.py, within ~15 s of a download finishing) copies finished downloads
+The offsite box sync (scripts/offsite/offsite_sync.py, within ~15 s of a download finishing) copies finished downloads
 to the Pi with rclone (or rsync) into a hidden staging folder, then moves them into the
 library. /uploads shows, per FILE:
   • 📤 Copying now: progress bar, GB copied of the file's real size, speed, time left
-  • ⏳ Waiting: finished on the seedbox, not copied yet
-  • ⬇️ Still downloading on the seedbox, with %
+  • ⏳ Waiting: finished on the offsite box, not copied yet
+  • ⬇️ Still downloading on the offsite box, with %
 Buttons: 🔄 Refresh · 📡 Live (edits the message every LIVE_EVERY s for LIVE_STEPS rounds).
 
 How progress is measured: rclone pre-sizes a big file and fills it in chunks (multi-thread
 streams), so its size on disk lies. "Copied" = bytes really written (allocated blocks),
-capped at the file's size. Totals come from the seedbox's qBittorrent (exact), else from
+capped at the file's size. Totals come from the offsite box's qBittorrent (exact), else from
 the local size. The torrent list comes from qBittorrent's /sync/maindata on one session kept between
 looks: after the first, only what changed (a few hundred bytes), not the full list and a new login. Speed = bytes written since the previous look (kept per file in memory).
 
 Read-only: never starts, stops or moves anything. The transfer is found in /proc (the
-rclone/rsync process the sync started); seedbox credentials come from
-scripts/seedbox/seedbox.env through the sync's own Config, never printed.
+rclone/rsync process the sync started); offsite box credentials come from
+scripts/offsite/offsite.env through the sync's own Config, never printed.
 Callback prefix "ul:".
 """
 from __future__ import annotations
@@ -41,15 +41,15 @@ def _env(name: str, default: str = "") -> str:
 
 OWNER_ID = int(_env("TELEGRAM_ALLOWED_USER_ID", "0") or "0")
 HERE = os.path.dirname(os.path.abspath(__file__))
-SEEDBOX_DIR = os.path.join(HERE, "..", "seedbox")
-SEEDBOX_ENV = _env("SEEDBOX_ENV", os.path.join(SEEDBOX_DIR, "seedbox.env"))
-SEEDBOX_CACHE_S = 30           # ask the seedbox's qBittorrent at most this often
+OFFSITE_DIR = os.path.join(HERE, "..", "offsite")
+OFFSITE_ENV = _env("OFFSITE_ENV", os.path.join(OFFSITE_DIR, "offsite.env"))
+OFFSITE_CACHE_S = 30           # ask the offsite box's qBittorrent at most this often
 LIVE_STEPS, LIVE_EVERY = 20, 6  # 📡 Live: 20 updates, 6 s apart (2 minutes)
 MAX_FILES = 12                  # per transfer, in the message
 
 _prev: dict[str, tuple[float, int]] = {}      # local file → (time, bytes written) at the last look
-_seedbox_cache: dict = {"t": 0.0, "torrents": [], "files": {}, "error": ""}
-_info_lock = threading.Lock()   # seedbox_info: one look at the seedbox at a time
+_offsite_cache: dict = {"t": 0.0, "torrents": [], "files": {}, "error": ""}
+_info_lock = threading.Lock()   # offsite_info: one look at the offsite box at a time
 # one qBittorrent session kept between looks, and its /sync/maindata state (hash → full row)
 _session: dict = {"key": None, "sync": None, "cfg": None, "qb": None, "rid": 0, "rows": {}}
 _live: set = set()
@@ -111,7 +111,7 @@ def running_transfers() -> list[dict]:
             continue
         if not argv or os.path.basename(argv[0]) not in ("rclone", "rsync"):
             continue
-        if not any("seedbox" in a for a in argv):       # only the seedbox sync's copies
+        if not any("offsite" in a for a in argv):       # only the offsite box sync's copies
             continue
         t = parse_transfer(argv)
         if t:
@@ -134,33 +134,33 @@ def written(path: str) -> tuple[int, int]:
 
 
 # =============================================================
-# 🌱 the seedbox's qBittorrent (exact sizes, waiting / downloading)
+# 🌱 the offsite box's qBittorrent (exact sizes, waiting / downloading)
 # =============================================================
 def _sync_module():
-    spec = importlib.util.spec_from_file_location("seedbox_sync", os.path.join(SEEDBOX_DIR, "seedbox_sync.py"))
+    spec = importlib.util.spec_from_file_location("offsite_sync", os.path.join(OFFSITE_DIR, "offsite_sync.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
 def _client():
-    """(sync module, Config, Qbit) kept between looks; a new session when seedbox.env or the sync's
+    """(sync module, Config, Qbit) kept between looks; a new session when offsite.env or the sync's
     code changed (new settings, new login)."""
     try:
-        key = (os.path.getmtime(SEEDBOX_ENV), os.path.getmtime(os.path.join(SEEDBOX_DIR, "seedbox_sync.py")))
+        key = (os.path.getmtime(OFFSITE_ENV), os.path.getmtime(os.path.join(OFFSITE_DIR, "offsite_sync.py")))
     except OSError:
         key = None
     if _session["qb"] is None or key != _session["key"]:
         sync = _sync_module()
-        cfg = sync.Config(SEEDBOX_ENV)
+        cfg = sync.Config(OFFSITE_ENV)
         if not cfg.qbit_url:
-            raise RuntimeError("SEEDBOX_QBIT_URL isn't set in seedbox.env")
+            raise RuntimeError("OFFSITE_QBIT_URL isn't set in offsite.env")
         _session.update(key=key, sync=sync, cfg=cfg, qb=sync.Qbit(cfg), rid=0, rows={})
     return _session["sync"], _session["cfg"], _session["qb"]
 
 
 def _torrents(qb) -> list[dict]:
-    """The seedbox's torrents. The first call logs in and gets them all; later calls only what changed
+    """The offsite box's torrents. The first call logs in and gets them all; later calls only what changed
     since (/sync/maindata with the last rid), merged into the rows kept here."""
     if _session["rid"] == 0:
         qb.login()
@@ -175,22 +175,22 @@ def _torrents(qb) -> list[dict]:
     return [dict(t) for t in rows.values()]
 
 
-def seedbox_info(names: list[str]) -> dict:
+def offsite_info(names: list[str]) -> dict:
     """{"torrents": [...], "files": {torrent name: {relative path: size}}, "error": str}. Cached.
     One look at a time: two live views share the session and cache (before, one could break the
-    other's update and show "seedbox not reachable" for a while)."""
+    other's update and show "offsite box not reachable" for a while)."""
     with _info_lock:
-        return _seedbox_info(names)
+        return _offsite_info(names)
 
 
-def _seedbox_info(names: list[str]) -> dict:
+def _offsite_info(names: list[str]) -> dict:
     now = time.time()
-    if now - _seedbox_cache["t"] < SEEDBOX_CACHE_S and all(n in _seedbox_cache["files"] for n in names):
-        return _seedbox_cache
+    if now - _offsite_cache["t"] < OFFSITE_CACHE_S and all(n in _offsite_cache["files"] for n in names):
+        return _offsite_cache
     try:
         sync, cfg, qb = _client()
         torrents = _torrents(qb)
-        files = dict(_seedbox_cache["files"]) if now - _seedbox_cache["t"] < SEEDBOX_CACHE_S else {}
+        files = dict(_offsite_cache["files"]) if now - _offsite_cache["t"] < OFFSITE_CACHE_S else {}
         import json, urllib.parse
         for t in torrents:
             name = os.path.basename((t.get("content_path") or "").rstrip("/")) or t.get("name") or ""
@@ -210,16 +210,16 @@ def _seedbox_info(names: list[str]) -> dict:
         refused = st.get("refused") or {}
         for t in torrents:
             t["_synced"] = t["hash"] in synced or "synced" in sync.tags_of(t)
-            # seed-only (e.g. /hunt's pt-hunt) or no destination: the sync never copies it, so it isn't "waiting";
+            # seed-only (e.g. /hunt's px-hunt) or no destination: the sync never copies it, so it isn't "waiting";
             # nor is one it refused (a program in it, no video) while it stays in that category
             no = refused.get(t["hash"])
             t["_no_copy"] = not sync.dest_for(cfg, t) or bool(
                 isinstance(no, dict) and no.get("category", "") == (t.get("category") or ""))
-        _seedbox_cache.update(t=now, torrents=torrents, files=files, error="")
+        _offsite_cache.update(t=now, torrents=torrents, files=files, error="")
     except Exception as e:  # noqa: BLE001 — the view still shows local progress
         _session.update(qb=None, rid=0, rows={})     # start over with a new login next time
-        _seedbox_cache.update(t=now, error=f"{type(e).__name__}: {str(e)[:120]}")
-    return _seedbox_cache
+        _offsite_cache.update(t=now, error=f"{type(e).__name__}: {str(e)[:120]}")
+    return _offsite_cache
 
 
 # =============================================================
@@ -229,7 +229,7 @@ def snapshot() -> dict:
     """Blocking. Everything the screen needs."""
     now = time.time()
     transfers = running_transfers()
-    info = seedbox_info([t["name"] for t in transfers])
+    info = offsite_info([t["name"] for t in transfers])
     for tr in transfers:
         expected = info["files"].get(tr["name"], {})
         local = tr["local"]
@@ -326,7 +326,7 @@ def _short(name: str, n: int = 52) -> str:
 
 
 def render(snap: dict, live_left: int = 0) -> tuple[str, InlineKeyboardMarkup]:
-    lines = [f"📤 <b>Seedbox → Pi</b> · {time.strftime('%H:%M:%S', time.localtime(snap['at']))}"]
+    lines = [f"📤 <b>Offsite box → Pi</b> · {time.strftime('%H:%M:%S', time.localtime(snap['at']))}"]
     trs = snap["transfers"]
     if not trs:
         lines += ["", "😴 Nothing is being copied right now. A copy starts within seconds of a download finishing."]
@@ -372,12 +372,12 @@ def render(snap: dict, live_left: int = 0) -> tuple[str, InlineKeyboardMarkup]:
         lines += ["", f"⏳ <b>Waiting to copy</b> ({len(snap['waiting'])})"]
         lines += [f"  • {html.escape(_shown(w['name'])[:60])} · {_gb(w['size'])}" for w in snap["waiting"][:8]]
     if snap["downloading"]:
-        lines += ["", f"⬇️ <b>Still downloading on the seedbox</b> ({len(snap['downloading'])})"]
+        lines += ["", f"⬇️ <b>Still downloading on the offsite box</b> ({len(snap['downloading'])})"]
         for d in snap["downloading"][:8]:
             eta = f" · ⏳ {_dur(d['eta'])}" if 0 < d["eta"] < 8640000 else ""
             lines.append(f"  • {html.escape(_shown(d['name'])[:55])} · {d['progress'] * 100:.0f}%{eta}")
     if snap.get("error"):
-        lines += ["", f"<i>⚠️ Seedbox not reachable ({html.escape(snap['error'])}): sizes are the Pi's own.</i>"]
+        lines += ["", f"<i>⚠️ Offsite box not reachable ({html.escape(snap['error'])}): sizes are the Pi's own.</i>"]
     if live_left:
         lines.append(f"\n📡 <i>live: updates every {LIVE_EVERY} s ({live_left} more)</i>")
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="ul:ref"),
@@ -452,6 +452,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 def register(app) -> None:
     app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^ul:"))
-    app.add_handler(CommandHandler(["uploads", "seedboxcopy"], uploads_cmd))
-    print(f"✅ /uploads registered  (seedbox → Pi copies, live per file · "
-          f"seedbox.env {'found' if os.path.exists(SEEDBOX_ENV) else 'missing'})")
+    app.add_handler(CommandHandler(["uploads", "offsitecopy"], uploads_cmd))
+    print(f"✅ /uploads registered  (offsite box → Pi copies, live per file · "
+          f"offsite.env {'found' if os.path.exists(OFFSITE_ENV) else 'missing'})")

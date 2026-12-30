@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Give the Pi a bigger compressed swap (zram), so a big copy from the seedbox plus CI jobs no longer
+# Give the Pi a bigger compressed swap (zram), so a big copy from the offsite box plus CI jobs no longer
 # fill it. Measured on 2026-12-23: the 2 GB zram swap was 100% full (load average 52, a review job's
 # runner was dropped by GitHub), yet its 1.9 GB of data took only 377 MB of real memory (about 5:1).
 # Doubling it to 4 GB costs at most about 0.8 GB of RAM when completely full, and nothing while unused.

@@ -1,5 +1,5 @@
 """
-🧹 Clean-up: duplicate videos, junk files, public torrents on the seedbox, PrivTracker list (/clean)
+🧹 Clean-up: duplicate videos, junk files, public torrents on the offsite box, PrivIndex list (/clean)
 =================================================================
 Runs only when you ask. Every list is shown first; nothing is deleted until you tap Yes.
 
@@ -15,13 +15,13 @@ Runs only when you ask. Every list is shown first; nothing is deleted until you 
    • Junk: samples, .exe/.lnk/.url/.bat/.cmd/.scr, unfinished .!qB parts that no torrent on the Pi
      owns any more (older than 2 days), and empty folders (not a Sonarr/Radarr show or movie folder).
    Plex and Jellyfin rescan after a delete. Broken videos stay with /brokenfiles.
-2. ☁️ Public on the seedbox: every torrent the seedbox's qBittorrent shows is public (same check as
-   scripts/seedbox/seedbox_sync.py: not private, real trackers, none PrivTracker/BookTracker),
-   marked "on the Pi" or not. Delete all, or only those the Pi has, files included. PrivTracker
-   and BookTracker torrents are never listed. Each delete goes to the sync's deletions.log.
-3. 🔐 PrivTracker: read-only list of the seedbox's PrivTracker torrents: seeding time (time
+2. ☁️ Public on the offsite box: every torrent the offsite box's qBittorrent shows is public (same check as
+   scripts/offsite/offsite_sync.py: not private, real trackers, none PrivIndex/BookIndex),
+   marked "on the Pi" or not. Delete all, or only those the Pi has, files included. PrivIndex
+   and BookIndex torrents are never listed. Each delete goes to the sync's deletions.log.
+3. 🔐 PrivIndex: read-only list of the offsite box's PrivIndex torrents: seeding time (time
    active while downloading), downloaded and uploaded size, ratio.
-   Site tags are listed in sections: ☁️ Remote (the seedbox sync's copies on the Pi: renamed on the
+   Site tags are listed in sections: ☁️ Remote (the offsite box sync's copies on the Pi: renamed on the
    drive, and the sync's record follows under its lock), 🖥 Local (the Pi's qBittorrent: renamed
    through it; left out entirely while it's off), 📚 Library (the rest).
 4. 🏷 On import (no tap): right after Sonarr/Radarr import a file (ready_watch reads their history),
@@ -43,7 +43,7 @@ Env
   CLEAN_LOG_FILE   recent clean-ups (default clean_state.json next to the bot)
 
 Command: /clean (owner). Callback prefix "cln:"
-  cln:scan · cln:ask:<dup|junk|tag|join|sba|sbp> · cln:yes:<same> · cln:sb · cln:pt · cln:x
+  cln:scan · cln:ask:<dup|junk|tag|join|sba|sbp> · cln:yes:<same> · cln:sb · cln:px · cln:x
   cln:sw:<pair>:<page> (keep another copy of that pair) · cln:pg:<page> (the duplicates question)
 """
 
@@ -65,7 +65,7 @@ from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
 import features
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SEEDBOX_DIR = os.path.join(HERE, "..", "seedbox")
+OFFSITE_DIR = os.path.join(HERE, "..", "offsite")
 OWNER_ID = int((os.environ.get("TELEGRAM_ALLOWED_USER_ID") or "0").strip() or "0")
 ROOTS = [r.strip().rstrip("/") for r in
          (os.environ.get("CLEAN_ROOTS") or os.environ.get("BROKEN_ROOTS") or "/storage/shows,/storage/movies").split(",")
@@ -459,7 +459,7 @@ def _pi_torrents() -> list[dict] | None:
     """The Pi qBittorrent's torrents (Local). None when it isn't answering (often off on purpose,
     qbittorrent=manual in /schedule): then /clean leaves it out, with no Local section."""
     import torrent2 as torrent
-    if torrent.seedbox_only():
+    if torrent.offsite_only():
         return []           # no qBittorrent on the Pi at all: nothing of its own to leave alone
     if not torrent.qbit_is_configured():
         return None
@@ -470,19 +470,19 @@ def _pi_torrents() -> list[dict] | None:
         return None
 
 
-def _seedbox_copies() -> list[dict] | None:
-    """Remote: the copies the seedbox sync made on the Pi, from its state file ({"hash", "path"}).
-    None when the seedbox isn't set up or is switched off: then there's no Remote section."""
-    if not features.on("seedbox"):
+def _offsite_copies() -> list[dict] | None:
+    """Remote: the copies the offsite box sync made on the Pi, from its state file ({"hash", "path"}).
+    None when the offsite box isn't set up or is switched off: then there's no Remote section."""
+    if not features.on("offsite"):
         return None
     try:
         import torrent2 as torrent
-        if not os.path.exists(torrent.SEEDBOX_SYNC_STATE):
+        if not os.path.exists(torrent.OFFSITE_SYNC_STATE):
             return None
         return [{"hash": h, "path": (r.get("path") or "").rstrip("/")} for h, r in torrent._synced().items()
-                if (r.get("path") or "").strip("/") and not r.get("deleted_on_seedbox")]
+                if (r.get("path") or "").strip("/") and not r.get("deleted_on_offsite")]
     except Exception as e:  # noqa: BLE001
-        print(f"[clean] seedbox sync state: {e!r}")
+        print(f"[clean] offsite box sync state: {e!r}")
         return None
 
 
@@ -532,10 +532,10 @@ def _owners(path: str, torrents) -> list[dict]:
 
 def tag_renames(tagged: list, torrents, arr_dirs, copies=None) -> list[dict]:
     """What to rename and how, deepest first (so a folder goes after what's in it).
-    do: "torrent" (Local: through the Pi's qBittorrent, it keeps seeding), "seedbox" (Remote: a copy the
-    seedbox sync made, renamed on the drive and its record moved with it), "arr" (on the drive, then
+    do: "torrent" (Local: through the Pi's qBittorrent, it keeps seeding), "offsite" (Remote: a copy the
+    offsite box sync made, renamed on the drive and its record moved with it), "arr" (on the drive, then
     Sonarr/Radarr look at the folder again), "file" (on the drive), "skip" (why in "why").
-    torrents None = the Pi's qBittorrent is off: left out. copies None = no seedbox sync."""
+    torrents None = the Pi's qBittorrent is off: left out. copies None = no offsite box sync."""
     import brokenfiles
     torrents = torrents or []
     out, taken = [], set()
@@ -556,9 +556,9 @@ def tag_renames(tagged: list, torrents, arr_dirs, copies=None) -> list[dict]:
         elif is_dir and any(_under(d, path) and d != path for d in (arr_dirs or set())):
             item.update(do="skip", why="holds Sonarr/Radarr folders")
         elif is_dir and any(_under(c["path"], path) and c["path"] != path for c in copies or ()):
-            item.update(do="skip", why="holds seedbox copies")
+            item.update(do="skip", why="holds offsite box copies")
         elif copy and not owners:
-            item.update(do="seedbox", copy_hash=copy["hash"], copy_top=path == copy["path"])
+            item.update(do="offsite", copy_hash=copy["hash"], copy_top=path == copy["path"])
         elif is_dir and not owners and any(
                 _under(brokenfiles.host_path(t.get(k) or "") or "\0", path)
                 for t in torrents for k in ("content_path", "save_path")):
@@ -581,7 +581,7 @@ def tag_renames(tagged: list, torrents, arr_dirs, copies=None) -> list[dict]:
         elif any(_under(path, d) for d in (arr_dirs or set())):
             item.update(do="arr", arr_dir=next(d for d in arr_dirs if _under(path, d)))
         local_why = item.get("why") in ("holds a torrent's files", "a torrent's download folder")
-        item["where"] = ("remote" if item["do"] == "seedbox" or item.get("why") == "holds seedbox copies"
+        item["where"] = ("remote" if item["do"] == "offsite" or item.get("why") == "holds offsite box copies"
                          else "local" if owners or local_why else "library")
         taken.add(target)
         out.append(item)
@@ -699,7 +699,7 @@ def joinable(splits: list[dict]) -> list[dict]:
 def move_sync_prefix(moves: list[tuple[str, str, str]], state_file: str | None = None) -> int:
     """Like move_sync_records, for copies inside a moved folder: (hash, old folder, new folder)."""
     import torrent2 as torrent
-    state_file = state_file or torrent.SEEDBOX_SYNC_STATE
+    state_file = state_file or torrent.OFFSITE_SYNC_STATE
     with open(state_file, encoding="utf-8") as fh:
         st = json.load(fh)
     n = 0
@@ -722,7 +722,7 @@ def move_sync_prefix(moves: list[tuple[str, str, str]], state_file: str | None =
 def join_split(splits: list[dict], root: str = SHOW_ROOT) -> dict:
     """Blocking. Moves each listed folder into its show's main folder, so Jellyfin shows one box per
     show: torrents through qBittorrent (they keep seeding), the rest on the drive (nothing is ever
-    overwritten), the seedbox sync told the new paths. Then the names are remembered (new seasons
+    overwritten), the offsite box sync told the new paths. Then the names are remembered (new seasons
     go to the same folder) and Plex/Jellyfin look again. {"done": [[old, new]], "failed": [[old, why]]}."""
     import brokenfiles
     import showfolders
@@ -787,7 +787,7 @@ def join_split(splits: list[dict], root: str = SHOW_ROOT) -> dict:
     if any(m.get("copies") for m in drive):
         lock = _sync_lock()
         if lock is None:
-            failed += [[m["path"], "the seedbox sync is running right now: try again in a minute"]
+            failed += [[m["path"], "the offsite box sync is running right now: try again in a minute"]
                        for m in drive if m.get("copies")]
             drive = [m for m in drive if not m.get("copies")]
     try:
@@ -801,8 +801,8 @@ def join_split(splits: list[dict], root: str = SHOW_ROOT) -> dict:
                 try:
                     move_sync_prefix(recs)
                 except (OSError, ValueError) as ex:
-                    print(f"[clean] seedbox sync record: {ex!r}")
-                    failed += [[m["path"], "moved, but the seedbox sync's record kept the old path"]
+                    print(f"[clean] offsite box sync record: {ex!r}")
+                    failed += [[m["path"], "moved, but the offsite box sync's record kept the old path"]
                                for m in drive if m["path"] in moved and m.get("copies")]
     finally:
         if lock is not None:
@@ -856,7 +856,7 @@ def library_pass(*, data=None, torrents="pi", tracked=None, arr_dirs="arr", copi
             continue
         if d not in (arr_dirs or set()):
             dirs.append(d)
-    copies = _seedbox_copies() if copies == "sync" else copies
+    copies = _offsite_copies() if copies == "sync" else copies
     tags = tag_renames(data.get("tagged") or [], torrents, arr_dirs, copies)
     tops = (data.get("tops") or {}).get(SHOW_ROOT)
     splits = []
@@ -983,11 +983,11 @@ def rename_tagged(items: list[dict]) -> dict:
     rescan the folders they track and Plex/Jellyfin look again. {"done": [[old, new]], "failed"}."""
     done, failed, pairs = [], [], []
     todo = [i for i in items if i["do"] != "skip"]
-    copies = [i for i in todo if i["do"] == "seedbox"]
+    copies = [i for i in todo if i["do"] == "offsite"]
     tops = [i for i in copies if i.get("copy_top")]
     lock = _sync_lock() if copies else None
     if copies and lock is None:    # a sync is running (or its lock can't be had): leave its copies alone now
-        failed += [[i["path"], "the seedbox sync is running right now: try again in a minute"] for i in copies]
+        failed += [[i["path"], "the offsite box sync is running right now: try again in a minute"] for i in copies]
         todo = [i for i in todo if i not in copies]
         tops = []
     try:
@@ -998,15 +998,15 @@ def rename_tagged(items: list[dict]) -> dict:
 
 
 def _sync_lock():
-    """The seedbox sync's own lock (STATE_DIR/lock), taken without waiting: the open file, or None
+    """The offsite box sync's own lock (STATE_DIR/lock), taken without waiting: the open file, or None
     when a sync run holds it."""
     import fcntl
     import torrent2 as torrent
-    d = os.path.dirname(torrent.SEEDBOX_SYNC_STATE)
+    d = os.path.dirname(torrent.OFFSITE_SYNC_STATE)
     try:
         fh = open(os.path.join(d, "lock"), "w")
     except OSError as e:
-        print(f"[clean] seedbox sync lock: {e!r}")
+        print(f"[clean] offsite box sync lock: {e!r}")
         return None
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1017,10 +1017,10 @@ def _sync_lock():
 
 
 def move_sync_records(moves: list[tuple[str, str, str]], state_file: str | None = None) -> int:
-    """Point the seedbox sync's record of each renamed copy at its new path ((hash, old, new)), so it
+    """Point the offsite box sync's record of each renamed copy at its new path ((hash, old, new)), so it
     still knows the copy is on the Pi. Call with its lock held. Written the way the sync writes it."""
     import torrent2 as torrent
-    state_file = state_file or torrent.SEEDBOX_SYNC_STATE
+    state_file = state_file or torrent.OFFSITE_SYNC_STATE
     with open(state_file, encoding="utf-8") as fh:
         st = json.load(fh)
     n = 0
@@ -1095,8 +1095,8 @@ def _rename(todo, tops, done, failed, pairs) -> dict:
         try:
             move_sync_records([(i["copy_hash"], i["path"], new_of[i["path"]]) for i in tops if i["path"] in new_of])
         except (OSError, ValueError) as e:
-            print(f"[clean] seedbox sync record: {e!r}")
-            failed += [[new_of[i["path"]], "renamed, but the seedbox sync's record kept the old name"]
+            print(f"[clean] offsite box sync record: {e!r}")
+            failed += [[new_of[i["path"]], "renamed, but the offsite box sync's record kept the old name"]
                        for i in tops if i["path"] in new_of]
     dirs = {i["arr_dir"] for i in todo if i.get("arr_dir") and i["do"] in ("arr", "torrent") and i["path"] in moved}
     if dirs:
@@ -1243,16 +1243,16 @@ def fix_imports(items: list[dict], *, torrents="pi", arr_dirs="arr", listing=Non
     return [dict(it, path=moved[it["path"]]) if it["path"] in moved else it for it in items]
 
 
-# ---------------------------------------------------------------- seedbox
-def _seedbox():
-    """(seedbox_sync module, its Config, logged-in Qbit), or None when the seedbox isn't set up
+# ---------------------------------------------------------------- offsite box
+def _offsite():
+    """(offsite_sync module, its Config, logged-in Qbit), or None when the offsite box isn't set up
     or is switched off in 🎛 Features."""
-    if not features.on("seedbox"):
+    if not features.on("offsite"):
         return None
-    script, env = os.path.join(SEEDBOX_DIR, "seedbox_sync.py"), os.path.join(SEEDBOX_DIR, "seedbox.env")
+    script, env = os.path.join(OFFSITE_DIR, "offsite_sync.py"), os.path.join(OFFSITE_DIR, "offsite.env")
     if not (os.path.exists(script) and os.path.exists(env)):
         return None
-    spec = importlib.util.spec_from_file_location("seedbox_sync", script)
+    spec = importlib.util.spec_from_file_location("offsite_sync", script)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     cfg = mod.Config(env)
@@ -1264,8 +1264,8 @@ def _seedbox():
 
 
 def public_list(sb=None) -> list[dict] | None:
-    """Blocking. The seedbox's public torrents: {hash, name, size, progress, on_pi}. None = no seedbox."""
-    sb = sb or _seedbox()
+    """Blocking. The offsite box's public torrents: {hash, name, size, progress, on_pi}. None = no offsite box."""
+    sb = sb or _offsite()
     if not sb:
         return None
     mod, cfg, qb = sb
@@ -1290,11 +1290,11 @@ def public_list(sb=None) -> list[dict] | None:
 
 
 def delete_public(items: list[dict], sb=None) -> dict:
-    """Blocking. Deletes the listed torrents and their files on the seedbox, after checking again
+    """Blocking. Deletes the listed torrents and their files on the offsite box, after checking again
     that each is still surely public."""
-    sb = sb or _seedbox()
+    sb = sb or _offsite()
     if not sb:
-        return {"deleted": [], "failed": [["seedbox", "not set up"]]}
+        return {"deleted": [], "failed": [["offsite", "not set up"]]}
     mod, cfg, qb = sb
     now = {t["hash"]: t for t in qb.torrents()}
     done, failed = [], []
@@ -1318,18 +1318,18 @@ def delete_public(items: list[dict], sb=None) -> dict:
     if done:
         try:
             import torrent2
-            torrent2._seedbox_changed(done)
+            torrent2._offsite_changed(done)
         except Exception:  # noqa: BLE001
             pass
     return {"deleted": done, "failed": failed}
 
 
-def pt_list(sb=None) -> list[dict] | None:
-    sb = sb or _seedbox()
+def px_list(sb=None) -> list[dict] | None:
+    sb = sb or _offsite()
     if not sb:
         return None
     mod, _cfg, qb = sb
-    rows = [t for t in qb.torrents() if mod.kind(t) == "pt"]
+    rows = [t for t in qb.torrents() if mod.kind(t) == "px"]
     return sorted(rows, key=lambda t: int(t.get("added_on") or 0), reverse=True)
 
 
@@ -1483,7 +1483,7 @@ def split_lines(e: dict) -> list[str]:
     return out
 
 
-TAG_GROUPS = (("remote", "☁️ <b>Remote</b>: seedbox copies on the Pi"),
+TAG_GROUPS = (("remote", "☁️ <b>Remote</b>: offsite box copies on the Pi"),
               ("local", "🖥 <b>Local</b>: in the Pi's qBittorrent"),
               ("library", "📚 <b>Library</b>"))
 
@@ -1521,11 +1521,11 @@ def renamable(tags: list[dict]) -> list[dict]:
 
 def public_text(items: list[dict]) -> str:
     if not items:
-        return "☁️ <b>Public on the seedbox</b>\n\n✅ None: only PrivTracker / BookTracker torrents are there."
+        return "☁️ <b>Public on the offsite box</b>\n\n✅ None: only PrivIndex / BookIndex torrents are there."
     pi = [i for i in items if i["on_pi"]]
-    lines = [f"☁️ <b>{len(items)} public torrent{'s' if len(items) != 1 else ''} on the seedbox</b> "
+    lines = [f"☁️ <b>{len(items)} public torrent{'s' if len(items) != 1 else ''} on the offsite box</b> "
              f"({hb(sum(i['size'] for i in items))})",
-             f"<i>{len(pi)} are on the Pi already. PrivTracker and BookTracker are never listed.</i>", ""]
+             f"<i>{len(pi)} are on the Pi already. PrivIndex and BookIndex are never listed.</i>", ""]
     for i in items[:20]:
         state = "✅ on the Pi" if i["on_pi"] else ("⬇️ " + f"{i['progress'] * 100:.0f}%" if i["progress"] < 1
                                                   else "❗ not on the Pi")
@@ -1535,12 +1535,12 @@ def public_text(items: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def pt_text(rows: list[dict]) -> str:
+def px_text(rows: list[dict]) -> str:
     if not rows:
-        return "🔐 <b>PrivTracker on the seedbox</b>\n\nNone right now."
+        return "🔐 <b>PrivIndex on the offsite box</b>\n\nNone right now."
     up = sum(int(t.get("uploaded") or 0) for t in rows)
     down = sum(int(t.get("downloaded") or 0) for t in rows)
-    lines = [f"🔐 <b>PrivTracker on the seedbox</b> · {len(rows)}",
+    lines = [f"🔐 <b>PrivIndex on the offsite box</b> · {len(rows)}",
              f"<i>All: ⬇️ {hb(down)} · ⬆️ {hb(up)} · ratio {up / down if down else 0:.2f}. "
              "⏱ = time seeding (time active while it downloads).</i>", ""]
     for t in rows[:25]:
@@ -1563,7 +1563,7 @@ def home_text() -> str:
     return ("🧹 <b>Clean-up</b>\n"
             "<i>Duplicate videos, junk files, site tags in names (like www.UIndex.com) and shows split across "
             "folders (more than one box in Jellyfin) in Movies and Shows, "
-            "public torrents on the seedbox. You see the list first; nothing changes until you tap Yes. "
+            "public torrents on the offsite box. You see the list first; nothing changes until you tap Yes. "
             "New Sonarr/Radarr imports lose their site tags on their own.</i>\n\n"
             + (f"🩹 {broken} broken video{'s' if broken != 1 else ''}: /brokenfiles" if broken
                else "🩹 Broken videos: /brokenfiles")
@@ -1572,8 +1572,8 @@ def home_text() -> str:
 
 HOME_KB = InlineKeyboardMarkup([
     [InlineKeyboardButton("🔍 Duplicates, junk, names, split shows", callback_data="cln:scan")],
-    [InlineKeyboardButton("☁️ Public on seedbox", callback_data="cln:sb"),
-     InlineKeyboardButton("🔐 PrivTracker", callback_data="cln:pt")]])
+    [InlineKeyboardButton("☁️ Public on offsite box", callback_data="cln:sb"),
+     InlineKeyboardButton("🔐 PrivIndex", callback_data="cln:px")]])
 
 
 # ---------------------------------------------------------------- Telegram handlers
@@ -1596,7 +1596,7 @@ def _ask(what: str, data: dict) -> tuple[str, InlineKeyboardMarkup] | None:
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("📂 Yes, join", callback_data="cln:yes:join"),
                                     InlineKeyboardButton("✖️ Leave", callback_data="cln:x")]])
         import torrent2
-        seeding = ("" if torrent2.seedbox_only()
+        seeding = ("" if torrent2.offsite_only()
                    else "Torrents in the Pi's qBittorrent are moved by it and keep seeding. ")
         return (f"Move {pl(n, 'folder')} into {pl(len(ok), 'show folder')}, so each show is one box in Jellyfin?\n"
                 "<i>Files are moved, never deleted or overwritten; a name already in the show's folder stays "
@@ -1608,14 +1608,14 @@ def _ask(what: str, data: dict) -> tuple[str, InlineKeyboardMarkup] | None:
         if not items:
             return None
         n_t = sum(1 for i in items if i["do"] == "torrent")
-        n_s = sum(1 for i in items if i["do"] == "seedbox")
+        n_s = sum(1 for i in items if i["do"] == "offsite")
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("✏️ Yes, rename", callback_data="cln:yes:tag"),
                                     InlineKeyboardButton("✖️ Leave", callback_data="cln:x")]])
         return (f"Rename these {pl(len(items), 'file and folder', 'files and folders')} without their site tags?\n"
                 "<i>Plex and Jellyfin look at them again after, and Sonarr/Radarr rescan the folders they track."
                 + (f" {n_t} {'is' if n_t == 1 else 'are'} in the Pi's torrents: qBittorrent renames those, and they keep seeding."
                    if n_t else "")
-                + (f" {n_s} {'is a copy' if n_s == 1 else 'are copies'} from the seedbox: the sync is told the new name."
+                + (f" {n_s} {'is a copy' if n_s == 1 else 'are copies'} from the offsite box: the sync is told the new name."
                    if n_s else "") + "</i>"), kb
     if what == "dup":
         lib = data.get("lib") or {}
@@ -1628,7 +1628,7 @@ def _ask(what: str, data: dict) -> tuple[str, InlineKeyboardMarkup] | None:
         items = [i for i in data.get("sb") or [] if what == "sba" or i["on_pi"]]
         n, size = len(items), sum(i["size"] for i in items)
         away = sum(1 for i in items if not i["on_pi"])
-        how = ("public torrents and their files on the seedbox"
+        how = ("public torrents and their files on the offsite box"
                + (f".\n⚠️ {away} of them aren't on the Pi: those files are gone for good" if away else
                   ". The Pi's copies stay"))
     if not n:
@@ -1667,7 +1667,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         elif data == "cln:sb":
             items = await asyncio.to_thread(public_list)
             if items is None:
-                await msg.reply_text("☁️ The seedbox isn't set up here (scripts/seedbox/seedbox.env).")
+                await msg.reply_text("☁️ The offsite box isn't set up here (scripts/offsite/offsite.env).")
                 return
             store["sb"] = items
             rows = []
@@ -1678,11 +1678,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                     rows.append([InlineKeyboardButton(f"🗑 Only the {n_pi} on the Pi", callback_data="cln:ask:sbp")])
             rows.append([InlineKeyboardButton("🔄 Refresh", callback_data="cln:sb")])
             await msg.reply_text(fit(public_text(items)), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
-        elif data == "cln:pt":
-            rows = await asyncio.to_thread(pt_list)
-            text = "🔐 The seedbox isn't set up here." if rows is None else pt_text(rows)
+        elif data == "cln:px":
+            rows = await asyncio.to_thread(px_list)
+            text = "🔐 The offsite box isn't set up here." if rows is None else px_text(rows)
             await msg.reply_text(fit(text), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🔄 Refresh", callback_data="cln:pt")]]))
+                [[InlineKeyboardButton("🔄 Refresh", callback_data="cln:px")]]))
         elif data.startswith(("cln:sw:", "cln:pg:")):
             lib = store.get("lib") or {}
             nums = [int(x) for x in data.split(":")[2:] if x.isdigit()]
@@ -1759,7 +1759,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 text += f"\n⚠️ Kept {len(res['failed'])}:\n" + "\n".join(
                     f"• {html.escape(os.path.basename(str(p))[:60])}: {html.escape(str(w))}" for p, w in res["failed"][:10])
             await q.edit_message_text(text, parse_mode="HTML")
-    except Exception as e:  # noqa: BLE001 — drives, SSH or seedbox away
+    except Exception as e:  # noqa: BLE001 — drives, SSH or offsite box away
         print(f"[clean] {data}: {e!r}")
         await msg.reply_text(f"⚠️ That didn't work: <code>{html.escape(str(e)[:200])}</code>", parse_mode="HTML")
 

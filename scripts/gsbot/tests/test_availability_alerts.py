@@ -41,10 +41,10 @@ class Step(unittest.TestCase):
 
     def test_reported_service_that_disappears_is_closed(self):
         st = {}
-        aa.step(st, [r("Seedbox (SSH)", "down", "seedbox")], 0, 1)
+        aa.step(st, [r("Offsite box (SSH)", "down", "offsite")], 0, 1)
         ev = aa.step(st, [], 60, 1)
         self.assertEqual([(e["kind"], e["name"], e["group"]) for e in ev],
-                         [("gone", "Seedbox (SSH)", "seedbox")])
+                         [("gone", "Offsite box (SSH)", "offsite")])
 
     def test_state_survives_a_file_round_trip(self):
         path = os.path.join(tempfile.mkdtemp(), "avail_alert_state.json")
@@ -96,7 +96,7 @@ class Render(unittest.TestCase):
                "since": 0, "ts": 120},
               {"kind": "up", "key": "k", "group": "internet", "name": "GitHub", "detail": "", "since": 0,
                "ts": 900},
-              {"kind": "down", "key": "j", "group": "seedbox", "name": "Seedbox (SSH)", "detail": "",
+              {"kind": "down", "key": "j", "group": "offsite", "name": "Offsite box (SSH)", "detail": "",
                "since": 600, "ts": 720}]
         text, summary = aa.render(ev, now=900)
         self.assertIn("Services changed", text)

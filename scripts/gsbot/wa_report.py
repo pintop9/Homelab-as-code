@@ -4,7 +4,7 @@
 Prints one message, already in WhatsApp's formatting, to stdout:
 
   python wa_report.py status      📡 Status: uptime, memory, drives, services, temperatures
-  python wa_report.py downloads   📥 Downloads: what the Pi (and the seedbox) is downloading now
+  python wa_report.py downloads   📥 Downloads: what the Pi (and the offsite box) is downloading now
 
 It reuses gsbot's own code (gsbot2._status_blocks, downloads_view), so both bots show the
 same numbers. Read-only: it never starts, stops or deletes anything, and never prints a
@@ -80,7 +80,7 @@ def downloads_text(dv, items: list[dict]) -> str:
             pct = float(t.get("progress") or 0) * 100
             eta = int(t.get("eta") if t.get("eta") is not None else -1)
             name = dv._shown(t.get("name") or "Unknown")[:NAME_MAX]
-            where = " (seedbox)" if t.get("_where") == "seedbox" else ""
+            where = " (offsite box)" if t.get("_where") == "offsite" else ""
             detail = f"{pct:.0f}%"
             if state in dv._ACTIVE_STATES:
                 detail += f" · {dv._hb(int(t.get('dlspeed') or 0))}/s · {dv._dur(eta)} left"

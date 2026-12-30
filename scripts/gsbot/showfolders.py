@@ -5,7 +5,7 @@ Jellyfin makes one show for each folder at the top of the Shows library. A seaso
 there as its own folder ("Lioness.S02.1080p.WEB-DL") becomes a second "Lioness" next to the
 show's real folder ("Lioness (2023)"); Plex joins them by its own match, Jellyfin doesn't.
 
-This module (standard library only, also loaded by scripts/seedbox/seedbox_sync.py) says which
+This module (standard library only, also loaded by scripts/offsite/offsite_sync.py) says which
 show a folder or torrent name is about and which existing top folder already holds that show:
 
   show_key("Jujutsu.Kaisen.S02.1080p.NF.WEB-DL")  → ("jujutsu kaisen", None)
@@ -27,7 +27,7 @@ import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# fixed, so the seedbox sync (another process, its own env) reads the same file
+# fixed, so the offsite box sync (another process, its own env) reads the same file
 ALIASES_FILE = os.path.join(HERE, "show_folders_state.json")
 
 # where a show's title ends in a release or folder name: a season / episode marker, or the first

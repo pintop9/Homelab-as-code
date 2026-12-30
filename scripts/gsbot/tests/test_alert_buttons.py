@@ -40,10 +40,10 @@ class Rows(unittest.TestCase):
         self.assertIsNone(aa.container_for(down("bad name; rm", "docker"), set()))
 
     def test_docker_as_a_whole_and_other_groups_get_check_again(self):
-        ev = [down("Docker on the Pi", "docker"), down("Seedbox (SSH)", "seedbox"),
+        ev = [down("Docker on the Pi", "docker"), down("Offsite box (SSH)", "offsite"),
               down("GitHub", "internet"), down("Media PC (SSH)", "pc")]
         self.assertEqual(datas(aa.button_rows(ev, set())),
-                         [["va:k:docker:Docker on the Pi"], ["va:k:seedbox:Seedbox (SSH)"],
+                         [["va:k:docker:Docker on the Pi"], ["va:k:offsite:Offsite box (SSH)"],
                           ["va:k:internet:GitHub"], ["va:k:pc:Media PC (SSH)"]])
 
     def test_only_services_still_down(self):
@@ -86,12 +86,12 @@ class Rows(unittest.TestCase):
 
 
 class CheckAgainText(unittest.TestCase):
-    R = [{"group": "seedbox", "name": "Seedbox (SSH)", "state": "up", "detail": "", "ms": 42},
+    R = [{"group": "offsite", "name": "Offsite box (SSH)", "state": "up", "detail": "", "ms": 42},
          {"group": "internet", "name": "GitHub", "state": "down", "detail": "no answer <4 s>", "ms": None},
          {"group": "pi", "name": "Plex", "state": "warn", "detail": "answers, but with error 503", "ms": 9}]
 
     def test_states(self):
-        self.assertIn("🟢 <b>Seedbox (SSH)</b> answers now (42 ms)", aa.check_again_text("seedbox", "Seedbox (SSH)", self.R, 0))
+        self.assertIn("🟢 <b>Offsite box (SSH)</b> answers now (42 ms)", aa.check_again_text("offsite", "Offsite box (SSH)", self.R, 0))
         self.assertIn("🔴 <b>GitHub</b> still not answering: no answer &lt;4 s&gt;", aa.check_again_text("internet", "GitHub", self.R, 0))
         self.assertIn("🟠", aa.check_again_text("pi", "Plex", self.R, 0))
         self.assertIn("isn't checked any more", aa.check_again_text("pc", "Hermes", self.R, 0))
@@ -109,17 +109,17 @@ class CheckAgainHandler(unittest.IsolatedAsyncioTestCase):
         return u, q
 
     async def test_answers_in_a_new_message_and_updates_that_one(self):
-        results = [{"group": "seedbox", "name": "Seedbox (SSH)", "state": "up", "detail": "", "ms": 5}]
+        results = [{"group": "offsite", "name": "Offsite box (SSH)", "state": "up", "detail": "", "ms": 5}]
         with patch.dict(aa.API, {"list_containers": lambda: []}), \
                 patch("availability.check_all", return_value=(results, [])) as chk:
-            u, q = self._update("va:k:seedbox:Seedbox (SSH)")
+            u, q = self._update("va:k:offsite:Offsite box (SSH)")
             await aa.on_callback(u, MagicMock())
             q.edit_message_text.assert_not_called()                       # the alert isn't touched
             text = q.message.reply_text.await_args.args[0]
             self.assertIn("answers now", text)
             kb = q.message.reply_text.await_args.kwargs["reply_markup"]
-            self.assertEqual(kb.inline_keyboard[0][0].callback_data, "va:e:seedbox:Seedbox (SSH)")
-            u, q = self._update("va:e:seedbox:Seedbox (SSH)")
+            self.assertEqual(kb.inline_keyboard[0][0].callback_data, "va:e:offsite:Offsite box (SSH)")
+            u, q = self._update("va:e:offsite:Offsite box (SSH)")
             await aa.on_callback(u, MagicMock())
             q.edit_message_text.assert_awaited_once()
             q.message.reply_text.assert_not_called()
@@ -185,7 +185,7 @@ class JobSendsButtons(unittest.IsolatedAsyncioTestCase):
         containers = [{"name": "sonarr", "host_id": "pi", "status": "Exited (1)"}]
         results = [{"group": "internet", "name": "Telegram", "state": "up", "detail": "", "ms": 1},
                    {"group": "pi", "name": "Sonarr", "state": "down", "detail": "refused", "ms": None},
-                   {"group": "seedbox", "name": "Seedbox (SSH)", "state": "down", "detail": "", "ms": None}]
+                   {"group": "offsite", "name": "Offsite box (SSH)", "state": "down", "detail": "", "ms": None}]
         with patch.object(aa, "STATE_FILE", path), \
                 patch.object(gsbot2, "subscribers_for", lambda t: [42]), \
                 patch.object(gsbot2, "log_recent_alert", lambda *a: None), \
@@ -197,7 +197,7 @@ class JobSendsButtons(unittest.IsolatedAsyncioTestCase):
             await gsbot2.availability_alert_job(ctx)
         kb = ctx.bot.send_message.await_args.kwargs["reply_markup"]
         self.assertEqual([[b.callback_data for b in row] for row in kb.inline_keyboard],
-                         [["dk:o:pi:sonarr", "dk:q:pi:sonarr"], ["va:k:seedbox:Seedbox (SSH)"]])
+                         [["dk:o:pi:sonarr", "dk:q:pi:sonarr"], ["va:k:offsite:Offsite box (SSH)"]])
 
 
 if __name__ == "__main__":

@@ -45,12 +45,12 @@ class DownloadsTests(unittest.TestCase):
         items = [T("a", dlspeed=2 * 1024 * 1024, eta=600),
                  T("b", state="stalledDL", num_complete=1),
                  T("c", progress=1.0, state="uploading", completion_on=5),
-                 T("d", _where="seedbox", eta=60)]
+                 T("d", _where="offsite", eta=60)]
         text = wr.downloads_text(dv, items)
         self.assertIn("3 downloading", text)
         self.assertIn("*Show a*\n   30% · 2.0 MB/s · 10m 00s left", text)
         self.assertIn("*Show b*\n   30% · stalled (no peers)", text)
-        self.assertIn("*Show d* (seedbox)", text)
+        self.assertIn("*Show d* (offsite box)", text)
         self.assertIn("✅ *Finished lately*\n• Show c", text)
         self.assertNotIn("<", text)
 

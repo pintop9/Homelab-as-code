@@ -21,7 +21,7 @@ STATS = """\
 UNITS = """\
 docker.service                  loaded    active   running Docker Application Container Engine
 gsbot.service                   loaded    active   running GS Telegram bot
-seedbox-sync.service            loaded    failed   failed  Seedbox sync
+offsite-sync.service            loaded    failed   failed  Offsite box sync
 pi-auto-update.service          loaded    inactive dead    Pi auto-update
 ● ghost.service                 not-found inactive dead    ghost.service
 """
@@ -38,7 +38,7 @@ TIMERS = """\
 NEXT                        LEFT          LAST                        PASSED       UNIT                   ACTIVATES
 Wed 2026-12-02 23:10:00 IST 3min 2s left  Wed 2026-12-02 22:05:00 IST 1min 58s ago pi-auto-update.timer   pi-auto-update.service
 Thu 2026-12-03 00:00:00 IST 53min left    Wed 2026-12-02 00:00:00 IST 23h ago      logrotate.timer        logrotate.service
--                           -             -                           -            seedbox-sync.timer     seedbox-sync.service
+-                           -             -                           -            offsite-sync.timer     offsite-sync.service
 
 3 timers listed.
 """
@@ -201,7 +201,7 @@ class Systemd(unittest.TestCase):
     def test_list_units(self):
         svcs = P.parse_list_units(UNITS)
         self.assertEqual([s.unit for s in svcs],
-                         ["docker.service", "gsbot.service", "seedbox-sync.service",
+                         ["docker.service", "gsbot.service", "offsite-sync.service",
                           "pi-auto-update.service", "ghost.service"])
         self.assertEqual(svcs[1].description, "GS Telegram bot")
         self.assertEqual(svcs[2].level, BAD)
@@ -214,7 +214,7 @@ class Systemd(unittest.TestCase):
 
     def test_timers(self):
         jobs = {j.name: j for j in P.timer_jobs(TIMERS, TIMER_SHOW)}
-        self.assertEqual(set(jobs), {"pi-auto-update", "logrotate", "seedbox-sync"})
+        self.assertEqual(set(jobs), {"pi-auto-update", "logrotate", "offsite-sync"})
         pa = jobs["pi-auto-update"]
         self.assertEqual(pa.next_run, "in 3min 2s")
         self.assertEqual(pa.last_run, "1min 58s ago")
@@ -224,14 +224,14 @@ class Systemd(unittest.TestCase):
         lr = jobs["logrotate"]
         self.assertEqual(lr.schedule, "every day at 00:00")
         self.assertFalse(lr.custom)
-        self.assertEqual(jobs["seedbox-sync"].next_run, "never")
+        self.assertEqual(jobs["offsite-sync"].next_run, "never")
 
     def test_timers_json(self):
         now = 1_800_000_000.0
         text = ('[{"next":%d,"left":%d,"last":%d,"passed":%d,"unit":"pi-auto-update.timer",'
                 '"activates":"pi-auto-update.service"},'
-                '{"next":null,"left":null,"last":null,"passed":null,"unit":"seedbox-sync.timer",'
-                '"activates":"seedbox-sync.service"},'
+                '{"next":null,"left":null,"last":null,"passed":null,"unit":"offsite-sync.timer",'
+                '"activates":"offsite-sync.service"},'
                 '{"next":%d,"left":%d,"last":0,"passed":0,"unit":"logrotate.timer","activates":"logrotate.service"}]'
                 % ((now + 185) * 1e6, (now + 185) * 1e6, (now - 118) * 1e6, (now - 118) * 1e6,
                    (now + 3 * 86400) * 1e6, (now + 3 * 86400) * 1e6))
@@ -240,7 +240,7 @@ class Systemd(unittest.TestCase):
         self.assertEqual(jobs["pi-auto-update"].last_run, "1min ago")
         self.assertEqual(jobs["pi-auto-update"].command, "pi-auto-update.service")
         self.assertEqual(jobs["pi-auto-update"].schedule, "3min after boot, every 5min")
-        self.assertEqual(jobs["seedbox-sync"].next_run, "never")
+        self.assertEqual(jobs["offsite-sync"].next_run, "never")
         self.assertEqual(jobs["logrotate"].next_run, "in 3 days")
         self.assertEqual(jobs["logrotate"].last_run, "never")
 
@@ -249,7 +249,7 @@ class Systemd(unittest.TestCase):
         text_jobs = P.timer_jobs(TIMERS, TIMER_SHOW)
         self.assertEqual({(j.name, j.command) for j in text_jobs},
                          {("pi-auto-update", "pi-auto-update.service"), ("logrotate", "logrotate.service"),
-                          ("seedbox-sync", "seedbox-sync.service")})
+                          ("offsite-sync", "offsite-sync.service")})
 
     def test_bad_json_is_empty_not_a_crash(self):
         self.assertEqual(P.parse_list_timers("[{broken"), [])

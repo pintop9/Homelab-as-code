@@ -7,7 +7,7 @@ qBittorrent through torrent2's verified add and reports what qBittorrent says.
 
   • Several magnets in one message → all of them go to the same place.
   • A magnet that already lists its own trackers is sent as-is (it may be from
-    a private tracker); a bare magnet gets the public trackers torrent2 adds
+    a private indexer); a bare magnet gets the public trackers torrent2 adds
     to Jackett magnets, so it doesn't sit on "fetching metadata".
   • Owner-only when TELEGRAM_ALLOWED_USER_ID is set.
 

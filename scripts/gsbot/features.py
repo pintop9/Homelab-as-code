@@ -3,7 +3,7 @@
 =================================================================
 🧰 More tools → 🎛 Features. One screen, three parts:
 
-  🤖 Bot   parts of the bot you may not use (the seedbox, PrivTracker, Hermes, Claude, Codex…).
+  🤖 Bot   parts of the bot you may not use (the offsite box, PrivIndex, Hermes, Claude, Codex…).
            Off = its buttons leave the menu and Telegram's "/" list, and its background work stops
            (each one sets the .env switches listed in FEATURES, over what .env says).
            Saved in features.json next to the bot (git-ignored); the bot reads it when it starts, so
@@ -50,12 +50,12 @@ OWNER_ID = int(_env("TELEGRAM_ALLOWED_USER_ID", "0") or "0")
 # =============================================================
 # (id, label, what it is, .env switches set while it is off, menu button ids hidden while it is off)
 FEATURES = [
-    ("seedbox", "☁️ Seedbox",
-     "downloads to the seedbox, its copies, its checks",
-     {"QBIT_SEEDBOX": "off", "DOWNLOADS_SEEDBOX": "off"}, ["upl", "hnt", "spds"]),
-    ("trackers", "🔐 PrivTracker",
-     "private trackers in searches, freeleech",
-     {"DL_PRIVATE_TRACKERS": "off"}, ["trk", "fl", "hnt", "rto"]),
+    ("offsite", "☁️ Offsite box",
+     "downloads to the offsite box, its copies, its checks",
+     {"QBIT_OFFSITE": "off", "DOWNLOADS_OFFSITE": "off"}, ["upl", "hnt", "spds"]),
+    ("trackers", "🔐 PrivIndex",
+     "private indexers in searches, freeleech",
+     {"DL_PRIVATE_INDEXERS": "off"}, ["trk", "fl", "hnt", "rto"]),
     ("hermes", "🛠 Hermes",
      "the IT agent on your PC and its background watcher",
      {"HERMES_WATCH": "off"}, ["hm", "hmc", "hmj", "hms", "hmi"]),

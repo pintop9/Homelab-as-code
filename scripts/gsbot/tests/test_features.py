@@ -24,32 +24,32 @@ class BotSwitchTests(unittest.TestCase):
 
     def test_all_on_without_a_file(self):
         self.assertEqual(features.load_off(), set())
-        self.assertTrue(features.on("seedbox"))
+        self.assertTrue(features.on("offsite"))
 
     def test_saved_switch_is_read_back_and_unknown_ids_dropped(self):
-        features.save_off({"seedbox"})
-        self.assertEqual(features.load_off(), {"seedbox"})
+        features.save_off({"offsite"})
+        self.assertEqual(features.load_off(), {"offsite"})
         with open(self.path, "w", encoding="utf-8") as fh:
-            fh.write('{"off": ["seedbox", "nope"]}')
-        self.assertEqual(features.load_off(), {"seedbox"})
+            fh.write('{"off": ["offsite", "nope"]}')
+        self.assertEqual(features.load_off(), {"offsite"})
 
     def test_broken_file_means_all_on(self):
         with open(self.path, "w", encoding="utf-8") as fh:
             fh.write("{not json")
         self.assertEqual(features.load_off(), set())
 
-    def test_seedbox_off_sets_its_env_switches_over_dotenv(self):
-        features.save_off({"seedbox"})
-        with mock.patch.dict(os.environ, {"QBIT_SEEDBOX": "on", "DOWNLOADS_SEEDBOX": "on"}):
+    def test_offsite_off_sets_its_env_switches_over_dotenv(self):
+        features.save_off({"offsite"})
+        with mock.patch.dict(os.environ, {"QBIT_OFFSITE": "on", "DOWNLOADS_OFFSITE": "on"}):
             features.apply_env()
-            self.assertEqual(os.environ["QBIT_SEEDBOX"], "off")
-            self.assertEqual(os.environ["DOWNLOADS_SEEDBOX"], "off")
-        self.assertFalse(features.on("seedbox"))
+            self.assertEqual(os.environ["QBIT_OFFSITE"], "off")
+            self.assertEqual(os.environ["DOWNLOADS_OFFSITE"], "off")
+        self.assertFalse(features.on("offsite"))
 
     def test_off_feature_leaves_the_menu_and_the_command_list(self):
-        features.RUNNING_OFF = {"seedbox", "codex"}
+        features.RUNNING_OFF = {"offsite", "codex"}
         labels = [b.text for row in menu.section_keyboard("dl").inline_keyboard for b in row]
-        self.assertFalse(any("Seedbox copies" in t for t in labels))
+        self.assertFalse(any("Offsite box copies" in t for t in labels))
         cmds = {c.command for c in menu.bot_commands()}
         self.assertNotIn("uploads", cmds)
         self.assertNotIn("codex", cmds)
@@ -73,7 +73,7 @@ class BotSwitchTests(unittest.TestCase):
                 self.assertIn(item, menu.ITEMS, f"{fid}: {item}")
 
     def test_screen_marks_changes_waiting_for_a_restart(self):
-        text, kb = features.screen({"seedbox"}, {})
+        text, kb = features.screen({"offsite"}, {})
         self.assertIn("off after restart", text)
         datas = [b.callback_data for row in kb.inline_keyboard for b in row]
         self.assertIn("ft:rs", datas)
@@ -128,14 +128,14 @@ class CiSwitchTests(unittest.TestCase):
         calls = []
         with mock.patch.object(features, "_gh", side_effect=lambda a, **k: calls.append(a) or ""):
             features.ci_set("CODEX_REVIEW", False, "required")
-            features.save_off({"seedbox"})          # a bot switch doesn't lose it
+            features.save_off({"offsite"})          # a bot switch doesn't lose it
             features.ci_set("CODEX_REVIEW", True, "off")
             features.ci_set("CODEX_REVIEW", False, "")
             features.ci_set("CODEX_REVIEW", True, "off")
         self.assertEqual(calls[1], ["api", "-X", "PATCH", "repos/o/r/actions/variables/CODEX_REVIEW",
                                     "-f", "name=CODEX_REVIEW", "-f", "value=required"])
         self.assertEqual(calls[3], ["api", "-X", "DELETE", "repos/o/r/actions/variables/CODEX_REVIEW"])
-        self.assertEqual(features.load_off(), {"seedbox"})
+        self.assertEqual(features.load_off(), {"offsite"})
 
     def test_every_ci_switch_is_read_by_a_workflow_or_ci_switch(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))

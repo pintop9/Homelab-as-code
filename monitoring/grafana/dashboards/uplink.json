@@ -621,7 +621,7 @@
           "displayMode": "list"
         }
       },
-      "description": "What the Pi itself sends and receives. A copy from the seedbox shows here as download."
+      "description": "What the Pi itself sends and receives. A copy from the offsite box shows here as download."
     }
   ],
   "links": [

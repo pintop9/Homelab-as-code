@@ -57,4 +57,4 @@ env-ghr-token	env	-	1	GHR_GITHUB_TOKEN	/ghr needs a GitHub token (Administration
 pi-monitoring	pi	^scripts/install-monitoring\.sh$	15	scripts/install-monitoring.sh	Turn on monitoring: Grafana on :3000 with the Pi and each container	sudo bash scripts/install-monitoring.sh --remove
 env-healthchecks-url	env	^scripts/install-healthchecks-ping\.sh$	1	HEALTHCHECKS_PING_URL	The Pi-down alert needs your Healthchecks.io check's ping URL in scripts/gsbot/.env	Remove the line
 pi-healthchecks-ping	pi	^scripts/install-healthchecks-ping\.sh$	5	scripts/install-healthchecks-ping.sh	Turn on the Pi's ping to Healthchecks.io every 5 minutes, so you hear when the Pi itself is down	sudo bash scripts/install-healthchecks-ping.sh --remove
-pi-seedbox-sync	pi	^scripts/seedbox/install\.sh$	10	scripts/seedbox/install.sh	Re-install the seedbox sync (watcher + fallback timer) with the new settings	sudo bash scripts/seedbox/install.sh --remove
+pi-offsite-sync	pi	^scripts/offsite/install\.sh$	10	scripts/offsite/install.sh	Re-install the offsite box sync (watcher + fallback timer) with the new settings	sudo bash scripts/offsite/install.sh --remove

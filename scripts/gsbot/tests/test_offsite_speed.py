@@ -1,4 +1,4 @@
-"""seedbox_speed.py: the script it runs on the seedbox, reading its result, and the link it gives."""
+"""offsite_speed.py: the script it runs on the offsite box, reading its result, and the link it gives."""
 import hashlib
 import json
 import os
@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import seedbox_speed as ss
+import offsite_speed as ss
 
 GOOD = {"download": 2_345_678_901.2, "upload": 1_234_567_890.0, "ping": 1.234,
         "server": {"sponsor": "fdcservers.net", "name": "Amsterdam", "id": "9913"},
@@ -76,7 +76,7 @@ class RemoteScript(unittest.TestCase):
             script = ss.remote_script(limit=1)
         out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, timeout=30).stdout
         self.assertIn("ran out of time", ss.parse(out)["error"], repr(out))
-        self.assertIn("SEEDBOX_SPEEDTEST_SECONDS", ss.parse(out)["error"])
+        self.assertIn("OFFSITE_SPEEDTEST_SECONDS", ss.parse(out)["error"])
 
     def test_a_403_only_from_the_http_error(self):
         tb = ('result \nstderr   File "/tmp/sbspeed.Qx1/st.py", line 1403, in get_best_server'
@@ -157,30 +157,30 @@ class Render(unittest.TestCase):
         self.assertIn("https://www.speedtest.net/result/16123456789</code>", text)
         self.assertIn("https://www.speedtest.net/result/16123456789.png", text)
         self.assertIn("↓ 2,346 Mbit/s", text)
-        self.assertNotIn("203.0.113.9", text)       # the seedbox's IP stays out
+        self.assertNotIn("203.0.113.9", text)       # the offsite box's IP stays out
 
     def test_error_text_is_escaped(self):
         self.assertIn("&lt;b&gt;", ss.render({"error": "speedtest-cli: <b>"}))
 
 
 class Setup(unittest.TestCase):
-    def test_no_seedbox_login(self):
-        with patch.object(ss, "SEEDBOX_ENV", "/nonexistent/seedbox.env"):
+    def test_no_offsite_login(self):
+        with patch.object(ss, "OFFSITE_ENV", "/nonexistent/offsite.env"):
             self.assertIsNone(ss._sync())
             self.assertIn("isn't set up", ss.run_test()["error"])
 
     def test_runs_over_the_sync_ssh(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        env = os.path.join(d, "seedbox.env")
+        env = os.path.join(d, "offsite.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_SSH_HOST=box.example\nSEEDBOX_SSH_USER=me\n")
+            fh.write("OFFSITE_SSH_HOST=box.example\nOFFSITE_SSH_USER=me\n")
         seen = {}
 
         def fake_ssh(cfg, command, timeout=120):
             seen.update(host=cfg.ssh_host, command=command, timeout=timeout)
             return 0, "result " + json.dumps(GOOD)
-        with patch.object(ss, "SEEDBOX_ENV", env):
+        with patch.object(ss, "OFFSITE_ENV", env):
             mod, cfg = ss._sync()
             with patch.object(mod, "ssh_run", fake_ssh), patch.object(ss, "_sync", return_value=(mod, cfg)):
                 r = ss.run_test()
@@ -189,10 +189,10 @@ class Setup(unittest.TestCase):
         self.assertGreater(seen["timeout"], ss.LIMIT)
         self.assertEqual(r["number"], "16123456789")
 
-    def test_speedtest_offers_the_button_only_with_a_seedbox(self):
+    def test_speedtest_offers_the_button_only_with_a_offsite(self):
         import speedtest
         for ready, want in ((True, True), (False, False)):
-            with patch.object(speedtest, "_seedbox_ready", return_value=ready):
+            with patch.object(speedtest, "_offsite_ready", return_value=ready):
                 data = [b.callback_data for row in speedtest._kb().inline_keyboard for b in row]
             self.assertEqual("sbs:ask" in data, want)
 

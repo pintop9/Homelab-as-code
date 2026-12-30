@@ -44,26 +44,26 @@ class Choices(unittest.TestCase):
         self.assertEqual(ssh["restart"].risk, CRITICAL)
 
     def test_service(self):
-        failed = Service("seedbox-sync.service", "loaded", "failed", "failed", "")
+        failed = Service("offsite-sync.service", "loaded", "failed", "failed", "")
         acts = {a.id: a for a in actions_for("service", failed)}
         self.assertEqual(list(acts), ["start", "reset", "logs"])
         self.assertTrue(acts["start"].root)
-        self.assertEqual(acts["reset"].command, "systemctl reset-failed seedbox-sync.service")
-        self.assertIn("journalctl -u seedbox-sync.service -f", acts["logs"].command)
+        self.assertEqual(acts["reset"].command, "systemctl reset-failed offsite-sync.service")
+        self.assertIn("journalctl -u offsite-sync.service -f", acts["logs"].command)
 
     def test_names_are_quoted(self):
         odd = Container("bad; rm -rf /", "img", "running", "Up")
         self.assertEqual(actions_for("container", odd)[0].command, "docker restart 'bad; rm -rf /'")
 
     def test_timer(self):
-        j = Job("timer", "seedbox-sync", "every 10min", command="seedbox-sync.service", source="/etc/systemd/system/x")
+        j = Job("timer", "offsite-sync", "every 10min", command="offsite-sync.service", source="/etc/systemd/system/x")
         acts = {a.id: a for a in actions_for("job", j)}
         self.assertEqual(list(acts), ["run", "pause", "logs"])
-        self.assertEqual(acts["run"].command, "systemctl start seedbox-sync.service")
-        self.assertEqual(acts["pause"].command, "systemctl disable --now seedbox-sync.timer")
+        self.assertEqual(acts["run"].command, "systemctl start offsite-sync.service")
+        self.assertEqual(acts["pause"].command, "systemctl disable --now offsite-sync.timer")
         j.paused = True
         acts = {a.id: a for a in actions_for("job", j)}
-        self.assertEqual(acts["resume"].command, "systemctl enable --now seedbox-sync.timer")
+        self.assertEqual(acts["resume"].command, "systemctl enable --now offsite-sync.timer")
         hook = Service("pi-github-webhook.service", "loaded", "active", "running", "")
         self.assertEqual({a.id: a.risk for a in actions_for("service", hook)}["stop"], CRITICAL)
 

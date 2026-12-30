@@ -305,12 +305,12 @@ groups:
 
 # Rules taken out of this file stay in Grafana's database until they're listed here. These sent a
 # second message for something another alert already covers:
-#   pi-ci-exporter-down, pi-seedbox-exporter-down   pi-collector-down above names every scrape job
+#   pi-ci-exporter-down, pi-offsite-exporter-down   pi-collector-down above names every scrape job
 #   pi-container-restart-storm                       the bot's autodiag crash-loop message (log, restart)
 deleteRules:
   - orgId: 1
     uid: pi-ci-exporter-down
   - orgId: 1
-    uid: pi-seedbox-exporter-down
+    uid: pi-offsite-exporter-down
   - orgId: 1
     uid: pi-container-restart-storm

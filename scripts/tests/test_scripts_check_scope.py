@@ -21,7 +21,7 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(scs.scope(["scripts/gsbot/.env.example"]), "light")
 
     def test_anything_the_check_reads_is_full(self):
-        for f in ("scripts/pi-deploy.sh", "scripts/ci/pi-bot-test.sh", "scripts/seedbox/seedbox_sync.py",
+        for f in ("scripts/pi-deploy.sh", "scripts/ci/pi-bot-test.sh", "scripts/offsite/offsite_sync.py",
                   ".github/workflows/pi-checks.yml", ".github/scripts/ai-review-gate.sh",
                   "config/pihole/adlists.txt", "docker-compose.yml", "hermes/ci/hermes-health.py",
                   "pc/auto-update.sh", "handheld/save-backup.sh", "install.sh", "scripts/tests/test_x.py"):

@@ -12,8 +12,8 @@ the rest of the time.
                        Each: ping, download and upload against Cloudflare's speed test servers
                        (speed.cloudflare.com), with curl: no new program or image to install.
                        Someone watching? It asks first, since a test fills the line for ~20 s.
-  /speedtest seedbox   ☁️ speedtest.net on the seedbox, with a result link that ends in a number
-                       (seedbox_speed.py: for forms that refuse speedtest.net/result/c/ links)
+  /speedtest offsite   ☁️ speedtest.net on the offsite box, with a result link that ends in a number
+                       (offsite_speed.py: for forms that refuse speedtest.net/result/c/ links)
   /speedtest device    📱 device test: the bot opens a small web page on the Pi for
                        SPEEDTEST_DEVICE_MINUTES (10). Open the link on a phone, laptop or TV
                        browser at home: it measures Pi → device (what a stream uses), device → Pi
@@ -165,17 +165,17 @@ def test_direct() -> dict:
 
 
 def _local_qbit() -> bool:
-    """False when downloads run on the seedbox and the Pi has no qBittorrent."""
+    """False when downloads run on the offsite box and the Pi has no qBittorrent."""
     try:
         import torrent2
-        return not torrent2.seedbox_only()
+        return not torrent2.offsite_only()
     except Exception:  # noqa: BLE001
         return True
 
 
 def _vpn_app() -> str:
     """The container on the VPN's network that runs the VPN test: qBittorrent's, or without one on
-    the Pi (seedbox only) the first other app behind the VPN (Jackett). "" = none."""
+    the Pi (offsite box only) the first other app behind the VPN (Jackett). "" = none."""
     if _local_qbit():
         return QBIT
     try:
@@ -207,7 +207,7 @@ def qbit_now() -> tuple[float, float] | None:
     """qBittorrent's current ↓/↑ in Mbit/s (it shares the line, so it lowers the results)."""
     try:
         import torrent2
-        if torrent2.seedbox_only():     # the seedbox's traffic isn't on this line
+        if torrent2.offsite_only():     # the offsite box's traffic isn't on this line
             return None
         _, body = torrent2._get_qbit()._call("/api/v2/transfer/info")
         d = json.loads(body)
@@ -284,17 +284,17 @@ def render(direct: dict, vpn: dict, qbit: tuple[float, float] | None, when: floa
 def _kb() -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton("🔄 Test again", callback_data="spd:run"),
              InlineKeyboardButton("📱 Test a device", callback_data="spd:dev")]]
-    if _seedbox_ready():
-        import seedbox_speed
-        rows.append([seedbox_speed.button()])
+    if _offsite_ready():
+        import offsite_speed
+        rows.append([offsite_speed.button()])
     return InlineKeyboardMarkup(rows)
 
 
-def _seedbox_ready() -> bool:
-    """☁️ Seedbox link only when the seedbox's SSH login is set up (and the feature is on)."""
+def _offsite_ready() -> bool:
+    """☁️ Offsite box link only when the offsite box's SSH login is set up (and the feature is on)."""
     try:
-        import seedbox_speed
-        return seedbox_speed._sync() is not None
+        import offsite_speed
+        return offsite_speed._sync() is not None
     except Exception:  # noqa: BLE001
         return False
 
@@ -650,9 +650,9 @@ async def speedtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if args and args[0] in ("device", "phone", "tv", "lan", "wifi"):
         await start_device(update.effective_message, context)
         return
-    if args and args[0] in ("seedbox", "sb", "box"):
-        import seedbox_speed
-        await seedbox_speed.ask(update.effective_message)
+    if args and args[0] in ("offsite", "sb", "box"):
+        import offsite_speed
+        await offsite_speed.ask(update.effective_message)
         return
     await _start_internet(update.effective_message, context, force=bool(args and args[0] in ("now", "force")))
 

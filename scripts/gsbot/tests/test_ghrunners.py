@@ -96,7 +96,7 @@ class ListScreen(unittest.TestCase):
 class RunnerScreen(unittest.TestCase):
     def test_failed_job_shows_step_errors_and_tail_without_secrets(self):
         jobs = [job(11, "pi-raspberrypi", 5, "failure", wf="Pi checks"), job(10, "pi-raspberrypi", 60)]
-        with mock.patch.dict(os.environ, {"SEEDBOX_PASS": "my-very-own-secret-value"}):
+        with mock.patch.dict(os.environ, {"OFFSITE_PASS": "my-very-own-secret-value"}):
             text, kb = g.runner_screen(RUNNERS[0], jobs, jobs[0], LOG)
         self.assertIn("❌ <b>Pi checks › scripts</b>: failure", text)
         self.assertIn("Failed step: <b>unit tests</b>", text)
