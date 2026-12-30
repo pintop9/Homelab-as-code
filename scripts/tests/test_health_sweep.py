@@ -211,7 +211,7 @@ class DamagedLog(unittest.TestCase):
 
 
 class KeyServices(unittest.TestCase):
-    NEW = ("pi-github-webhook", "seedbox-watch", "seedbox-sync.timer", "pi-ci-switch.timer", "pi-steps.socket")
+    NEW = ("pi-github-webhook", "offsite-watch", "offsite-sync.timer", "pi-ci-switch.timer", "pi-steps.socket")
 
     def sweep(self, **units):
         """check_services() with stand-in units: name -> (LoadState, UnitFileState, is-active)."""
@@ -225,7 +225,7 @@ class KeyServices(unittest.TestCase):
         with mock.patch.object(hs, "sh", fake):
             return [(f["level"], f["where"]) for f in hs.check_services(24, [])]
 
-    def test_a_stopped_deploy_seedbox_or_step_unit_is_a_problem(self):
+    def test_a_stopped_deploy_offsite_or_step_unit_is_a_problem(self):
         for unit in self.NEW:
             with self.subTest(unit=unit):
                 self.assertEqual(self.sweep(**{unit: ("loaded", "enabled", "inactive")}), [("PROBLEM", unit)])
@@ -237,11 +237,11 @@ class KeyServices(unittest.TestCase):
     def test_a_unit_switched_off_on_purpose_is_no_finding(self):
         for state in ("disabled", "masked"):
             unit = ("masked" if state == "masked" else "loaded", state, "inactive")
-            self.assertEqual(self.sweep(**{"seedbox-watch": unit}), [], state)
+            self.assertEqual(self.sweep(**{"offsite-watch": unit}), [], state)
         # the firewall and the like are always reported
         self.assertEqual(self.sweep(ufw=("loaded", "disabled", "inactive")), [("PROBLEM", "ufw")])
         # and one that crashed is, however it was started
-        self.assertEqual(self.sweep(**{"seedbox-watch": ("loaded", "disabled", "failed")}), [("PROBLEM", "seedbox-watch")])
+        self.assertEqual(self.sweep(**{"offsite-watch": ("loaded", "disabled", "failed")}), [("PROBLEM", "offsite-watch")])
 
 
 class Secrets(unittest.TestCase):

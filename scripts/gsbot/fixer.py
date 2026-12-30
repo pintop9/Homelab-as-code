@@ -539,16 +539,16 @@ def self_test() -> list[str]:
     import torrent2 as torrent
     out = []
     try:
-        if torrent.seedbox_only():      # the seedbox's qBittorrent is the one to test
-            v = torrent._get_seedbox_qbit().version()
+        if torrent.offsite_only():      # the offsite box's qBittorrent is the one to test
+            v = torrent._get_offsite_qbit().version()
             n = len(torrent.qbit_downloads(category=""))
-            out.append(f"✅ Seedbox qBittorrent {html.escape(v)} · {n} torrent(s)")
+            out.append(f"✅ Offsite box qBittorrent {html.escape(v)} · {n} torrent(s)")
         else:
             v = torrent._get_qbit().version()
             n = len(torrent.qbit_downloads(category=""))
             out.append(f"✅ qBittorrent {html.escape(v)} · {n} torrent(s)")
     except Exception as e:
-        out.append(f"❌ {'Seedbox ' if torrent.seedbox_only() else ''}qBittorrent: "
+        out.append(f"❌ {'Offsite box ' if torrent.offsite_only() else ''}qBittorrent: "
                    f"{html.escape(redact(str(e))[:150])}")
     try:
         ok, msg = torrent.jackett_ping()

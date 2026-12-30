@@ -14,9 +14,9 @@ spec.loader.exec_module(mh)
 class Plan(unittest.TestCase):
     def setUp(self):
         self.st = tempfile.mkdtemp()
-        for d in ("shows/.tv-sonarr", "shows/.seedbox-incoming", "shows/.hermes-trash-20261211-Old",
-                  "shows/.seedbox-tv-sonarr", "movies/.seedbox-radarr",
-                  "shows/Fauda", "movies/.radarr", "movies/.seedbox-incoming", "movies/.incoming",
+        for d in ("shows/.tv-sonarr", "shows/.offsite-incoming", "shows/.hermes-trash-20261211-Old",
+                  "shows/.offsite-tv-sonarr", "movies/.offsite-radarr",
+                  "shows/Fauda", "movies/.radarr", "movies/.offsite-incoming", "movies/.incoming",
                   "shows/.incoming"):
             os.makedirs(os.path.join(self.st, d))
         open(os.path.join(self.st, "shows", ".plexignore"), "w").close()   # a file: never moved
@@ -29,7 +29,7 @@ class Plan(unittest.TestCase):
             "shows/.incoming": "incoming",
             "movies/.radarr": "radarr",
             "movies/.incoming": "incoming-movies",                 # same name in both: kept apart
-        })   # .seedbox-* stay: the seedbox sync stages there, and Sonarr/Radarr import from there
+        })   # .offsite-* stay: the offsite box sync stages there, and Sonarr/Radarr import from there
 
     def test_leftovers_move_and_clashes_stay(self):
         src, dst = os.path.join(self.st, "movies", ".radarr"), os.path.join(self.st, "radarr")

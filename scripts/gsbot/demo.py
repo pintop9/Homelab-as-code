@@ -451,7 +451,7 @@ def scr_torrent(s: DemoState, tid: int, note: str = ""):
              f"💾 {_hb(t['size'] * p / 100)} / {_hb(t['size'])} · category <b>{t['cat']}</b>",
              f"🌱 {t['seeds']} seeds · 👥 {t['peers']} peers · 📅 added "
              f"{datetime.fromtimestamp(t['added']):%d/%m %H:%M}",
-             ("🌱 seedbox only, never copied to the Pi" if t["cat"] in ("seed", "pt-hunt") else
+             ("🌱 offsite box only, never copied to the Pi" if t["cat"] in ("seed", "px-hunt") else
               f"📁 <code>/storage/{'movies/.radarr' if t['cat'] == 'radarr' else 'shows/.tv-sonarr'}</code>")]
     if note:
         lines += ["", note]
@@ -494,9 +494,9 @@ def make_search(s: DemoState, query: str) -> None:
     base = ".".join(w.capitalize() for w in q.split())
     rnd = random.Random(q.lower())
     rows = [
-        ("2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265", 21.3, "PrivTracker"),
+        ("2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265", 21.3, "PrivIndex"),
         ("1080p.BluRay.x265.10bit.DDP5.1", 7.9, "1337x"),
-        ("2160p.UHD.BluRay.REMUX.HDR.TrueHD.Atmos", 61.0, "PrivTracker"),
+        ("2160p.UHD.BluRay.REMUX.HDR.TrueHD.Atmos", 61.0, "PrivIndex"),
         ("1080p.WEB-DL.DDP5.1.H.264", 5.6, "TheRARBG"),
         ("720p.WEB.h264", 1.9, "EZTV"),
         ("1080p.WEBRip.x264.AAC", 2.8, "YTS"),
@@ -514,26 +514,26 @@ def make_search(s: DemoState, query: str) -> None:
 
 
 def make_freeleech(s: DemoState) -> None:
-    """Demo /freeleech: a few PrivTracker freeleech releases, grabbed like any search result."""
+    """Demo /freeleech: a few PrivIndex freeleech releases, grabbed like any search result."""
     rows = [("Severance.S02E09.1080p.ATVP.WEB-DL.DDP5.1.H.264", 3.1, 310),
             ("The.Brutalist.2024.2160p.UHD.BluRay.REMUX.HDR.TrueHD.Atmos", 71.0, 120),
             ("Andor.S02E12.2160p.DSNP.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265", 9.4, 260),
             ("Conclave.2024.1080p.BluRay.x265.10bit.DDP5.1", 8.2, 95)]
-    s.search_q = "🆓 PrivTracker freeleech"
+    s.search_q = "🆓 PrivIndex freeleech"
     s.search_id += 1
     s.search = [{"i": i, "name": name, "size": int(gb * GB), "seeds": seeds,
-                 "site": "PrivTracker · 🆓"} for i, (name, gb, seeds) in enumerate(rows)]
+                 "site": "PrivIndex · 🆓"} for i, (name, gb, seeds) in enumerate(rows)]
 
 
 def make_hunt(s: DemoState) -> None:
-    """Demo /hunt: popular PrivTracker freeleech, most seeders first, for seeding on the seedbox."""
+    """Demo /hunt: popular PrivIndex freeleech, most seeders first, for seeding on the offsite box."""
     rows = [("Mufasa.The.Lion.King.2024.1080p.WEB-DL.DDP5.1.Atmos.H.264", 6.8, 410, 380),
             ("The.Day.of.the.Jackal.S01E10.1080p.PCOK.WEB-DL.DDP5.1.H.264", 2.4, 290, 220),
             ("Nosferatu.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265", 18.5, 180, 150)]
     s.search_q = "🏹 Freeleech hunt"
     s.search_id += 1
     s.search = [{"i": i, "name": name, "size": int(gb * GB), "seeds": seeds,
-                 "site": f"PrivTracker · 🆓 · 📥 {leech} leeching"}
+                 "site": f"PrivIndex · 🆓 · 📥 {leech} leeching"}
                 for i, (name, gb, seeds, leech) in enumerate(rows)]
 
 
@@ -557,7 +557,7 @@ def scr_search(s: DemoState):
 
 
 def scr_copy_question(s: DemoState, idx: int, kind: str = ""):
-    """Demo of the seedbox question after 📥: copy to the Pi, or only seed (🏹 Hunt: seed first)."""
+    """Demo of the offsite box question after 📥: copy to the Pi, or only seed (🏹 Hunt: seed first)."""
     r = next((r for r in s.search if r["i"] == idx), None)
     if r is None:
         return scr_search(s)
@@ -567,10 +567,10 @@ def scr_copy_question(s: DemoState, idx: int, kind: str = ""):
     lines = [f"📥 <b>Copy it to the Pi?</b>  {BANNER}", "",
              f"  • <b>#{idx + 1}</b> {html.escape(r['name'][:70])}",
              f"📂 Goes to: <b>{'📺 Shows' if kind == 'show' else '🎬 Movies'}</b>{why}", "",
-             "📥 <b>Copy to the Pi</b>: the seedbox downloads it, seeds it, and a copy comes home "
+             "📥 <b>Copy to the Pi</b>: the offsite box downloads it, seeds it, and a copy comes home "
              "for Plex and Jellyfin.",
-             "🌱 <b>Seed only</b>: it stays on the seedbox just to seed (upload ratio) and is never "
-             "copied to the Pi. It leaves the seedbox by the usual clean-up rules."]
+             "🌱 <b>Seed only</b>: it stays on the offsite box just to seed (upload ratio) and is never "
+             "copied to the Pi. It leaves the offsite box by the usual clean-up rules."]
     copy = ("📥 Copy to the Pi", f"gk:{s.search_id}:{idx}:pi")
     seed = ("🌱 Seed only", f"gk:{s.search_id}:{idx}:seed")
     first = [seed, copy] if s.search_q.startswith("🏹") else [copy, seed]
@@ -588,7 +588,7 @@ def grab(s: DemoState, idx: int, seed_only: bool = False) -> int | str:
     s.torrents.insert(0, {"id": tid, "name": r["name"], "size": r["size"], "p0": 0.0, "t0": time.time(),
                           "state": "downloading", "dl": int(random.uniform(5, 11) * MB), "up": int(0.1 * MB),
                           "seeds": r["seeds"], "peers": max(3, r["seeds"] // 8),
-                          "cat": ("pt-hunt" if s.search_q.startswith("🏹") else "seed") if seed_only
+                          "cat": ("px-hunt" if s.search_q.startswith("🏹") else "seed") if seed_only
                           else "sonarr" if " S0" in r["name"].replace(".", " ") else "radarr",
                           "added": time.time()})
     return tid
@@ -652,14 +652,14 @@ def scr_bazarr(s: DemoState):
 
 
 def scr_jackett(s: DemoState):
-    rows = [("PrivTracker", "🔐 private", 412), ("1337x", "public · FlareSolverr", 1290),
+    rows = [("PrivIndex", "🔐 private", 412), ("1337x", "public · FlareSolverr", 1290),
             ("TheRARBG", "public", 640), ("EZTV", "public", 380), ("YTS", "public", 520),
-            ("BookTracker", "🔐 private · audiobooks", 700)]
+            ("BookIndex", "🔐 private · audiobooks", 700)]
     lines = [f"🧪 <b>Jackett · indexers</b>  {BANNER}", "<i>reached through the VPN (gluetun)</i>", ""]
     for name, kind, ms in rows:
         lines.append(f"✅ <b>{name}</b> · {kind} · {ms} ms")
     lines += ["", "🧪 Test search \"ubuntu\": 6/6 indexers answered, 214 results",
-              "✅ qBittorrent reachable · ✅ seedbox sync OK"]
+              "✅ qBittorrent reachable · ✅ offsite box sync OK"]
     return "\n".join(lines), _back([[("🔍 Search & download", "srch")]])
 
 
@@ -772,9 +772,9 @@ def scr_alerts(s: DemoState):
 
 
 def scr_uploads(s: DemoState):
-    """/uploads: seedbox_view.render on a made-up copy that moves on every 🔄 Refresh."""
+    """/uploads: offsite_view.render on a made-up copy that moves on every 🔄 Refresh."""
     import random
-    import seedbox_view
+    import offsite_view
     g = 2 ** 30
     s.upl = min(1.0, getattr(s, "upl", 0.35) + random.uniform(0.04, 0.09))
     eps = [("Lioness.S01E01.Sacrificial.Soldiers.2160p.NF.WEB-DL.mkv", 7.3), ("Lioness.S01E02.The.Beating.2160p.NF.WEB-DL.mkv", 7.7),
@@ -792,8 +792,8 @@ def scr_uploads(s: DemoState):
     snap = {"at": time.time(), "transfers": [tr], "error": "",
             "waiting": [{"name": "Severance.S03.1080p.ATVP.WEB-DL", "size": int(18.4 * g)}],
             "downloading": [{"name": "The.Bear.S05.1080p.WEB", "progress": 0.62, "dlspeed": 0, "eta": 1500}]}
-    text, _ = seedbox_view.render(snap)
-    return text.replace("📤 <b>Seedbox → Pi</b>", f"📤 <b>Seedbox → Pi</b>  {BANNER}", 1), _back([[("🔄 Refresh", "upl")]])
+    text, _ = offsite_view.render(snap)
+    return text.replace("📤 <b>Offsite box → Pi</b>", f"📤 <b>Offsite box → Pi</b>  {BANNER}", 1), _back([[("🔄 Refresh", "upl")]])
 
 
 def scr_uplink(s: DemoState):
@@ -819,16 +819,16 @@ def scr_ratio(s: DemoState):
     import ratio
     g = 2 ** 30
     now = time.time()
-    snap = {"at": now, "trackers": ["privtracker", "booktracker"], "seedbox_on": True, "seedbox_offline": False,
-            "accounts": {"privtracker": {"up": int(812.4 * g), "down": int(571.9 * g), "ratio": 1.42, "at": now - 240},
-                         "booktracker": {"up": int(2.1 * 1024 * g), "down": int(96.3 * g), "ratio": 22.33,
+    snap = {"at": now, "trackers": ["privindex", "bookindex"], "offsite_on": True, "offsite_offline": False,
+            "accounts": {"privindex": {"up": int(812.4 * g), "down": int(571.9 * g), "ratio": 1.42, "at": now - 240},
+                         "bookindex": {"up": int(2.1 * 1024 * g), "down": int(96.3 * g), "ratio": 22.33,
                                           "class": "Power User", "bonus": 48210, "at": now - 240}},
-            "seedbox": {"privtracker": {"up": int(214.7 * g), "down": int(88.2 * g), "counted": int(51.6 * g),
+            "offsite": {"privindex": {"up": int(214.7 * g), "down": int(88.2 * g), "counted": int(51.6 * g),
                                          "free": int(36.6 * g), "unknown": 3, "n": 37},
-                        "booktracker": {"up": int(41.0 * g), "down": int(3.4 * g), "counted": int(3.4 * g),
+                        "bookindex": {"up": int(41.0 * g), "down": int(3.4 * g), "counted": int(3.4 * g),
                                          "free": 0, "unknown": 0, "n": 12}}}
     text, _ = ratio.render(snap)
-    return text.replace("📊 <b>Private tracker ratio</b>", f"📊 <b>Private tracker ratio</b>  {BANNER}", 1), \
+    return text.replace("📊 <b>Private indexer ratio</b>", f"📊 <b>Private indexer ratio</b>  {BANNER}", 1), \
         _back([[("🔄 Refresh", "rto")]])
 
 
@@ -938,7 +938,7 @@ def _cmd_screen(s: DemoState, cmd: str, args: str):
         return scr_watchlist(s)
     if cmd in ("alerts", "recent", "snooze"):
         return scr_alerts(s)
-    if cmd in ("uploads", "seedboxcopy"):
+    if cmd in ("uploads", "offsitecopy"):
         return scr_uploads(s)
     if cmd == "uplink":
         return scr_uplink(s)
@@ -1014,8 +1014,8 @@ def _cb_screen(s: DemoState, data: str):
         if isinstance(tid, str):
             return tid, scr_search(s)
         if where == "seed":
-            return "🌱 Sent to the seedbox to seed (demo)", scr_torrent(
-                s, tid, "🌱 <b>Seed only:</b> it stays on the seedbox for upload and is never copied "
+            return "🌱 Sent to the offsite box to seed (demo)", scr_torrent(
+                s, tid, "🌱 <b>Seed only:</b> it stays on the offsite box for upload and is never copied "
                         "to the Pi.")
         return "✅ Sent to qBittorrent (demo)", scr_torrent(
             s, tid, "✅ <b>Sent to qBittorrent.</b> You get a message when it's done; "

@@ -347,8 +347,8 @@ async def _job(context: ContextTypes.DEFAULT_TYPE) -> None:
             print(f"[library-sort] message failed: {e}")
 
 
-# Seedbox only: nothing lands in a default folder on the Pi, so there is nothing to sort.
-SEEDBOX_ONLY_TEXT = ("📂 <b>Library sort</b>\n\nNot needed with the seedbox: its sync puts each download "
+# Offsite box only: nothing lands in a default folder on the Pi, so there is nothing to sort.
+OFFSITE_ONLY_TEXT = ("📂 <b>Library sort</b>\n\nNot needed with the offsite box: its sync puts each download "
                      "into Movies or Shows by its category.")
 
 
@@ -379,8 +379,8 @@ def _owner(update: Update) -> bool:
 async def librarysort_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _owner(update):
         return
-    if torrent.seedbox_only():
-        await update.effective_message.reply_text(SEEDBOX_ONLY_TEXT, parse_mode="HTML")
+    if torrent.offsite_only():
+        await update.effective_message.reply_text(OFFSITE_ONLY_TEXT, parse_mode="HTML")
         return
     await update.effective_message.reply_text(status_text(), parse_mode="HTML", reply_markup=_kb())
 
@@ -392,8 +392,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     await q.answer()
     data = q.data or ""
-    if torrent.seedbox_only():      # a button on an older message
-        await q.message.reply_text(SEEDBOX_ONLY_TEXT, parse_mode="HTML")
+    if torrent.offsite_only():      # a button on an older message
+        await q.message.reply_text(OFFSITE_ONLY_TEXT, parse_mode="HTML")
         return
     if data.startswith("ls:sw:"):
         try:

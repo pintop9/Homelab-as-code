@@ -1,4 +1,4 @@
-"""📺 Ready to watch waits for the seedbox sync's copy to finish and reports its final path and size."""
+"""📺 Ready to watch waits for the offsite box sync's copy to finish and reports its final path and size."""
 import os
 import tempfile
 import time
@@ -12,7 +12,7 @@ class VideoAlert(unittest.IsolatedAsyncioTestCase):
         import gsbot2
         old = time.time() - 3600
         raw = "\n".join(f"{old}|{p}" for p in (
-            "/storage/shows/.seedbox-incoming/Fauda.S05/Fauda.S05E01.mkv",
+            "/storage/shows/.offsite-incoming/Fauda.S05/Fauda.S05E01.mkv",
             "/storage/shows/Show/.rsync-partial/Show.S01E01.mkv",
             "/storage/shows/Fauda.S05/Fauda.S05E01.mkv",
             "/storage/shows/.tv-sonarr/Show/Season 1/Show.S01E02.mkv"))
@@ -41,8 +41,8 @@ class VideoAlert(unittest.IsolatedAsyncioTestCase):
     async def test_moved_files_are_not_announced_with_zero_size(self):
         import gsbot2
         d = tempfile.mkdtemp()
-        gone = os.path.join(d, ".seedbox-incoming", "Fauda.S05", "Fauda.S05E01.mkv")
-        pending = {os.path.join(d, ".seedbox-incoming"): {"title": "Fauda", "files": [gone], "last": 0}}
+        gone = os.path.join(d, ".offsite-incoming", "Fauda.S05", "Fauda.S05E01.mkv")
+        pending = {os.path.join(d, ".offsite-incoming"): {"title": "Fauda", "files": [gone], "last": 0}}
         saved = {}
         with patch.object(gsbot2, "scan_videos", return_value={}), \
                 patch.object(gsbot2, "load_json", side_effect=lambda f, dflt: {} if f == gsbot2.VIDEO_SNAPSHOT_FILE else pending), \

@@ -27,6 +27,11 @@ concurrency:
 env:
   UV_PYTHON_PREFERENCE: only-managed
 
+# Plain `bash` here means `bash -eo pipefail`, so a check piped into tee still fails its step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   lint:
     name: Lint · shell + workflows
@@ -43,7 +48,7 @@ jobs:
           echo "✔ $n shell scripts parse" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: ShellCheck (errors only)
         run: |
-          shellcheck --version | head -2
+          shellcheck --version | sed -n 1,2p
           git ls-files -z '*.sh' | xargs -0 shellcheck -S error
           echo "✔ ShellCheck: no errors" >> "$GITHUB_STEP_SUMMARY"
       - name: actionlint (this repo's GitHub-hosted workflows)

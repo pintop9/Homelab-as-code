@@ -25,7 +25,7 @@ scrape_configs:
     scrape_timeout: 10s
     static_configs:
       - targets: ["127.0.0.1:3000"]
-  - job_name: seedbox              # seedbox sync state (copied torrents, disk usage, errors)
+  - job_name: offsite              # offsite box sync state (copied torrents, disk usage, errors)
     scrape_interval: 60s
     scrape_timeout: 10s
     static_configs:

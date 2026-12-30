@@ -308,18 +308,18 @@ def check_all(only: str | None = None) -> dict:
     return {"host": hosts, "containers": ctrs, "problems": problems, "ts": time.time(), "only": only or ""}
 
 
-def _seedbox_only() -> bool:
+def _offsite_only() -> bool:
     try:
         import torrent2
-        return torrent2.seedbox_only()
+        return torrent2.offsite_only()
     except Exception:  # noqa: BLE001
         return False
 
 
 def _containers() -> list[str]:
-    """The containers compared with the host. Seedbox only: not the Pi's qBittorrent, which saves
+    """The containers compared with the host. Offsite box only: not the Pi's qBittorrent, which saves
     nothing here any more."""
-    return [c for c in CONTAINERS if c != QBIT_CONTAINER or not _seedbox_only()]
+    return [c for c in CONTAINERS if c != QBIT_CONTAINER or not _offsite_only()]
 
 
 def restart(c: str) -> tuple[bool, str]:

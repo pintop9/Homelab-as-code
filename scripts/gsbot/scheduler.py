@@ -426,10 +426,10 @@ def _render() -> tuple[str, InlineKeyboardMarkup]:
 
 
 def _retired() -> set[str]:
-    """Seedbox only: the Pi's qBittorrent container is kept off as scheduled, but has no row here."""
+    """Offsite box only: the Pi's qBittorrent container is kept off as scheduled, but has no row here."""
     try:
         import torrent2
-        if torrent2.seedbox_only():
+        if torrent2.offsite_only():
             return {_env("QBIT_CONTAINER", "qbittorrent") or "qbittorrent"}
     except Exception:  # noqa: BLE001
         pass

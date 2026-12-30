@@ -13,7 +13,7 @@ that is unhealthy or still starting, or an app that answers with a 5xx error, sh
 /services but doesn't alert.
 
 Two subscriptions in /alerts, both on by default:
-  service_down  🐳 Docker, 🏠 the Pi's apps, 📦 the seedbox, 🌍 the internet
+  service_down  🐳 Docker, 🏠 the Pi's apps, 📦 the offsite box, 🌍 the internet
   pc_down       🖥 Hermes, Ollama and the media PC (the PC may sleep at night, so it has
                 its own switch)
 
@@ -34,7 +34,7 @@ Buttons under a "down" message, one row per service that is still down in it:
   a container (a 🐳 container, or a 🏠 app whose container runs on the Pi)
       📜 <name> log   the 🐳 Docker log screen (logs_view.py), sent as a new message
       🔁 Restart      asks first in a new message, then restarts it (logs_view → autodiag)
-  anything else (seedbox, internet, PC, Docker as a whole, an app reached by its URL)
+  anything else (offsite box, internet, PC, Docker as a whole, an app reached by its URL)
       🔄 Check again  runs the /services checks now and answers for that one service
 At most MAX_ROWS rows; more goes behind 🚦 All services (/services). The alert message itself
 is never edited, so it stays as the record. Nothing restarts on its own here: a running app

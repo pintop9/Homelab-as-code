@@ -90,7 +90,7 @@ class Scripts(unittest.TestCase):
     def test_scan_lists_tagged_names(self):
         f = self.make("www.UIndex.com - Dune 2021/www.UIndex.com - Dune 2021.mkv")
         self.make("Clean (2020)/Clean (2020).mkv")
-        self.make(".seedbox-incoming/www.uindex.com - Hidden.mkv")
+        self.make(".offsite-incoming/www.uindex.com - Hidden.mkv")
         out = run_script(cl.SCAN_PY, {"roots": [self.root], "video": list(cl.VIDEO_EXTS), "junk": list(cl.JUNK_EXTS),
                                       "min": 1, "sample_max": 0, "part_age": 0, "tag": cl.TAG_HINT})
         self.assertEqual(sorted(out["tagged"]), sorted([[os.path.dirname(f), 1], [f, 0]]))

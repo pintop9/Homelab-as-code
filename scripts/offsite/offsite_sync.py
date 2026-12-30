@@ -1,33 +1,33 @@
 #!/usr/bin/env python3
 """
-seedbox_sync.py — pull finished downloads from the seedbox into the Pi's library,
-and clean up PrivTracker torrents on the seedbox once they're safe to remove.
+offsite_sync.py — pull finished downloads from the offsite box into the Pi's library,
+and clean up PrivIndex torrents on the offsite box once they're safe to remove.
 =================================================================================
-Home is behind CGNAT, so nothing at home can seed. The seedbox downloads
+Home is behind CGNAT, so nothing at home can seed. The offsite box downloads
 and seeds; the Pi only keeps a copy. Started within seconds of a download finishing by the
-seedbox-watch service (--watch: asks the seedbox's qBittorrent only what changed, every
-SEEDBOX_WATCH_SEC = 15 s), with the seedbox-sync systemd timer as a fallback every
-SEEDBOX_WATCH_FALLBACK_MIN = 15 minutes (every SEEDBOX_EVERY_MIN = 2 with SEEDBOX_WATCH=off).
-Install: sudo bash scripts/seedbox/install.sh (again after changing those settings).
+offsite-watch service (--watch: asks the offsite box's qBittorrent only what changed, every
+OFFSITE_WATCH_SEC = 15 s), with the offsite-sync systemd timer as a fallback every
+OFFSITE_WATCH_FALLBACK_MIN = 15 minutes (every OFFSITE_EVERY_MIN = 2 with OFFSITE_WATCH=off).
+Install: sudo bash scripts/offsite/install.sh (again after changing those settings).
 
-  0. Only PrivTracker and BookTracker torrents seed: any other finished torrent (public trackers,
-     via Sonarr/Radarr or the bot) is stopped, its files kept for the copy (SEEDBOX_STOP_PUBLIC=off
+  0. Only PrivIndex and BookIndex torrents seed: any other finished torrent (public trackers,
+     via Sonarr/Radarr or the bot) is stopped, its files kept for the copy (OFFSITE_STOP_PUBLIC=off
      turns this off). A torrent whose tracker isn't known yet, or is marked private, is left alone.
      Seed-only categories (5b) are never stopped: you picked 🌱 Seed only to seed them.
-  1. Finished torrents (progress 1) on the seedbox's qBittorrent that aren't
+  1. Finished torrents (progress 1) on the offsite box's qBittorrent that aren't
      synced yet (no "synced" tag, not in the state file) are found per category:
-     bkt → audiobooks, pt-movies → /storage/movies, … (SEEDBOX_DEST).
-  2. Each is copied over SSH (outbound, so CGNAT doesn't matter; the seedbox provider doesn't count
+     bkx → audiobooks, px-movies → /storage/movies, … (OFFSITE_DEST).
+  2. Each is copied over SSH (outbound, so CGNAT doesn't matter; the offsite box provider doesn't count
      SSH/SFTP traffic against the upload quota), with rclone (default: several files and
      several streams per file at once, so all 4 Pi cores encrypt and the NL→home latency
-     matters less; bigger SFTP packets, SEEDBOX_SFTP_CHUNK, and on a CPU without AES
-     instructions, like the Pi 4's, the ChaCha20 cipher first, SEEDBOX_SFTP_CIPHERS)
+     matters less; bigger SFTP packets, OFFSITE_SFTP_CHUNK, and on a CPU without AES
+     instructions, like the Pi 4's, the ChaCha20 cipher first, OFFSITE_SFTP_CIPHERS)
      or rsync (one stream, but resumes a half-copied file). It lands in
-     a hidden staging folder first (<dest>/.seedbox-incoming, on the same drive; SEEDBOX_INCOMING
+     a hidden staging folder first (<dest>/.offsite-incoming, on the same drive; OFFSITE_INCOMING
      sets another parent) and is moved into place only when complete, so Plex/Jellyfin never see half a folder. Safe to rerun: finished files are skipped.
-     Only after the copy exits 0 and the size checks out: tag "synced" on the seedbox.
-     Sonarr/Radarr grabs (categories tv-sonarr / radarr, SEEDBOX_ARR) land in a hidden folder inside
-     the library they import into (/storage/shows/.seedbox-tv-sonarr, /storage/movies/.seedbox-radarr),
+     Only after the copy exits 0 and the size checks out: tag "synced" on the offsite box.
+     Sonarr/Radarr grabs (categories tv-sonarr / radarr, OFFSITE_ARR) land in a hidden folder inside
+     the library they import into (/storage/shows/.offsite-tv-sonarr, /storage/movies/.offsite-radarr),
      and the app is told to import them now (DownloadedEpisodesScan / DownloadedMoviesScan, move
      mode). Same drive and same container mount, so the import is a rename: no second full copy
      on the Pi, and nothing left behind in the staging folder.
@@ -39,48 +39,48 @@ Install: sudo bash scripts/seedbox/install.sh (again after changing those settin
      Sonarr/Radarr see only the sample and never import it (2026-12-23: four Yellowstone episodes
      sat unimported). Only when the whole set is on the Pi, which the sync alone knows. The
      archive stays, so the copy's size still matches the torrent's. A failed unpack (damaged, a
-     password, no room) removes what it wrote and is reported; SEEDBOX_UNPACK=off turns it off.
-     The bot's show grabs (SEEDBOX_SHOW_FOLDERS, default sb-shows,pt-shows) land inside the show's
+     password, no room) removes what it wrote and is reported; OFFSITE_UNPACK=off turns it off.
+     The bot's show grabs (OFFSITE_SHOW_FOLDERS, default sb-shows,px-shows) land inside the show's
      own folder (/storage/shows/Fauda (2015)/Fauda.S05.1080p…), the one already there for that show
      or a new clean one, never as a folder of their own at the top: Jellyfin makes one show per top
      folder, so a season pack up there showed as a second box (scripts/gsbot/showfolders.py).
   3. Plex + Jellyfin rescan (keys from the bot's .env), one Telegram message.
   4. Public clean-up: a public torrent (the bot's /dl, its followed shows, Sonarr/Radarr) is deleted
-     from the seedbox, files included, once the Pi has it: for the bot's grabs the Pi's copy is there
+     from the offsite box, files included, once the Pi has it: for the bot's grabs the Pi's copy is there
      and at least as big; for Sonarr/Radarr grabs their history says they imported it. "Public" is
      checked against the torrent's own tracker list each time: not private, at least one real tracker,
-     none of them PrivTracker / BookTracker. When in doubt it stays. SEEDBOX_PUBLIC_DELETE=on (the
-     default) deletes, dry only reports, off keeps them; it never runs with SEEDBOX_STOP_PUBLIC=off.
-  5. PT clean-up (never BKT: those keep seeding for bonus points). A PT torrent and its
-     data are deleted from the seedbox only when ALL hold:
+     none of them PrivIndex / BookIndex. When in doubt it stays. OFFSITE_PUBLIC_DELETE=on (the
+     default) deletes, dry only reports, off keeps them; it never runs with OFFSITE_STOP_PUBLIC=off.
+  5. PX clean-up (never BKX: those keep seeding for bonus points). A PX torrent and its
+     data are deleted from the offsite box only when ALL hold:
        synced, and the Pi's copy is there and at least as big,
-       hit-and-run done: seeding time ≥ SEEDBOX_TL_MIN_SEED_DAYS or ratio ≥ SEEDBOX_TL_MIN_RATIO,
-       and older than SEEDBOX_TL_MAX_AGE_DAYS, or the seedbox is ≥ SEEDBOX_DISK_FULL_PCT full.
-     SEEDBOX_DELETE_DRY_RUN=true (the default) only logs and tells you what it would delete.
+       hit-and-run done: seeding time ≥ OFFSITE_PX_MIN_SEED_DAYS or ratio ≥ OFFSITE_PX_MIN_RATIO,
+       and older than OFFSITE_PX_MAX_AGE_DAYS, or the offsite box is ≥ OFFSITE_DISK_FULL_PCT full.
+     OFFSITE_DELETE_DRY_RUN=true (the default) only logs and tells you what it would delete.
      Every deletion (and would-be deletion) goes to deletions.log.
-  5b. Seed-only categories (SEEDBOX_SEED_ONLY, default pt-hunt,seed: what the bot sends when you answer
-     🌱 Seed only to its "copy to the Pi?" question, pt-hunt for 🏹 Hunt grabs) are never copied to the
-     Pi: they only seed, for upload. They leave the seedbox by the PT rules above minus the Pi-copy
-     part: hit-and-run done, and old enough or the seedbox full (dry run too). Public seed-only
-     torrents keep seeding and leave by the same rules; BKT ones are never deleted, as above.
-  6. Disk warning: when the seedbox passes SEEDBOX_QUOTA_WARN_PCT (default 90) of SEEDBOX_QUOTA_GB,
+  5b. Seed-only categories (OFFSITE_SEED_ONLY, default px-hunt,seed: what the bot sends when you answer
+     🌱 Seed only to its "copy to the Pi?" question, px-hunt for 🏹 Hunt grabs) are never copied to the
+     Pi: they only seed, for upload. They leave the offsite box by the PX rules above minus the Pi-copy
+     part: hit-and-run done, and old enough or the offsite box full (dry run too). Public seed-only
+     torrents keep seeding and leave by the same rules; BKX ones are never deleted, as above.
+  6. Disk warning: when the offsite box passes OFFSITE_QUOTA_WARN_PCT (default 90) of OFFSITE_QUOTA_GB,
      one Telegram message (again every 24 h while it stays there) with how much of it is already on
      the Pi, and a ✅ once it's back under. Usage is measured at most once an hour. off turns it off.
 
 A destination on the SD card (its drive or mergerfs pool isn't mounted) is never copied to: the torrent
-waits and you get the usual problem message (SEEDBOX_SD_GUARD=off allows it).
+waits and you get the usual problem message (OFFSITE_SD_GUARD=off allows it).
 
-Unreachable seedbox / failed rsync: one Telegram message (again after 6 h), then a ✅
+Unreachable offsite box / failed rsync: one Telegram message (again after 6 h), then a ✅
 when it works again. Overlapping runs: a lockfile. A torrent removed by hand on the
-seedbox: just forgotten. Standard library only.
+offsite box: just forgotten. Standard library only.
 
-  python3 seedbox_sync.py              one run (what the timer does)
-  python3 seedbox_sync.py --check      test the qBittorrent login and SSH, change nothing
-  python3 seedbox_sync.py --status     what's synced, waiting, and what clean-up would do
-  python3 seedbox_sync.py --dry-run    one run that copies and deletes nothing
-  python3 seedbox_sync.py --watch      stay running: sync as soon as a download finishes (the service)
+  python3 offsite_sync.py              one run (what the timer does)
+  python3 offsite_sync.py --check      test the qBittorrent login and SSH, change nothing
+  python3 offsite_sync.py --status     what's synced, waiting, and what clean-up would do
+  python3 offsite_sync.py --dry-run    one run that copies and deletes nothing
+  python3 offsite_sync.py --watch      stay running: sync as soon as a download finishes (the service)
 
-Config: scripts/seedbox/seedbox.env (git-ignored; template seedbox.env.example).
+Config: scripts/offsite/offsite.env (git-ignored; template offsite.env.example).
 """
 from __future__ import annotations
 
@@ -104,17 +104,17 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 BOT_ENV = os.path.join(REPO, "scripts", "gsbot", ".env")
-STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "seedbox-sync")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "offsite-sync")
 DAY = 86400
 # category → where it lands on the Pi. tv-sonarr / radarr: Sonarr and Radarr's grabs, in a hidden
 # folder inside the library they import into (same drive and same container mount, so their import
-# is a rename, not a second full copy); sb-*: what the bot sends to the seedbox; bkt / pt-*: added
-# by hand on the seedbox.
-DEFAULT_DEST = ("bkt:/mnt/HDD/downloads/audiobooks,pt-movies:/storage/movies,pt-shows:/storage/shows,"
-                "pt:/mnt/HDD/downloads/seedbox,"
-                "tv-sonarr:/storage/shows/.seedbox-tv-sonarr,radarr:/storage/movies/.seedbox-radarr,"
+# is a rename, not a second full copy); sb-*: what the bot sends to the offsite box; bkx / px-*: added
+# by hand on the offsite box.
+DEFAULT_DEST = ("bkx:/mnt/HDD/downloads/audiobooks,px-movies:/storage/movies,px-shows:/storage/shows,"
+                "px:/mnt/HDD/downloads/offsite,"
+                "tv-sonarr:/storage/shows/.offsite-tv-sonarr,radarr:/storage/movies/.offsite-radarr,"
                 "sb-movies:/storage/movies,sb-shows:/storage/shows,"
-                "sb-audiobooks:/mnt/HDD/downloads/audiobooks,sb-other:/mnt/HDD/downloads/seedbox")
+                "sb-audiobooks:/mnt/HDD/downloads/audiobooks,sb-other:/mnt/HDD/downloads/offsite")
 # the Pi's folder → the same folder inside the Sonarr/Radarr containers (docker-compose.yml). Their
 # libraries are mounted at /shows and /movies: an import path on that same mount is a plain rename.
 DEFAULT_ARR_PATH_MAP = "/storage/shows:/shows,/storage/movies:/movies,/mnt/HDD/downloads:/downloads"
@@ -162,7 +162,7 @@ def _off_or(v: str) -> str:
 
 class Config:
     def __init__(self, path: str):
-        e = {**read_env(path), **{k: v for k, v in os.environ.items() if k.startswith("SEEDBOX_")}}
+        e = {**read_env(path), **{k: v for k, v in os.environ.items() if k.startswith("OFFSITE_")}}
         self.path = path
         g = lambda k, d="": (e.get(k) or d).strip()
         self.bad: list[str] = []      # settings that aren't numbers: their default is used instead
@@ -178,118 +178,118 @@ class Config:
             except ValueError:
                 self.bad.append(f"{key}={raw!r} isn't a number: using {default:g}")
                 return default
-        self.qbit_url = g("SEEDBOX_QBIT_URL").rstrip("/")
-        self.qbit_user = g("SEEDBOX_QBIT_USER")
-        self.qbit_pass = g("SEEDBOX_QBIT_PASS")
-        self.ssh_host = g("SEEDBOX_SSH_HOST")
-        self.ssh_user = g("SEEDBOX_SSH_USER")
-        self.ssh_port = g("SEEDBOX_SSH_PORT", "22")
-        self.ssh_key = os.path.expanduser(g("SEEDBOX_SSH_KEY", "~/.ssh/seedbox_ed25519"))
+        self.qbit_url = g("OFFSITE_QBIT_URL").rstrip("/")
+        self.qbit_user = g("OFFSITE_QBIT_USER")
+        self.qbit_pass = g("OFFSITE_QBIT_PASS")
+        self.ssh_host = g("OFFSITE_SSH_HOST")
+        self.ssh_user = g("OFFSITE_SSH_USER")
+        self.ssh_port = g("OFFSITE_SSH_PORT", "22")
+        self.ssh_key = os.path.expanduser(g("OFFSITE_SSH_KEY", "~/.ssh/offsite_ed25519"))
         self.dest = {}
-        for part in g("SEEDBOX_DEST", DEFAULT_DEST).split(","):
+        for part in g("OFFSITE_DEST", DEFAULT_DEST).split(","):
             if ":" in part:
                 cat, path_ = part.split(":", 1)
                 self.dest[cat.strip().lower()] = path_.strip()
-        self.default_dest = g("SEEDBOX_DEFAULT_DEST")
+        self.default_dest = g("OFFSITE_DEFAULT_DEST")
         # categories that get only video, subtitles and archives (see files_to_copy); "off" = copy everything
-        vo = _off_or(g("SEEDBOX_VIDEO_ONLY", "sb-movies,sb-shows,sb-small,pt-movies,pt-shows,tv-sonarr,radarr"))
+        vo = _off_or(g("OFFSITE_VIDEO_ONLY", "sb-movies,sb-shows,sb-small,px-movies,px-shows,tv-sonarr,radarr"))
         self.video_only = {c.strip().lower() for c in vo.split(",") if c.strip() and c.strip().lower() != "off"}
         # categories for what the owner picks by hand: a program (.exe …) is copied like any other file
-        po = _off_or(g("SEEDBOX_PROGRAMS_OK", "sb-other,pt"))
+        po = _off_or(g("OFFSITE_PROGRAMS_OK", "sb-other,px"))
         self.programs_ok = {c.strip().lower() for c in po.split(",") if c.strip() and c.strip().lower() != "off"}
-        # categories that only seed on the seedbox and are never copied to the Pi (the bot's Hunt grabs)
-        self.seed_only = {c.strip().lower() for c in g("SEEDBOX_SEED_ONLY", "pt-hunt,seed").split(",")
+        # categories that only seed on the offsite box and are never copied to the Pi (the bot's Hunt grabs)
+        self.seed_only = {c.strip().lower() for c in g("OFFSITE_SEED_ONLY", "px-hunt,seed").split(",")
                           if c.strip() and c.strip().lower() not in ("off", "none")}
-        self.transfer = g("SEEDBOX_TRANSFER", "rclone").lower()
-        self.parallel = g("SEEDBOX_PARALLEL", "4")          # rclone: files at once
-        self.streams = g("SEEDBOX_STREAMS", "4")            # rclone: streams per big file
+        self.transfer = g("OFFSITE_TRANSFER", "rclone").lower()
+        self.parallel = g("OFFSITE_PARALLEL", "4")          # rclone: files at once
+        self.streams = g("OFFSITE_STREAMS", "4")            # rclone: streams per big file
         # rclone SFTP packet size: rclone's default is the RFC's 32k; OpenSSH takes up to 256k, and
-        # bigger packets mean fewer round trips on the long seedbox → home link. off = rclone's default.
-        self.sftp_chunk = _off_or(g("SEEDBOX_SFTP_CHUNK", "255k"))
-        self.sftp_concurrency = _off_or(g("SEEDBOX_SFTP_CONCURRENCY"))   # requests in flight per file
+        # bigger packets mean fewer round trips on the long offsite box → home link. off = rclone's default.
+        self.sftp_chunk = _off_or(g("OFFSITE_SFTP_CHUNK", "255k"))
+        self.sftp_concurrency = _off_or(g("OFFSITE_SFTP_CONCURRENCY"))   # requests in flight per file
         # auto = ChaCha20 first when this CPU has no AES instructions (Pi 4), else rclone's own order
-        self.sftp_ciphers = _off_or(g("SEEDBOX_SFTP_CIPHERS", "auto"))
+        self.sftp_ciphers = _off_or(g("OFFSITE_SFTP_CIPHERS", "auto"))
         # KiB/s for both tools; rclone also takes a schedule, e.g. "08:00,4M 23:00,off"
-        self.bwlimit = g("SEEDBOX_BWLIMIT", g("SEEDBOX_BWLIMIT_KBPS", "0"))
-        self.scan = g("SEEDBOX_SCAN", "on").lower() not in ("off", "0", "false", "no")
-        self.notify_on = g("SEEDBOX_NOTIFY", "on").lower() not in ("off", "0", "false", "no")
-        self.dry_delete = g("SEEDBOX_DELETE_DRY_RUN", "true").lower() not in ("false", "0", "off", "no")
-        self.min_seed_days = num("SEEDBOX_TL_MIN_SEED_DAYS", 10.0)
-        self.min_ratio = num("SEEDBOX_TL_MIN_RATIO", 1.0)
-        self.max_age_days = num("SEEDBOX_TL_MAX_AGE_DAYS", 30.0)
-        self.disk_full_pct = num("SEEDBOX_DISK_FULL_PCT", 80.0)
-        # Only PrivTracker and BookTracker torrents keep seeding on the seedbox: anything else
+        self.bwlimit = g("OFFSITE_BWLIMIT", g("OFFSITE_BWLIMIT_KBPS", "0"))
+        self.scan = g("OFFSITE_SCAN", "on").lower() not in ("off", "0", "false", "no")
+        self.notify_on = g("OFFSITE_NOTIFY", "on").lower() not in ("off", "0", "false", "no")
+        self.dry_delete = g("OFFSITE_DELETE_DRY_RUN", "true").lower() not in ("false", "0", "off", "no")
+        self.min_seed_days = num("OFFSITE_PX_MIN_SEED_DAYS", 10.0)
+        self.min_ratio = num("OFFSITE_PX_MIN_RATIO", 1.0)
+        self.max_age_days = num("OFFSITE_PX_MAX_AGE_DAYS", 30.0)
+        self.disk_full_pct = num("OFFSITE_DISK_FULL_PCT", 80.0)
+        # Only PrivIndex and BookIndex torrents keep seeding on the offsite box: anything else
         # (public trackers, via Sonarr/Radarr or the bot) is stopped once it has finished downloading.
-        self.stop_public = g("SEEDBOX_STOP_PUBLIC", "on").lower() not in ("off", "0", "false", "no")
-        # ...and once the Pi has it, deleted from the seedbox (on | dry = only report | off)
-        pd = g("SEEDBOX_PUBLIC_DELETE", "on").lower()
+        self.stop_public = g("OFFSITE_STOP_PUBLIC", "on").lower() not in ("off", "0", "false", "no")
+        # ...and once the Pi has it, deleted from the offsite box (on | dry = only report | off)
+        pd = g("OFFSITE_PUBLIC_DELETE", "on").lower()
         self.public_delete = ("off" if pd in ("off", "0", "false", "no") or not self.stop_public
                               else "dry" if pd in ("dry", "dry-run", "dry_run", "report") else "on")
         # Where copies wait until complete: <this>/<dest folder's name>. Empty = next to each dest.
-        self.incoming = g("SEEDBOX_INCOMING").rstrip("/")
+        self.incoming = g("OFFSITE_INCOMING").rstrip("/")
         # show grabs land inside the show's own folder, not at the top of the library (off = at the top)
-        sf = g("SEEDBOX_SHOW_FOLDERS", "sb-shows,pt-shows")
+        sf = g("OFFSITE_SHOW_FOLDERS", "sb-shows,px-shows")
         self.show_folders = set() if sf.lower() in ("off", "0", "false", "no") else \
             {c.strip().lower() for c in sf.split(",") if c.strip()}
         # never copy onto the SD card: a library pool or drive that isn't mounted leaves its empty
         # mount folder on /, and a copy there would fill the card and hide behind the pool later
-        self.sd_guard = g("SEEDBOX_SD_GUARD", "on").lower() not in ("off", "0", "false", "no")
-        self.quota_gb = num("SEEDBOX_QUOTA_GB", 1000.0)
+        self.sd_guard = g("OFFSITE_SD_GUARD", "on").lower() not in ("off", "0", "false", "no")
+        self.quota_gb = num("OFFSITE_QUOTA_GB", 1000.0)
         if self.quota_gb <= 0:
-            self.bad.append(f"SEEDBOX_QUOTA_GB={self.quota_gb:g} must be above 0: using 1000")
+            self.bad.append(f"OFFSITE_QUOTA_GB={self.quota_gb:g} must be above 0: using 1000")
             self.quota_gb = 1000.0
-        # warn on Telegram when the seedbox is this full (% of SEEDBOX_QUOTA_GB); off / 0 = never
-        qw = g("SEEDBOX_QUOTA_WARN_PCT", "90").lower()
+        # warn on Telegram when the offsite box is this full (% of OFFSITE_QUOTA_GB); off / 0 = never
+        qw = g("OFFSITE_QUOTA_WARN_PCT", "90").lower()
         try:
             self.quota_warn_pct = 0.0 if qw in ("off", "false", "no", "") else max(0.0, float(qw))
         except ValueError:
-            self.bad.append(f"SEEDBOX_QUOTA_WARN_PCT={qw!r} isn't a number: using 90")
+            self.bad.append(f"OFFSITE_QUOTA_WARN_PCT={qw!r} isn't a number: using 90")
             self.quota_warn_pct = 90.0
-        # A seedbox whose home is a symlink answered the first default with the link's
+        # An offsite box whose home is a symlink answered the first default with the link's
         # own size (16 bytes), so the quota warning and the "disk full" clean-up never fired.
-        # -D follows it; a seedbox.env copied from the old example gets the new default too.
-        self.usage_cmd = g("SEEDBOX_USAGE_CMD", USAGE_CMD)
+        # -D follows it; an offsite.env copied from the old example gets the new default too.
+        self.usage_cmd = g("OFFSITE_USAGE_CMD", USAGE_CMD)
         if self.usage_cmd == OLD_USAGE_CMD:
             self.usage_cmd = USAGE_CMD
-        self.copy_timeout = int(num("SEEDBOX_COPY_TIMEOUT_MIN", 360.0)) * 60
-        # Sonarr/Radarr on the Pi send their grabs to the seedbox under these categories; after the
+        self.copy_timeout = int(num("OFFSITE_COPY_TIMEOUT_MIN", 360.0)) * 60
+        # Sonarr/Radarr on the Pi send their grabs to the offsite box under these categories; after the
         # copy, the app is told to import it now (instead of waiting and warning "path not found").
         self.arr = {}
-        for part in g("SEEDBOX_ARR", "tv-sonarr:sonarr,radarr:radarr").split(","):
+        for part in g("OFFSITE_ARR", "tv-sonarr:sonarr,radarr:radarr").split(","):
             if ":" in part:
                 cat, app = part.split(":", 1)
                 if app.strip().lower() in ARR_COMMANDS:
                     self.arr[cat.strip().lower()] = app.strip().lower()
-        self.arr_import = g("SEEDBOX_ARR_IMPORT", "on").lower() not in ("off", "0", "false", "no")
+        self.arr_import = g("OFFSITE_ARR_IMPORT", "on").lower() not in ("off", "0", "false", "no")
         # a grab of theirs that the sync refuses (a program in it, no video): marked as failed there, so the
-        # release is blocklisted and they look for another one. Its torrent stays on the seedbox (stopped).
-        self.arr_fail_fakes = g("SEEDBOX_ARR_FAIL_FAKES", "on").lower() not in ("off", "0", "false", "no")
+        # release is blocklisted and they look for another one. Its torrent stays on the offsite box (stopped).
+        self.arr_fail_fakes = g("OFFSITE_ARR_FAIL_FAKES", "on").lower() not in ("off", "0", "false", "no")
         # a release packed as RAR volumes is unpacked after the copy, before Sonarr/Radarr look at it
-        self.unpack = g("SEEDBOX_UNPACK", "on").lower() not in ("off", "0", "false", "no")
-        self.unpack_timeout = int(num("SEEDBOX_UNPACK_TIMEOUT_MIN", 60.0)) * 60
+        self.unpack = g("OFFSITE_UNPACK", "on").lower() not in ("off", "0", "false", "no")
+        self.unpack_timeout = int(num("OFFSITE_UNPACK_TIMEOUT_MIN", 60.0)) * 60
         # the Pi's folder → the same folder inside the Sonarr/Radarr containers. Pairs you set win;
         # the defaults fill in folders you didn't list. Longest match first.
         pairs: dict[str, str] = {}
-        for raw in (g("SEEDBOX_ARR_PATH_MAP"), DEFAULT_ARR_PATH_MAP):
+        for raw in (g("OFFSITE_ARR_PATH_MAP"), DEFAULT_ARR_PATH_MAP):
             for part in raw.split(","):
                 host, sep, inside = part.strip().partition(":")
                 host = host.rstrip("/")
                 if sep and host and host not in pairs:
                     pairs[host] = inside.rstrip("/")
         self.arr_path_map = sorted(pairs.items(), key=lambda p: -len(p[0]))
-        self.arr_appdata = g("SEEDBOX_ARR_APPDATA", "/mnt/HDD/appdata")
-        # --watch (the seedbox-watch service): look every watch_sec, sync when a download finishes
-        self.watch = g("SEEDBOX_WATCH", "on").lower() not in ("off", "0", "false", "no")
+        self.arr_appdata = g("OFFSITE_ARR_APPDATA", "/mnt/HDD/appdata")
+        # --watch (the offsite-watch service): look every watch_sec, sync when a download finishes
+        self.watch = g("OFFSITE_WATCH", "on").lower() not in ("off", "0", "false", "no")
         try:
-            self.watch_sec = max(5, int(g("SEEDBOX_WATCH_SEC", "15")))
+            self.watch_sec = max(5, int(g("OFFSITE_WATCH_SEC", "15")))
         except ValueError:
-            self.bad.append(f"SEEDBOX_WATCH_SEC={g('SEEDBOX_WATCH_SEC')!r} isn't a whole number: using 15")
+            self.bad.append(f"OFFSITE_WATCH_SEC={g('OFFSITE_WATCH_SEC')!r} isn't a whole number: using 15")
             self.watch_sec = 15
 
     def missing(self) -> list[str]:
-        need = {"SEEDBOX_QBIT_URL": self.qbit_url, "SEEDBOX_QBIT_USER": self.qbit_user,
-                "SEEDBOX_QBIT_PASS": self.qbit_pass, "SEEDBOX_SSH_HOST": self.ssh_host,
-                "SEEDBOX_SSH_USER": self.ssh_user}
+        need = {"OFFSITE_QBIT_URL": self.qbit_url, "OFFSITE_QBIT_USER": self.qbit_user,
+                "OFFSITE_QBIT_PASS": self.qbit_pass, "OFFSITE_SSH_HOST": self.ssh_host,
+                "OFFSITE_SSH_USER": self.ssh_user}
         return [k for k, v in need.items() if not v]
 
 
@@ -318,7 +318,7 @@ def load_state() -> dict:
     st.setdefault("notified", {})     # hash → "would-delete" already told
     st.setdefault("error", None)      # {sig, at}
     st.setdefault("usage", None)      # {used, at}
-    st.setdefault("quota_warn", None) # {at, pct}: last "seedbox nearly full" message
+    st.setdefault("quota_warn", None) # {at, pct}: last "offsite box nearly full" message
     return st
 
 
@@ -375,14 +375,14 @@ def fail_once(cfg: Config, st: dict, what: str) -> None:
     sig = hashlib.md5(what.encode()).hexdigest()[:12]
     prev = st.get("error") or {}
     if prev.get("sig") != sig or time.time() - prev.get("at", 0) > 6 * 3600:
-        telegram(cfg, f"📦❌ Seedbox sync: {what}")
+        telegram(cfg, f"📦❌ Offsite box sync: {what}")
         st["error"] = {"sig": sig, "at": time.time()}
 
 
 def recovered(cfg: Config, st: dict) -> None:
     if st.get("error"):
         st["error"] = None
-        telegram(cfg, "📦✅ Seedbox sync works again.")
+        telegram(cfg, "📦✅ Offsite box sync works again.")
 
 
 def rescan_libraries() -> list[str]:
@@ -422,7 +422,7 @@ def arr_api_key(cfg: Config, app: str) -> str:
 
 
 def arr_path(cfg: Config, path: str) -> str:
-    """The Pi's path as the Sonarr/Radarr container sees it (SEEDBOX_ARR_PATH_MAP)."""
+    """The Pi's path as the Sonarr/Radarr container sees it (OFFSITE_ARR_PATH_MAP)."""
     for host, inside in cfg.arr_path_map:
         if path == host or path.startswith(host + "/"):
             return inside + path[len(host):]
@@ -443,7 +443,7 @@ def arr_import(cfg: Config, t: dict, path: str) -> str:
     body = json.dumps({"name": command, "path": arr_path(cfg, path),
                        # Sonarr/Radarr know a qBittorrent download by its hash in capitals
                        "downloadClientId": (t.get("hash") or "").upper(),
-                       # the Pi's copy only exists to be imported: the seedbox does the seeding
+                       # the Pi's copy only exists to be imported: the offsite box does the seeding
                        "importMode": "Move"}).encode()
     req = urllib.request.Request(f"{url}/api/v3/command", data=body, method="POST",
                                  headers={"X-Api-Key": key, "Content-Type": "application/json"})
@@ -548,7 +548,7 @@ def unpack(cfg: Config, path: str) -> tuple[int, list[str]]:
 
 
 # =============================================================
-# seedbox: qBittorrent Web API + SSH
+# offsite box: qBittorrent Web API + SSH
 # =============================================================
 class QbitError(Exception):
     pass
@@ -576,13 +576,13 @@ class Qbit:
                 return self._req(path, form, timeout, _again=False)
             raise QbitError(f"{path}: HTTP {e.code}") from None
         except Exception as e:
-            raise QbitError(f"can't reach the seedbox's qBittorrent ({type(e).__name__}: {e})") from None
+            raise QbitError(f"can't reach the offsite box's qBittorrent ({type(e).__name__}: {e})") from None
 
     def login(self) -> None:
         body = self._req("/api/v2/auth/login", {"username": self.user, "password": self.pw})
         # qBittorrent < 5 answers "Ok."; 5.x answers 204 with no body (a refusal is "Fails.")
         if body.strip() not in (b"Ok.", b""):
-            raise QbitError("qBittorrent login refused (SEEDBOX_QBIT_USER / SEEDBOX_QBIT_PASS?)")
+            raise QbitError("qBittorrent login refused (OFFSITE_QBIT_USER / OFFSITE_QBIT_PASS?)")
 
     def torrents(self) -> list[dict]:
         return json.loads(self._req("/api/v2/torrents/info"))
@@ -629,7 +629,7 @@ class Qbit:
 
 
 def ssh_base(cfg: Config) -> list[str]:
-    ctl = os.path.join(os.path.expanduser("~/.ssh"), f"seedbox-mux-{cfg.ssh_host}")
+    ctl = os.path.join(os.path.expanduser("~/.ssh"), f"offsite-mux-{cfg.ssh_host}")
     return ["ssh", "-i", cfg.ssh_key, "-p", str(cfg.ssh_port), "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30",
             "-o", "StrictHostKeyChecking=accept-new",
@@ -645,8 +645,8 @@ def ssh_run(cfg: Config, command: str, timeout: int = 120) -> tuple[int, str]:
         return 124, "timed out"
 
 
-def seedbox_used_pct(cfg: Config, st: dict) -> float | None:
-    """How full the seedbox is, against our quota (cached 1 h: du on 1 TB takes a while).
+def offsite_used_pct(cfg: Config, st: dict) -> float | None:
+    """How full the offsite box is, against our quota (cached 1 h: du on 1 TB takes a while).
     qBittorrent's free_space_on_disk is the whole shared disk, not our 1 TB."""
     u = st.get("usage") or {}
     if u and time.time() - u.get("at", 0) < 3600:
@@ -668,29 +668,29 @@ def seedbox_used_pct(cfg: Config, st: dict) -> float | None:
 # the work
 # =============================================================
 def kind(t: dict) -> str:
-    """'bkt', 'pt' or '' — by category first, else by tracker URL."""
+    """'bkx', 'px' or '' — by category first, else by tracker URL."""
     cat = (t.get("category") or "").lower()
-    if cat == "bkt" or cat.startswith("bkt-"):
-        return "bkt"
-    if cat == "pt" or cat.startswith("pt-"):
-        return "pt"
+    if cat == "bkx" or cat.startswith("bkx-"):
+        return "bkx"
+    if cat == "px" or cat.startswith("px-"):
+        return "px"
     tr = (t.get("tracker") or "").lower()
-    if "booktracker" in tr:
-        return "bkt"
-    if "privtracker" in tr or "privtracker-cdn" in tr:
-        return "pt"
+    if "bookindex" in tr:
+        return "bkx"
+    if "privindex" in tr or "privindex-cdn" in tr:
+        return "px"
     return ""
 
 
 def seed_only(cfg: Config, t: dict) -> bool:
-    """A torrent that only seeds on the seedbox (SEEDBOX_SEED_ONLY): never copied to the Pi."""
+    """A torrent that only seeds on the offsite box (OFFSITE_SEED_ONLY): never copied to the Pi."""
     return (t.get("category") or "").lower() in cfg.seed_only
 
 
 def dest_for(cfg: Config, t: dict) -> str:
     cat = (t.get("category") or "").lower()
     if cat in cfg.seed_only:
-        return ""             # seeds only: no copy, whatever SEEDBOX_DEST says (its pt: fallback too)
+        return ""             # seeds only: no copy, whatever OFFSITE_DEST says (its px: fallback too)
     if cat in cfg.dest:
         return cfg.dest[cat]
     k = kind(t)
@@ -723,7 +723,7 @@ def rclone_remote(cfg: Config, path: str) -> str:
             f"key_file='{cfg.ssh_key}'", "ask_password=false"]
     kh = os.path.expanduser("~/.ssh/known_hosts")
     if os.path.exists(kh):
-        opts.append(f"known_hosts_file='{kh}'")      # check the seedbox's host key, like ssh does
+        opts.append(f"known_hosts_file='{kh}'")      # check the offsite box's host key, like ssh does
     return ":sftp," + ",".join(opts) + ":" + path
 
 
@@ -774,7 +774,7 @@ def sftp_flags(cfg: Config) -> list[str]:
 
 
 def transfer_cmd(cfg: Config, remote: str, target: str, name: str, listing: str = "") -> tuple[str, list[str]]:
-    """(tool, command) copying the seedbox's `remote` into the folder `target`; with `listing` (a file with
+    """(tool, command) copying the offsite box's `remote` into the folder `target`; with `listing` (a file with
     one path per line, inside `remote`) only those files."""
     tool = cfg.transfer
     if tool == "rclone" and not shutil.which("rclone"):
@@ -804,13 +804,13 @@ def transfer_cmd(cfg: Config, remote: str, target: str, name: str, listing: str 
     return tool, cmd
 
 
-LEGACY_STAGING = ".seedbox-incoming"   # default staging folder, hidden inside the destination
+LEGACY_STAGING = ".offsite-incoming"   # default staging folder, hidden inside the destination
 
 
 def incoming_dir(cfg: "Config", dest_root: str) -> str:
     """Where a new copy waits until complete. Default: a hidden folder inside the destination,
-    <dest>/.seedbox-incoming, so it's on the same drive and the finished copy is renamed in at once
-    (Plex, Jellyfin and the bot's alerts skip it). SEEDBOX_INCOMING=/some/dir stages in
+    <dest>/.offsite-incoming, so it's on the same drive and the finished copy is renamed in at once
+    (Plex, Jellyfin and the bot's alerts skip it). OFFSITE_INCOMING=/some/dir stages in
     /some/dir/<dest's name> instead: only point it at the big drive, never the SD card."""
     dest_root = dest_root.rstrip("/")
     if cfg.incoming:
@@ -889,14 +889,14 @@ def season_folder(t: dict, show_dir: str, name: str) -> str:
 
 def season_mark(t: dict) -> str:
     """A hidden empty file in a season folder this sync named: which torrent's copy it is."""
-    return f".seedbox-{(t.get('hash') or '')[:8]}"
+    return f".offsite-{(t.get('hash') or '')[:8]}"
 
 
 VIDEO_EXTS = (".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".mov", ".wmv", ".mpg")
 
 
 # Files that run on a PC. No movie, show or book needs one, so a torrent that has one is refused whole
-# (except in SEEDBOX_PROGRAMS_OK, the owner's own picks): on
+# (except in OFFSITE_PROGRAMS_OK, the owner's own picks): on
 # 2026-12-25 the bot fetched "Dexter S02E09", which was a 1 GB .exe and a 4-minute clip.
 PROGRAM_EXTS = {"exe", "scr", "msi", "bat", "cmd", "lnk", "vbs", "vbe", "wsf", "hta", "ps1", "pif", "cpl", "dll",
                 "jar", "apk", "dmg", "pkg", "deb", "rpm"}
@@ -961,7 +961,7 @@ def copy_one(cfg: Config, t: dict, dest_root: str, dry: bool) -> tuple[bool, str
     final = os.path.join(dest_root, name)
     if cfg.sd_guard and on_root_drive(dest_root):
         return False, final, (f"{dest_root} is on the SD card (drive or pool not mounted?): not copied, "
-                              "tries again next run (SEEDBOX_SD_GUARD=off allows it)"), 0
+                              "tries again next run (OFFSITE_SD_GUARD=off allows it)"), 0
     if not os.path.exists(final):   # a copy already at the top (started before) is finished where it is
         sub = show_folder(cfg, t, dest_root, name)
         if sub:
@@ -1005,7 +1005,7 @@ def copy_one(cfg: Config, t: dict, dest_root: str, dry: bool) -> tuple[bool, str
     if target != home:
         src = os.path.join(target, name)
         if os.path.exists(final):   # appeared meanwhile (another tool?): keep both, never overwrite
-            final = os.path.join(home, f"{name}.seedbox-{t['hash'][:8]}")
+            final = os.path.join(home, f"{name}.offsite-{t['hash'][:8]}")
         os.makedirs(home, exist_ok=True)
         try:
             os.rename(src, final)
@@ -1039,13 +1039,13 @@ def copy_one(cfg: Config, t: dict, dest_root: str, dry: bool) -> tuple[bool, str
 
 
 SEEDING_STATES = {"uploading", "stalledUP", "forcedUP", "queuedUP"}
-PRIVATE_HOSTS = ("privtracker", "privtracker-cdn", "booktracker")
+PRIVATE_HOSTS = ("privindex", "privindex-cdn", "bookindex")
 
 
 def public_seeding(torrents: list[dict], keep: set | frozenset = frozenset()) -> list[dict]:
-    """Finished torrents still seeding that are surely not PrivTracker or BookTracker. When in doubt
-    (no tracker known yet, marked private, a private tracker in its magnet), it's left seeding.
-    keep: seed-only categories (SEEDBOX_SEED_ONLY), which you sent there to seed."""
+    """Finished torrents still seeding that are surely not PrivIndex or BookIndex. When in doubt
+    (no tracker known yet, marked private, a private indexer in its magnet), it's left seeding.
+    keep: seed-only categories (OFFSITE_SEED_ONLY), which you sent there to seed."""
     out = []
     for t in torrents:
         if (t.get("state") or "") not in SEEDING_STATES or float(t.get("progress") or 0) < 1:
@@ -1062,9 +1062,9 @@ def public_seeding(torrents: list[dict], keep: set | frozenset = frozenset()) ->
 
 
 def looks_public(t: dict) -> bool:
-    """A public torrent by its list row: a known tracker that isn't PrivTracker / BookTracker, not
-    marked private, no private tracker in its magnet. Unclear (no working tracker yet, or qBittorrent 4
-    with no private field and a private tracker down) → False, so it's treated as private and kept."""
+    """A public torrent by its list row: a known tracker that isn't PrivIndex / BookIndex, not
+    marked private, no private indexer in its magnet. Unclear (no working tracker yet, or qBittorrent 4
+    with no private field and a private indexer down) → False, so it's treated as private and kept."""
     if kind(t) or t.get("private") or not (t.get("tracker") or "").strip():
         return False
     magnet = urllib.parse.unquote(t.get("magnet_uri") or "").lower()
@@ -1075,9 +1075,9 @@ REAL_TRACKER = re.compile(r"^(https?|udp|wss?)://", re.I)    # not qBittorrent's
 
 
 def surely_public(qb: "Qbit", t: dict) -> bool:
-    """True only when the seedbox's qBittorrent shows this torrent is public: not private, at least one
-    real tracker, none of them PrivTracker / BookTracker. Anything unclear (an error, no answer,
-    no tracker but DHT) → False, so it stays on the seedbox."""
+    """True only when the offsite box's qBittorrent shows this torrent is public: not private, at least one
+    real tracker, none of them PrivIndex / BookIndex. Anything unclear (an error, no answer,
+    no tracker but DHT) → False, so it stays on the offsite box."""
     if kind(t) or t.get("private"):
         return False
     magnet = urllib.parse.unquote(t.get("magnet_uri") or "").lower()
@@ -1098,7 +1098,7 @@ def arr_fail(cfg: Config, t: dict) -> str:
     """The sync refused this torrent (refusal): if Sonarr/Radarr grabbed it, mark it as failed there, the way
     their own Activity → Remove → "Blocklist release" does: the release is blocklisted and they search for
     another, and the torrent is left in qBittorrent (removeFromClient=false). Returns '' when it isn't
-    theirs or this is off (SEEDBOX_ARR_FAIL_FAKES), else a short note for the log/Telegram."""
+    theirs or this is off (OFFSITE_ARR_FAIL_FAKES), else a short note for the log/Telegram."""
     app = cfg.arr.get((t.get("category") or "").lower())
     if not app or not cfg.arr_fail_fakes:
         return ""
@@ -1155,7 +1155,7 @@ def arr_imported(cfg: Config, app: str, h: str) -> bool | None:
 
 def public_cleanup_candidates(cfg: Config, st: dict, torrents: list[dict], qb: "Qbit",
                               imported=arr_imported) -> list[tuple[dict, str]]:
-    """Public torrents that may be deleted from the seedbox now: copied and checked on the Pi
+    """Public torrents that may be deleted from the offsite box now: copied and checked on the Pi
     (Sonarr/Radarr grabs: imported, by their history), with the reason."""
     out = []
     for t in torrents:
@@ -1163,14 +1163,14 @@ def public_cleanup_candidates(cfg: Config, st: dict, torrents: list[dict], qb: "
         rec = st["synced"].get(h)
         if float(t.get("progress") or 0) < 1 or "synced" not in tags_of(t) or not rec:
             continue
-        if rec.get("deleted_on_seedbox") or kind(t) or t.get("private"):
+        if rec.get("deleted_on_offsite") or kind(t) or t.get("private"):
             continue
         if (t.get("state") or "") in SEEDING_STATES:
             continue          # step 0 stops it first; it goes on a later run
         app = cfg.arr.get((t.get("category") or "").lower())
         if app:
             if imported(cfg, app, h) is not True:
-                continue      # not imported yet (or can't tell): the seedbox keeps it
+                continue      # not imported yet (or can't tell): the offsite box keeps it
             why = f"public, imported by {ARR_COMMANDS[app][0]}"
         else:
             path = rec.get("path") or ""
@@ -1185,13 +1185,13 @@ def public_cleanup_candidates(cfg: Config, st: dict, torrents: list[dict], qb: "
 
 
 def cleanup_candidates(cfg: Config, st: dict, torrents: list[dict]) -> list[tuple[dict, str]]:
-    """PT torrents that may be deleted from the seedbox now, with the reason."""
+    """PX torrents that may be deleted from the offsite box now, with the reason."""
     out, used_pct = [], None
     now = time.time()
     for t in torrents:
         k = kind(t)
-        if k != "pt" and not (seed_only(cfg, t) and looks_public(t)):
-            continue          # BKT (and anything unknown) is never deleted; public seed-only goes like PT
+        if k != "px" and not (seed_only(cfg, t) and looks_public(t)):
+            continue          # BKX (and anything unknown) is never deleted; public seed-only goes like PX
         h = t["hash"]
         rec = st["synced"].get(h)
         if seed_only(cfg, t):
@@ -1214,44 +1214,44 @@ def cleanup_candidates(cfg: Config, st: dict, torrents: list[dict]) -> list[tupl
             why = f"{age_days:.0f} days old"
         else:
             if used_pct is None:
-                used_pct = seedbox_used_pct(cfg, st)
+                used_pct = offsite_used_pct(cfg, st)
             if used_pct is not None and used_pct >= cfg.disk_full_pct:
-                why = f"seedbox {used_pct:.0f}% full"
+                why = f"offsite {used_pct:.0f}% full"
         if why:
             out.append((t, f"seeded {seed_days:.1f} d, ratio {ratio:.2f}, {why}"))
     return out
 
 
-QUOTA_REMIND = 24 * 3600     # while the seedbox stays nearly full, say it again after this long
+QUOTA_REMIND = 24 * 3600     # while the offsite box stays nearly full, say it again after this long
 QUOTA_CLEAR_GAP = 5.0        # "back under" only this many points below the warning: no flapping
 
 
 def quota_message(cfg: Config, st: dict, torrents: list[dict], pct: float) -> str:
-    """The "seedbox nearly full" text: how full, what's already on the Pi, what would free space."""
+    """The "offsite box nearly full" text: how full, what's already on the Pi, what would free space."""
     used = (st.get("usage") or {}).get("used") or 0
-    lines = [f"💾 Seedbox is {pct:.0f}% full ({used / 1e9:.0f} of {cfg.quota_gb:.0f} GB). "
+    lines = [f"💾 Offsite box is {pct:.0f}% full ({used / 1e9:.0f} of {cfg.quota_gb:.0f} GB). "
              "When it's full, downloads there stop."]
     on_pi = [t for t in torrents if t["hash"] in st["synced"]
-             and not st["synced"][t["hash"]].get("deleted_on_seedbox")]
+             and not st["synced"][t["hash"]].get("deleted_on_offsite")]
     if on_pi:
         size = sum(int(t.get("size") or 0) for t in on_pi)
         lines.append(f"{len(on_pi)} torrent(s) there are already on the Pi ({size / 1e9:.0f} GB).")
     if cfg.dry_delete:
-        lines.append("PrivTracker clean-up only reports for now: SEEDBOX_DELETE_DRY_RUN=false in "
-                     "scripts/seedbox/seedbox.env lets it delete PT torrents that finished seeding.")
+        lines.append("PrivIndex clean-up only reports for now: OFFSITE_DELETE_DRY_RUN=false in "
+                     "scripts/offsite/offsite.env lets it delete PX torrents that finished seeding.")
     if cfg.public_delete != "on":
-        lines.append("Public clean-up is off or dry: SEEDBOX_PUBLIC_DELETE=on deletes public downloads "
+        lines.append("Public clean-up is off or dry: OFFSITE_PUBLIC_DELETE=on deletes public downloads "
                      "once the Pi has them.")
-    lines.append(f"(Warns at {cfg.quota_warn_pct:.0f}%; SEEDBOX_QUOTA_WARN_PCT=off turns this off.)")
+    lines.append(f"(Warns at {cfg.quota_warn_pct:.0f}%; OFFSITE_QUOTA_WARN_PCT=off turns this off.)")
     return "\n".join(lines)
 
 
 def quota_check(cfg: Config, st: dict, torrents: list[dict], dry: bool) -> None:
-    """Tell once when the seedbox passes SEEDBOX_QUOTA_WARN_PCT of its quota, again every 24 h while
+    """Tell once when the offsite box passes OFFSITE_QUOTA_WARN_PCT of its quota, again every 24 h while
     it stays there, and once when it's back under. Never raises: a failed du just skips this run."""
     if not cfg.quota_warn_pct or not cfg.ssh_host:
         return
-    pct = seedbox_used_pct(cfg, st)     # cached 1 h, so du runs at most hourly
+    pct = offsite_used_pct(cfg, st)     # cached 1 h, so du runs at most hourly
     if pct is None:
         return
     warned = st.get("quota_warn")
@@ -1262,20 +1262,20 @@ def quota_check(cfg: Config, st: dict, torrents: list[dict], dry: bool) -> None:
         if dry:
             log(f"[dry run] would warn: {text}")
             return
-        log(f"⚠ seedbox {pct:.0f}% full (warns at {cfg.quota_warn_pct:.0f}%)")
+        log(f"⚠ offsite box {pct:.0f}% full (warns at {cfg.quota_warn_pct:.0f}%)")
         telegram(cfg, text)
         st["quota_warn"] = {"at": time.time(), "pct": round(pct, 1)}
     elif warned and pct < cfg.quota_warn_pct - QUOTA_CLEAR_GAP:
         if dry:
-            log(f"[dry run] would say the seedbox is back under ({pct:.0f}%)")
+            log(f"[dry run] would say the offsite box is back under ({pct:.0f}%)")
             return
         st["quota_warn"] = None
-        telegram(cfg, f"💾✅ Seedbox has room again: {pct:.0f}% of {cfg.quota_gb:.0f} GB used.")
+        telegram(cfg, f"💾✅ Offsite box has room again: {pct:.0f}% of {cfg.quota_gb:.0f} GB used.")
 
 
 def run(cfg: Config, dry: bool) -> int:
     for line in cfg.bad:
-        log(f"⚠ seedbox.env: {line}")
+        log(f"⚠ offsite.env: {line}")
     st = load_state()
     qb = Qbit(cfg)
     try:
@@ -1287,37 +1287,37 @@ def run(cfg: Config, dry: bool) -> int:
         return 1
 
     present = {t["hash"] for t in torrents}
-    # grabbed again after the sync deleted it from the seedbox: forget the old copy so it copies again
+    # grabbed again after the sync deleted it from the offsite box: forget the old copy so it copies again
     for t in torrents:
         rec = st["synced"].get(t["hash"])
-        deleted_at = (rec or {}).get("deleted_on_seedbox")
+        deleted_at = (rec or {}).get("deleted_on_offsite")
         if isinstance(deleted_at, (int, float)) and float(t.get("added_on") or 0) >= deleted_at:
-            log(f"{t.get('name')!r} was grabbed again after it left the seedbox: copies to the Pi again")
+            log(f"{t.get('name')!r} was grabbed again after it left the offsite box: copies to the Pi again")
             st["synced"].pop(t["hash"])
             st["notified"].pop(t["hash"], None)
-    # prune synced entries: gone from seedbox (removed by hand) or deleted long ago (>90 days)
+    # prune synced entries: gone from offsite box (removed by hand) or deleted long ago (>90 days)
     cutoff = time.time() - 90 * DAY
     for h in [h for h in list(st["synced"]) if h not in present]:
         rec = st["synced"][h]
-        deleted_at = rec.get("deleted_on_seedbox")
-        if not rec.get("deleted_on_seedbox"):
-            log(f"{rec.get('name')!r} is gone from the seedbox (removed by hand?): forgotten")
+        deleted_at = rec.get("deleted_on_offsite")
+        if not rec.get("deleted_on_offsite"):
+            log(f"{rec.get('name')!r} is gone from the offsite box (removed by hand?): forgotten")
             st["synced"].pop(h)
             st["notified"].pop(h, None)
         elif isinstance(deleted_at, (int, float)) and deleted_at < cutoff:
             st["synced"].pop(h)   # deleted >90 days ago: no need to keep it
             st["notified"].pop(h, None)
 
-    # 0) public torrents don't seed on the seedbox: stop them as soon as they've finished
+    # 0) public torrents don't seed on the offsite box: stop them as soon as they've finished
     stopped = public_seeding(torrents, cfg.seed_only) if cfg.stop_public else []
     if stopped and dry:
         for t in stopped:
-            log(f"[dry run] would stop seeding {t.get('name')!r} (not PrivTracker / BookTracker)")
+            log(f"[dry run] would stop seeding {t.get('name')!r} (not PrivIndex / BookIndex)")
     elif stopped:
         try:
             qb.stop([t["hash"] for t in stopped])
             for t in stopped:
-                log(f"⏹ stopped seeding {t.get('name')!r} (not PrivTracker / BookTracker)")
+                log(f"⏹ stopped seeding {t.get('name')!r} (not PrivIndex / BookIndex)")
         except QbitError as e:
             log(f"couldn't stop {len(stopped)} public torrent(s): {e}")
 
@@ -1327,7 +1327,7 @@ def run(cfg: Config, dry: bool) -> int:
         if float(t.get("progress") or 0) < 1 or "synced" in tags_of(t) or t["hash"] in st["synced"]:
             continue
         if seed_only(cfg, t):
-            continue          # seeds on the seedbox only (SEEDBOX_SEED_ONLY): nothing to copy
+            continue          # seeds on the offsite box only (OFFSITE_SEED_ONLY): nothing to copy
         dest = dest_for(cfg, t)
         if not dest:
             skipped += 1
@@ -1354,13 +1354,13 @@ def run(cfg: Config, dry: bool) -> int:
                     log(f"couldn't stop {t.get('name')!r}: {e}")
                 arr = arr_fail(cfg, t)   # only a grab of Sonarr's/Radarr's; '' for anything else
                 telegram(cfg, f"🚫 Not copied to the Pi: {t.get('name')}\nWhy: {why}.\n"
-                              + (f"{arr}.\nIt's stopped on the seedbox; delete it there." if arr else
-                                 "It's stopped on the seedbox; delete it there and look for another release.")
+                              + (f"{arr}.\nIt's stopped on the offsite box; delete it there." if arr else
+                                 "It's stopped on the offsite box; delete it there and look for another release.")
                               + (f"\nSure you want it? Set its category to {want} in qBittorrent." if want else ""))
             continue
         if no and not dry:
             # refused before, moved to another category by the owner and fine now: it was stopped when it
-            # was refused, so it seeds again (a PrivTracker torrent that stops early is a hit and run)
+            # was refused, so it seeds again (a PrivIndex torrent that stops early is a hit and run)
             st["refused"].pop(t["hash"], None)
             save_state(st)
             if not (cfg.stop_public and looks_public(t)):
@@ -1404,7 +1404,7 @@ def run(cfg: Config, dry: bool) -> int:
         copied.append((t, path, msg))
         log(f"✔ {t.get('name')!r} → {path} ({msg})")
     if skipped:
-        log(f"{skipped} finished torrent(s) have no destination for their category (SEEDBOX_DEST): left alone")
+        log(f"{skipped} finished torrent(s) have no destination for their category (OFFSITE_DEST): left alone")
 
     if copied:
         # A Sonarr/Radarr grab isn't in the library until it's imported, so a scan now finds
@@ -1417,15 +1417,15 @@ def run(cfg: Config, dry: bool) -> int:
         tail = f"\n🔄 {' + '.join(scanned)} scanning" if scanned else ""
         if len(need_scan) < len(copied):
             tail += "\n📺 \"Ready to watch\" follows as soon as Plex/Jellyfin list the import"
-        telegram(cfg, f"📦 From the seedbox ({len(copied)}):\n" + "\n".join(lines) + more + tail)
+        telegram(cfg, f"📦 From the offsite box ({len(copied)}):\n" + "\n".join(lines) + more + tail)
 
-    # 4) public clean-up: once the Pi has it, it leaves the seedbox
+    # 4) public clean-up: once the Pi has it, it leaves the offsite box
     if cfg.public_delete != "off":
         gone, would = [], []
         for t, why in public_cleanup_candidates(cfg, st, torrents, qb):
             h, name = t["hash"], t.get("name")
             if dry:
-                log(f"[dry run] would delete public {name!r} from the seedbox ({why})")
+                log(f"[dry run] would delete public {name!r} from the offsite box ({why})")
                 continue
             if cfg.public_delete == "dry":
                 if st["notified"].get(h) != "would-delete":
@@ -1439,27 +1439,27 @@ def run(cfg: Config, dry: bool) -> int:
                 problems.append(f"{name}: delete failed ({e})")
                 continue
             deletion_log(f"DELETED {h} {name!r} ({why})")
-            st["synced"].setdefault(h, {})["deleted_on_seedbox"] = time.time()
+            st["synced"].setdefault(h, {})["deleted_on_offsite"] = time.time()
             save_state(st)
             gone.append(f"• {name} ({why})")
-            log(f"🧹 deleted public {name!r} from the seedbox ({why})")
+            log(f"🧹 deleted public {name!r} from the offsite box ({why})")
         if gone:
-            telegram(cfg, f"🧹 Public downloads removed from the seedbox, still on the Pi ({len(gone)}):\n"
+            telegram(cfg, f"🧹 Public downloads removed from the offsite box, still on the Pi ({len(gone)}):\n"
                           + "\n".join(gone[:10]) + (f"\n… and {len(gone) - 10} more" if len(gone) > 10 else ""))
         if would:
-            telegram(cfg, f"🧹 (dry run) Would remove these public downloads from the seedbox ({len(would)}):\n"
+            telegram(cfg, f"🧹 (dry run) Would remove these public downloads from the offsite box ({len(would)}):\n"
                           + "\n".join(would[:10]) + (f"\n… and {len(would) - 10} more" if len(would) > 10 else "")
-                          + "\nTurn it on with SEEDBOX_PUBLIC_DELETE=on in scripts/seedbox/seedbox.env.")
+                          + "\nTurn it on with OFFSITE_PUBLIC_DELETE=on in scripts/offsite/offsite.env.")
 
-    # 5) PT clean-up
+    # 5) PX clean-up
     for t, why in cleanup_candidates(cfg, st, torrents):
         h, name = t["hash"], t.get("name")
         if cfg.dry_delete or dry:
             if st["notified"].get(h) != "would-delete":       # once per torrent, not every 10 min
                 st["notified"][h] = "would-delete"
                 deletion_log(f"WOULD DELETE {h} {name!r} ({why})")
-                telegram(cfg, f"🧹 (dry run) Would delete from the seedbox: {name}\n{why}\n"
-                              "Turn deletions on with SEEDBOX_DELETE_DRY_RUN=false in scripts/seedbox/seedbox.env.")
+                telegram(cfg, f"🧹 (dry run) Would delete from the offsite box: {name}\n{why}\n"
+                              "Turn deletions on with OFFSITE_DELETE_DRY_RUN=false in scripts/offsite/offsite.env.")
             continue
         try:
             qb.delete(h)
@@ -1468,10 +1468,10 @@ def run(cfg: Config, dry: bool) -> int:
             continue
         deletion_log(f"DELETED {h} {name!r} ({why})")
         if seed_only(cfg, t):
-            telegram(cfg, f"🧹 Deleted from the seedbox (seed-only, done seeding): {name}\n{why}")
+            telegram(cfg, f"🧹 Deleted from the offsite box (seed-only, done seeding): {name}\n{why}")
             continue
-        st["synced"].setdefault(h, {})["deleted_on_seedbox"] = time.time()
-        telegram(cfg, f"🧹 Deleted from the seedbox (still on the Pi): {name}\n{why}")
+        st["synced"].setdefault(h, {})["deleted_on_offsite"] = time.time()
+        telegram(cfg, f"🧹 Deleted from the offsite box (still on the Pi): {name}\n{why}")
 
     # 6) nearly-full warning
     try:
@@ -1490,7 +1490,7 @@ def run(cfg: Config, dry: bool) -> int:
 
 def connectivity(cfg: Config) -> list[tuple[bool | None, str, str]]:
     """Checks for --check and the bot's /trtest: [(ok / None = info, what, detail)]."""
-    out: list[tuple[bool | None, str, str]] = [(False, "seedbox.env", line) for line in getattr(cfg, "bad", [])]
+    out: list[tuple[bool | None, str, str]] = [(False, "offsite.env", line) for line in getattr(cfg, "bad", [])]
     st = load_state()
     try:
         qb = Qbit(cfg)
@@ -1521,8 +1521,8 @@ def connectivity(cfg: Config) -> list[tuple[bool | None, str, str]]:
     last = max((r.get("at", 0) for r in st["synced"].values()), default=0)
     out.append((None, "last copy", time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "none yet"))
     if st.get("error"):
-        out.append((False, "last run", "failed (see journalctl -u seedbox-sync -n 50)"))
-    out.append((None, "clean-up", "DRY RUN (only reports)" if cfg.dry_delete else "LIVE (deletes PT torrents)"))
+        out.append((False, "last run", "failed (see journalctl -u offsite-sync -n 50)"))
+    out.append((None, "clean-up", "DRY RUN (only reports)" if cfg.dry_delete else "LIVE (deletes PX torrents)"))
     out.append((None, "public clean-up", {"on": "LIVE (deletes public torrents once the Pi has them)",
                                            "dry": "DRY RUN (only reports)", "off": "off"}[cfg.public_delete]))
     return out
@@ -1550,24 +1550,24 @@ def status(cfg: Config) -> int:
     waiting = [t for t in torrents if float(t.get("progress") or 0) >= 1 and not seed_only(cfg, t)
                and "synced" not in tags_of(t) and t["hash"] not in st["synced"]]
     seeding_only = sum(1 for t in torrents if seed_only(cfg, t))
-    print(f"Seedbox: {len(torrents)} torrent(s); synced to the Pi: {len(st['synced'])}; waiting: {len(waiting)}"
+    print(f"Offsite box: {len(torrents)} torrent(s); synced to the Pi: {len(st['synced'])}; waiting: {len(waiting)}"
           + (f"; seed-only (not copied): {seeding_only}" if seeding_only else ""))
     for t in waiting[:20]:
         print(f"  ⏳ [{t.get('category') or '-'}] {t.get('name')} → {dest_for(cfg, t) or '(no destination)'}")
     if cfg.public_delete != "off":
         pub = public_cleanup_candidates(cfg, st, torrents, qb)
         print(f"Public clean-up {'(DRY RUN)' if cfg.public_delete == 'dry' else '(LIVE)'}: "
-              f"{len(pub)} torrent(s) can leave the seedbox")
+              f"{len(pub)} torrent(s) can leave the offsite box")
         for t, why in pub:
             print(f"  🧹 {t.get('name')}  ({why})")
     cands = cleanup_candidates(cfg, st, torrents)
-    print(f"PT clean-up {'(DRY RUN)' if cfg.dry_delete else '(LIVE)'}: {len(cands)} torrent(s) qualify")
+    print(f"PX clean-up {'(DRY RUN)' if cfg.dry_delete else '(LIVE)'}: {len(cands)} torrent(s) qualify")
     for t, why in cands:
         print(f"  🧹 {t.get('name')}  ({why})")
-    pct = seedbox_used_pct(cfg, st)
+    pct = offsite_used_pct(cfg, st)
     if pct is not None:
         warn = f"warns at {cfg.quota_warn_pct:.0f}%" if cfg.quota_warn_pct else "warning off"
-        print(f"Seedbox usage: {pct:.0f}% of {cfg.quota_gb:.0f} GB ({warn})")
+        print(f"Offsite box usage: {pct:.0f}% of {cfg.quota_gb:.0f} GB ({warn})")
     save_usage(st.get("usage"))
     return 0
 
@@ -1590,10 +1590,10 @@ def save_usage(usage) -> None:
 
 
 # =============================================================
-# --watch: sync as soon as a download finishes (the seedbox-watch service)
+# --watch: sync as soon as a download finishes (the offsite-watch service)
 # =============================================================
-# Home is behind CGNAT, so the seedbox can't call the Pi when a download finishes. Instead the Pi
-# keeps one qBittorrent session open and asks /sync/maindata every SEEDBOX_WATCH_SEC (15 s): only
+# Home is behind CGNAT, so the offsite box can't call the Pi when a download finishes. Instead the Pi
+# keeps one qBittorrent session open and asks /sync/maindata every OFFSITE_WATCH_SEC (15 s): only
 # what changed since the last answer, a few hundred bytes while nothing happens. When a torrent
 # reaches 100 %, it runs the same sync the timer runs (same lock, so never two at once). The timer
 # stays as the fallback and for the clean-ups.
@@ -1611,7 +1611,7 @@ class Watcher:
         self.rid = 0
         self.rows: dict[str, dict] = {}
         self.handled: set[str] | None = None   # finished torrents a run already saw (None: no run yet)
-        self.down_since = 0.0                  # the seedbox stopped answering at (0: it answers)
+        self.down_since = 0.0                  # the offsite box stopped answering at (0: it answers)
         self.errors = 0
         self.lock_busy = False
 
@@ -1623,7 +1623,7 @@ class Watcher:
             return None
 
     def _load(self) -> None:
-        """(Re)read seedbox.env when it changed: new settings, new qBittorrent session."""
+        """(Re)read offsite.env when it changed: new settings, new qBittorrent session."""
         m = self._mtime(self.path)
         if self.cfg is None or m != self.cfg_mtime:
             self.cfg, self.cfg_mtime = Config(self.path), m
@@ -1669,7 +1669,7 @@ class Watcher:
             log(f"watch: missing in {self.path}: {', '.join(cfg.missing())}")
             return 300
         if not cfg.watch:
-            return 60                              # SEEDBOX_WATCH=off: idle, the timer does it all
+            return 60                              # OFFSITE_WATCH=off: idle, the timer does it all
         try:
             done = self.poll()
         except (QbitError, ValueError) as e:
@@ -1677,17 +1677,17 @@ class Watcher:
             self.errors += 1
             if not self.down_since:
                 self.down_since = time.time()
-                log(f"watch: the seedbox doesn't answer ({e}); trying again, the timer keeps running")
+                log(f"watch: the offsite box doesn't answer ({e}); trying again, the timer keeps running")
             self.rid, self.rows = 0, {}
             return min(300, cfg.watch_sec * 2 ** min(self.errors, 5))
         if self.down_since:
-            log(f"watch: the seedbox answers again (after {human_dur(time.time() - self.down_since)})")
+            log(f"watch: the offsite box answers again (after {human_dur(time.time() - self.down_since)})")
             self.down_since, self.errors = 0.0, 0
         new = done - (self.handled or set())
         if new:
             names = [self.rows[h].get("name") or h[:8] for h in sorted(new)][:3]
             if self.handled is not None and not self.lock_busy:
-                log(f"watch: finished on the seedbox: {', '.join(map(repr, names))}"
+                log(f"watch: finished on the offsite box: {', '.join(map(repr, names))}"
                     + (f" and {len(new) - 3} more" if len(new) > 3 else "") + ": syncing now")
             if self.sync_now():
                 self.handled = done                # finished meanwhile: seen on the next round
@@ -1696,7 +1696,7 @@ class Watcher:
                 self.lock_busy = True
                 log("watch: a sync is already running: syncing as soon as it ends")
         if self.handled is not None:
-            self.handled &= set(self.rows)         # forget torrents that left the seedbox
+            self.handled &= set(self.rows)         # forget torrents that left the offsite box
         return cfg.watch_sec
 
 
@@ -1711,7 +1711,7 @@ def watch(path: str) -> int:
     while True:
         wait = w.step()
         if wait == RELOAD:
-            log("watch: seedbox_sync.py changed (an update): starting again on the new code")
+            log("watch: offsite_sync.py changed (an update): starting again on the new code")
             os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--watch",
                                       "--config", path])
         time.sleep(wait)
@@ -1719,7 +1719,7 @@ def watch(path: str) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("--config", default=os.path.join(HERE, "seedbox.env"))
+    ap.add_argument("--config", default=os.path.join(HERE, "offsite.env"))
     ap.add_argument("--dry-run", action="store_true", help="copy nothing, delete nothing")
     ap.add_argument("--check", action="store_true", help="test qBittorrent login + SSH")
     ap.add_argument("--status", action="store_true", help="what's synced/waiting/would be cleaned")
@@ -1727,7 +1727,7 @@ def main() -> int:
     a = ap.parse_args()
     cfg = Config(a.config)
     if cfg.missing():
-        print(f"✘ missing in {a.config}: {', '.join(cfg.missing())} (template: seedbox.env.example)")
+        print(f"✘ missing in {a.config}: {', '.join(cfg.missing())} (template: offsite.env.example)")
         return 2
     if a.check:
         return check(cfg)

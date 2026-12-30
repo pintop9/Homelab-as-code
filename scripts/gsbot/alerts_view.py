@@ -97,7 +97,7 @@ def _desc_plain(key: str) -> str:
         "hermes_media": "badly named or misplaced media",
         "hermes_replace": "Hermes's report replaces the plain alert",
         "deploy_news": "what changed after each update",
-        "service_down": "Docker, the Pi's apps, the seedbox or the internet stop answering "
+        "service_down": "Docker, the Pi's apps, the offsite box or the internet stop answering "
                         f"({_avail_every()}, {_avail_confirm()} failed checks in a row; a single stopped container comes from 🩺 auto-diagnose)",
         "pc_down": "Hermes, Ollama or the media PC stop answering (the PC may sleep at night)",
     }.get(key, "")
@@ -144,9 +144,9 @@ def watchers() -> list[dict]:
         rename_on = bool(renamer.load_settings().get("auto"))
     except Exception:  # noqa: BLE001
         rename_on = _env("RENAME_AUTO", "on").lower() not in ("0", "off", "false", "no")
-    try:      # seedbox only: nothing is renamed, the check doesn't run
+    try:      # offsite box only: nothing is renamed, the check doesn't run
         import torrent2
-        rename_on = rename_on and not torrent2.seedbox_only()
+        rename_on = rename_on and not torrent2.offsite_only()
     except Exception:  # noqa: BLE001
         pass
     stream_alerts = _env("STREAM_ALERTS", "remote").lower()

@@ -55,7 +55,7 @@ class Scanner(unittest.TestCase):
 
     def test_small_files_hidden_folders_and_other_types_are_skipped(self):
         make(f"{self.tmp}/Show/sample.mkv", size=MB)
-        make(f"{self.tmp}/.seedbox-incoming/Show/ep.mkv")
+        make(f"{self.tmp}/.offsite-incoming/Show/ep.mkv")
         make(f"{self.tmp}/.hermes-trash-20261211-Season 5/ep.mkv")
         make(f"{self.tmp}/Show/ep.mkv.!qB")          # unfinished, already hidden from Plex/Jellyfin
         make(f"{self.tmp}/Show/ep.nfo")
@@ -135,7 +135,7 @@ class Pure(unittest.TestCase):
     def test_new_paths_from_the_video_scan(self):
         snap = {"/storage/shows/Show/Season 1/e1.mkv": 500.0,          # new
                 "/storage/shows/Show/Season 1/e0.mkv": 100.0,          # older than the last pass
-                "/storage/shows/.seedbox-incoming/Show/e2.mkv": 500.0,  # hidden folder
+                "/storage/shows/.offsite-incoming/Show/e2.mkv": 500.0,  # hidden folder
                 "/storage/shows/Show/.e3.mkv": 500.0,                   # hidden file
                 "/storage/movies/Up (2009)/Up.mkv": 500.0,              # not a BROKEN_ROOTS folder here
                 "/storage/showsX/e4.mkv": 500.0}

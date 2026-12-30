@@ -26,7 +26,7 @@ spec_ci = importlib.util.spec_from_file_location("pi_ci_runners", MON / "ci-runn
 ci_exporter = importlib.util.module_from_spec(spec_ci)
 spec_ci.loader.exec_module(ci_exporter)
 
-spec_sb = importlib.util.spec_from_file_location("pi_seedbox", MON / "seedbox" / "exporter.py")
+spec_sb = importlib.util.spec_from_file_location("pi_offsite", MON / "offsite" / "exporter.py")
 sb_exporter = importlib.util.module_from_spec(spec_sb)
 spec_sb.loader.exec_module(sb_exporter)
 
@@ -170,9 +170,9 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue((MON / "grafana/dashboards" / Path(home).name).exists())
 
 
-class SeedboxDashboardTest(unittest.TestCase):
+class OffsiteDashboardTest(unittest.TestCase):
     def setUp(self):
-        self.dash = json.loads((MON / "grafana/dashboards/seedbox.json").read_text())
+        self.dash = json.loads((MON / "grafana/dashboards/offsite.json").read_text())
         self.exprs = [t["expr"] for p in self.dash["panels"] for t in p.get("targets", [])]
 
     def test_data_source_matches_provisioning(self):
@@ -182,19 +182,19 @@ class SeedboxDashboardTest(unittest.TestCase):
             if p["type"] != "row":
                 self.assertEqual(p["datasource"]["uid"], uid, p["title"])
 
-    def test_seedbox_metrics_exist_in_the_exporter(self):
+    def test_offsite_metrics_exist_in_the_exporter(self):
         used = {m for e in self.exprs for m in re.findall(r"\bpi_\w+", e)}
         self.assertTrue(used)
-        self.assertEqual(sorted(used - set(sb_exporter.METRICS) - {"pi_seedbox_last_sync_timestamp_seconds"}), [])
+        self.assertEqual(sorted(used - set(sb_exporter.METRICS) - {"pi_offsite_last_sync_timestamp_seconds"}), [])
 
     def test_exporter_metrics_are_all_used_or_documented(self):
         used = {m for e in self.exprs for m in re.findall(r"\bpi_\w+", e)}
-        # pi_seedbox_up: shown implicitly via pi_seedbox_state_age_seconds (exporter sets it to 0 on failure)
-        # pi_seedbox_error_age_seconds: secondary; dashboard shows pi_seedbox_error which is enough
-        # pi_seedbox_last/avg/total_copy_seconds: only present after the first timed copy lands
-        skip = {"pi_seedbox_up", "pi_seedbox_error_age_seconds",
-                "pi_seedbox_last_copy_seconds", "pi_seedbox_avg_copy_seconds",
-                "pi_seedbox_total_copy_seconds"}
+        # pi_offsite_up: shown implicitly via pi_offsite_state_age_seconds (exporter sets it to 0 on failure)
+        # pi_offsite_error_age_seconds: secondary; dashboard shows pi_offsite_error which is enough
+        # pi_offsite_last/avg/total_copy_seconds: only present after the first timed copy lands
+        skip = {"pi_offsite_up", "pi_offsite_error_age_seconds",
+                "pi_offsite_last_copy_seconds", "pi_offsite_avg_copy_seconds",
+                "pi_offsite_total_copy_seconds"}
         self.assertEqual(sorted(set(sb_exporter.METRICS) - used - skip), [])
 
     def test_exporter_survives_bad_numbers_in_state(self):
@@ -208,9 +208,9 @@ class SeedboxDashboardTest(unittest.TestCase):
                 "c": {"at": 200, "copy_seconds": 7},
             }}))
             out = sb_exporter.render(str(f))
-        self.assertIn("pi_seedbox_up 1", out)
-        self.assertIn("pi_seedbox_last_copy_seconds 7.0", out)
-        self.assertIn("pi_seedbox_total_copy_seconds 12.0", out)
+        self.assertIn("pi_offsite_up 1", out)
+        self.assertIn("pi_offsite_last_copy_seconds 7.0", out)
+        self.assertIn("pi_offsite_total_copy_seconds 12.0", out)
 
     def test_panel_ids_unique_and_layout_sane(self):
         ids = [p["id"] for p in self.dash["panels"]]
@@ -463,7 +463,7 @@ class ScrapeTest(unittest.TestCase):
         self.assertIn("network_mode: host", svc("uplink-exporter"))
         self.assertIn("--web.listen-address=127.0.0.1:9100", svc("node-exporter"))
         self.assertIn("- 127.0.0.1:9101:9101", svc("docker-stats"))
-        self.assertIn("- 127.0.0.1:9103:9103", svc("seedbox-exporter"))
+        self.assertIn("- 127.0.0.1:9103:9103", svc("offsite-exporter"))
         self.assertIn("GF_SERVER_HTTP_PORT=3000", svc("grafana"))
         self.assertIn("-httpListenAddr=127.0.0.1:8428", svc("victoriametrics"))
         self.assertIn("url: http://127.0.0.1:8428",
@@ -568,7 +568,7 @@ class AlertingTest(unittest.TestCase):
         # Grafana keeps a provisioned rule that only vanished from the file; deleteRules removes it
         defined = {r.split("\n", 1)[0].strip() for r in self.rules}
         deleted = set(re.findall(r"^    uid: (\S+)$", self.rules_text.split("\ndeleteRules:", 1)[1], re.M))
-        self.assertTrue({"pi-ci-exporter-down", "pi-seedbox-exporter-down", "pi-container-restart-storm"} <= deleted)
+        self.assertTrue({"pi-ci-exporter-down", "pi-offsite-exporter-down", "pi-container-restart-storm"} <= deleted)
         self.assertEqual(defined & deleted, set())
 
     def test_one_alert_per_stopped_collector(self):

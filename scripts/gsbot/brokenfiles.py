@@ -18,7 +18,7 @@ data with a video name, and Plex/Jellyfin try to read it.
    changed since the last pass. It takes those from the 5-minute new-video
    scan's list (gsbot2 → video_snapshot.json), so it doesn't walk the library.
    All zeros = broken. Files already known broken are read again every pass,
-   so a fixed one drops off the list. Hidden folders (.seedbox-incoming,
+   so a fixed one drops off the list. Hidden folders (.offsite-incoming,
    .hermes-trash-…) are skipped. If that list is missing or old (the video
    scan is off or failing), the pass only re-reads the known broken files.
    The whole library (walk BROKEN_ROOTS, read every video) is checked only
@@ -600,8 +600,8 @@ def _line(e: dict) -> str:
     elif v == "outside":
         a = e.get("arr")
         what = (f"🗑 {'Sonarr' if a['app'] == 'sonarr' else 'Radarr'} can delete it and download it again"
-                if a else "❓ not in Sonarr or Radarr (copied in by hand or from the seedbox?)" if torrent.seedbox_only()
-                else "❓ not in qBittorrent, Sonarr or Radarr (copied in by hand or from the seedbox?)")
+                if a else "❓ not in Sonarr or Radarr (copied in by hand or from the offsite box?)" if torrent.offsite_only()
+                else "❓ not in qBittorrent, Sonarr or Radarr (copied in by hand or from the offsite box?)")
     else:
         what = _WHAT.get(v, v)
     return f"• <b>{html.escape(label(e['path'])[:70])}</b>\n   {what}"

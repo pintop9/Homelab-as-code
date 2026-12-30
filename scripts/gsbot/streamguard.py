@@ -288,11 +288,11 @@ def _measure_out() -> None:
 
 
 def _local_qbit() -> bool:
-    """False when downloads run on the seedbox and the Pi has no qBittorrent: then nothing here
+    """False when downloads run on the offsite box and the Pi has no qBittorrent: then nothing here
     shares the home line with the viewers, so there is no slow mode and no line about it."""
     try:
         import torrent2
-        return not torrent2.seedbox_only()
+        return not torrent2.offsite_only()
     except Exception:  # noqa: BLE001
         return True
 

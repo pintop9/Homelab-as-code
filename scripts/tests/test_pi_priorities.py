@@ -1,6 +1,6 @@
-"""Who gets the Pi's CPU first when it is busy: the CI tests, then copies from the seedbox, then the rest.
+"""Who gets the Pi's CPU first when it is busy: the CI tests, then copies from the offsite box, then the rest.
 
-The test runner (scripts/ci/install-pi-runner.sh) and the seedbox sync (scripts/seedbox/install.sh) each run
+The test runner (scripts/ci/install-pi-runner.sh) and the offsite box sync (scripts/offsite/install.sh) each run
 in their own top-level systemd slice with a CPU weight; everything else keeps systemd's default of 100."""
 import re
 import shutil
@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = (ROOT / "scripts" / "ci" / "install-pi-runner.sh").read_text(encoding="utf-8")
-SEEDBOX = (ROOT / "scripts" / "seedbox" / "install.sh").read_text(encoding="utf-8")
+OFFSITE = (ROOT / "scripts" / "offsite" / "install.sh").read_text(encoding="utf-8")
 GATE = (ROOT / "scripts" / "ci" / "install-pi-gate-runner.sh").read_text(encoding="utf-8")
 DEFAULT_WEIGHT = 100
 
@@ -32,21 +32,21 @@ def unit(text: str, description: str) -> str:
 
 class Order(unittest.TestCase):
     def test_tests_first_then_downloads_then_the_rest(self):
-        self.assertGreater(weight(RUNNER), weight(SEEDBOX))
-        self.assertGreater(weight(SEEDBOX), DEFAULT_WEIGHT)
+        self.assertGreater(weight(RUNNER), weight(OFFSITE))
+        self.assertGreater(weight(OFFSITE), DEFAULT_WEIGHT)
 
     def test_gate_runners_come_before_downloads_too(self):
-        # 2026-12-23: an 82 GB copy from the seedbox starved a review job until GitHub dropped the runner
-        self.assertGreater(int(var(GATE, "SLICE_CPU")), weight(SEEDBOX))
+        # 2026-12-23: an 82 GB copy from the offsite box starved a review job until GitHub dropped the runner
+        self.assertGreater(int(var(GATE, "SLICE_CPU")), weight(OFFSITE))
         self.assertRegex(var(GATE, "SLICE"), r"^[a-z]+\.slice$")
-        self.assertNotIn(var(GATE, "SLICE"), (var(RUNNER, "TESTS_SLICE"), var(SEEDBOX, "SLICE")))
+        self.assertNotIn(var(GATE, "SLICE"), (var(RUNNER, "TESTS_SLICE"), var(OFFSITE, "SLICE")))
         self.assertIn('"CPUWeight=$SLICE_CPU"', GATE)
 
     def test_slices_are_top_level(self):
         # "pi-tests.slice" would live inside "pi.slice" and only outweigh its own siblings there
-        for name in (var(RUNNER, "TESTS_SLICE"), var(SEEDBOX, "SLICE")):
+        for name in (var(RUNNER, "TESTS_SLICE"), var(OFFSITE, "SLICE")):
             self.assertRegex(name, r"^[a-z]+\.slice$", name)
-        self.assertNotEqual(var(RUNNER, "TESTS_SLICE"), var(SEEDBOX, "SLICE"))
+        self.assertNotEqual(var(RUNNER, "TESTS_SLICE"), var(OFFSITE, "SLICE"))
 
 
 class Runner(unittest.TestCase):
@@ -72,17 +72,17 @@ class Runner(unittest.TestCase):
         self.assertIn('rm -f "/etc/systemd/system/$TESTS_SLICE"', RUNNER)
 
 
-class Seedbox(unittest.TestCase):
+class Offsite(unittest.TestCase):
     def test_both_units_run_in_the_downloads_slice(self):
-        for description in ("Copy finished downloads from the seedbox", "Sync from the seedbox as soon as"):
-            body = unit(SEEDBOX, description)
+        for description in ("Copy finished downloads from the offsite box", "Sync from the offsite box as soon as"):
+            body = unit(OFFSITE, description)
             self.assertIn("Slice=$SLICE", body, description)
             self.assertNotIn("Nice=10", body, description)
             self.assertNotIn("IOSchedulingClass=idle", body, description)
 
     def test_watcher_is_restarted_and_the_slice_goes_on_remove(self):
-        self.assertIn('systemctl restart "$WATCH_UNIT.service"', SEEDBOX)     # so the new slice applies now
-        removal = SEEDBOX[SEEDBOX.index('if [[ "${1:-}" == "--remove" ]]'):]
+        self.assertIn('systemctl restart "$WATCH_UNIT.service"', OFFSITE)     # so the new slice applies now
+        removal = OFFSITE[OFFSITE.index('if [[ "${1:-}" == "--remove" ]]'):]
         self.assertIn('"/etc/systemd/system/$SLICE"', removal[:removal.index("\nfi\n")])
 
 
@@ -114,10 +114,10 @@ class SliceFiles(unittest.TestCase):
         self.check(path, weight(RUNNER))
 
     def test_downloads_slice(self):
-        start = SEEDBOX.index("printf '%s\\n' \"# scripts/seedbox/install.sh")
-        stmt = SEEDBOX[start:SEEDBOX.index("\n\n", start)]
-        path = self.write(f"SLICE={var(SEEDBOX, 'SLICE')}\n{stmt}\n")
-        self.check(path, weight(SEEDBOX))
+        start = OFFSITE.index("printf '%s\\n' \"# scripts/offsite/install.sh")
+        stmt = OFFSITE[start:OFFSITE.index("\n\n", start)]
+        path = self.write(f"SLICE={var(OFFSITE, 'SLICE')}\n{stmt}\n")
+        self.check(path, weight(OFFSITE))
 
     def test_gate_slice_keeps_its_memory_cap_and_drops_the_old_nested_slice(self):
         fn = GATE[GATE.index("write_slice() {"):]
@@ -135,7 +135,7 @@ class SliceFiles(unittest.TestCase):
         self.assertFalse(old.exists())                       # no runner in it any more: gone
 
     def test_scripts_parse(self):
-        for script in ("scripts/ci/install-pi-runner.sh", "scripts/seedbox/install.sh",
+        for script in ("scripts/ci/install-pi-runner.sh", "scripts/offsite/install.sh",
                        "scripts/ci/install-pi-gate-runner.sh"):
             self.assertEqual(subprocess.run(["bash", "-n", str(ROOT / script)]).returncode, 0, script)
 

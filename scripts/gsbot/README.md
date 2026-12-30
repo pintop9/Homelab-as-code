@@ -30,7 +30,7 @@ The same groups as `/menu` (from `SECTIONS` in `menu.py`):
 |---|---|
 | ⬇️ Get media | `/dl` search and download · `/ab` audiobook · `/magnet` · `/discover` · `/tonight` · `/plexwl` · `/downloads` · `/rename` · `/trackers` · `/freeleech` · `/hunt` · `/ratio` · `/trtest` |
 | 📺 Watch | `/watchlist` · `/follow` · `/unfollow` · `/checknow` · `/stream` · `/tvsubs` · `/mediacheck` · `/watchsync` · `/librarysort` · `/brokenfiles` · `/clean` · `/avprofile` · `/avsetup` |
-| 🛡 VPN & network | `/vpn` status, country, reconnect · `/dns` Pi-hole · `/speedtest` · `/speedtest device` · `/speedtest seedbox` |
+| 🛡 VPN & network | `/vpn` status, country, reconnect · `/dns` Pi-hole · `/speedtest` · `/speedtest device` · `/speedtest offsite` |
 | 🍓 Pi health | `/status` · `/docker` (`/logs`) · `/diag` · `/fix` · `/top` · `/whatsnew` · `/updates` · `/schedule` · `/keys` · `/apilogs` · `/ghr` · `/uplink` · `/whatsapp` · `/features` · `/steps` · typed only: `/services` · `/mounts` · `/temps` |
 | 🤖 Local AI & Hermes | `/ai` local AI · `/hermes` IT agent · `/pc` · `/exit` |
 | 🟠 Claude & Codex | `/claude` · `/btw` · `/codex` · `/usage` |
@@ -69,24 +69,24 @@ This folder contains the Raspberry Pi Telegram bot:
 - `hermes_quick.py` (no command: which Hermes asks are quick status checks, so qwen3 skips its thinking step on them; section 13)
 - `ai_mode.py` (sticky `/ai` / `/hermes` chat: plain messages keep going to that AI until `/exit`, section 10)
 - `speedtest.py` (`/speedtest`: internet speed straight and through the VPN, `/speedtest device`: speed between your phone/TV and the Pi; on demand only, section 19)
-- `seedbox_speed.py` (`/speedtest seedbox`: a speedtest.net test on the seedbox with a result link that ends in a number; on demand only, section 19)
+- `offsite_speed.py` (`/speedtest offsite`: a speedtest.net test on the offsite box with a result link that ends in a number; on demand only, section 19)
 - `media_host.py` (no command: where the media containers and drives are. With `MEDIA_HOST` set the bot manages a second machine over SSH; main README → "Media on a second machine")
 - `ghrunners.py` (`/ghr`: your self-hosted GitHub Actions runners, online or not, each one's last job, the failed step's log; section 22)
 - `uplink.py` (`/uplink`: the Pi's way out: router, internet, DNS, tunnel, packet loss; incident reports, tunnel self-heal, outside heartbeat; section 25)
 - `tunneltrace.py` (no command: when the tunnel's connections die, records where on the way data gets lost; section 25)
-- `features.py` (`/features`: switch parts of the bot you don't use, like the seedbox, and the repo's CI settings on or off; section 23)
+- `features.py` (`/features`: switch parts of the bot you don't use, like the offsite box, and the repo's CI settings on or off; section 23)
 - `rootsteps.py` (`/steps`: root steps a merge needs on the Pi or the PC, run with one tap, `.env` lines to add; section 24)
 - `pcpower.py` (`/pc`: PC and WSL status, start/restart/stop Hermes WSL, also when WSL is stuck; Hermes offline → ▶️ Wake button; switch OS, restart, shut down; a PC that is on but whose OS isn't set up yet (no SSH) is shown as on, with the set-up step; section 16)
 - `ai_torrents.py` (🧠 AI pick on `/dl` results + download monitor, section 11)
-- `hunt.py` (`/hunt`: popular PrivTracker freeleech to seed on the seedbox, most seeders first)
-- `ratio.py` (`/ratio`: private tracker ratio: the account's, read from PrivTracker / BookTracker with `PT_COOKIE` / `BKT_ID`, and the seedbox qBittorrent's share)
+- `hunt.py` (`/hunt`: popular PrivIndex freeleech to seed on the offsite box, most seeders first)
+- `ratio.py` (`/ratio`: private indexer ratio: the account's, read from PrivIndex / BookIndex with `PX_COOKIE` / `BKX_ID`, and the offsite box qBittorrent's share)
 - `discover.py` (`/discover`: genre → new, trending or acclaimed titles you don't have → 🤖 auto-download, section 11)
 - `discover_more.py` (`/discover` extras: Plex history for 🎯 For you and the skips, Trakt titles for 🔥; no command, section 11)
 - `trending.py` (🦄 in `/discover`: popular on the 8 big US streaming services, Sunday 10:00 report, section 11)
 - `tonight.py` (`/tonight`: pick a vibe → highly rated, TMDb-checked picks → 🤖 auto-download, section 11)
 - `av_interview.py` (`/avsetup`: the AI asks about your TV + sound gear, fills 🎯 My system)
 - `streamguard.py` (`/stream`: who's watching Plex/Jellyfin, home or outside, upload used, alerts; slows qBittorrent and pauses Kometa/Bazarr while you watch, section 12)
-- `seedbox_view.py` (`/uploads`: what the seedbox sync is copying to the Pi right now: the total on top, then each file by name: progress bar, copied of real size, speed, time left; plus what waits on the seedbox and what it still downloads. 🔄 Refresh / 📡 Live 2 min. Read-only: finds the rclone/rsync copy in /proc, exact sizes from the seedbox's qBittorrent via `scripts/seedbox/seedbox.env`; "copied" counts bytes really written, since rclone pre-sizes big files)
+- `offsite_view.py` (`/uploads`: what the offsite box sync is copying to the Pi right now: the total on top, then each file by name: progress bar, copied of real size, speed, time left; plus what waits on the offsite box and what it still downloads. 🔄 Refresh / 📡 Live 2 min. Read-only: finds the rclone/rsync copy in /proc, exact sizes from the offsite box's qBittorrent via `scripts/offsite/offsite.env`; "copied" counts bytes really written, since rclone pre-sizes big files)
 - `scheduler.py` (`/schedule`: part-time containers run only in their time window, section 12b)
 - `vpn.py` (`/vpn`: VPN status for downloads, change location, reconnect, leak guard, disconnect/reconnect alerts; see the main README)
 - `freezewatch.py` (no command: restarts Sonarr, Radarr, Jackett, Jellyfin or Plex once when it runs but stops answering, and tells you; section 9c)
@@ -94,7 +94,7 @@ This folder contains the Raspberry Pi Telegram bot:
 - `wa_report.py` (no command: prints the 📡 Status snapshot or the downloads in WhatsApp's formatting for the WhatsApp bot's `!pi` / `!downloads`. Read-only: `python wa_report.py status|downloads`)
 - `whatsapp_watch.py` (`/whatsapp`: a message each time the WhatsApp bot restarts, with why; restarts it when it freezes or systemd gave up, at most 3 times in 6 h; section 9c)
 - `dnsguard.py` (`/dns`: is Pi-hole answering, blocking and up to date; alerts when the container runs but DNS is broken, section 9b)
-- `availability.py` (`/services` and 📡 Status: is every service up, checked now: containers, apps, PC, seedbox, internet)
+- `availability.py` (`/services` and 📡 Status: is every service up, checked now: containers, apps, PC, offsite box, internet)
 - `availability_alerts.py` (a message when a service stops answering and when it's back; same checks, every 2 minutes)
 - `vpn_follow.py` (📍 in `/vpn`, `/vpn follow on|off`: share your location in Telegram and the VPN moves to that country; loaded by `vpn.py`)
 - `start.sh` (local launcher using `.env`)
@@ -122,8 +122,8 @@ Every command is a button, so you rarely need to type one:
 - **Telegram's "/" button** lists every command with a short description (set when the bot starts).
 - **🐳 Docker** (on the home screen and in 🍓 Pi health, or `/docker`, `/logs`) lists every container, stopped first, on the Pi and the media PC. Tap one for its last 40 log lines (secrets blanked), the last hour, errors only, 200 lines as a file, a free local AI explanation, or a restart (asks first). **⚠️ Errors everywhere** runs `health_sweep.py` over the last 24 h.
 - **🧰 More tools** (in 🍓 Pi health) holds the tools used now and then: top processes, what's new, container updates, schedule, keys, API logs, GitHub runners, 🌐 Uplink, 🎛 Features, 🔐 Root steps, folder sizes and the mount check. `/services`, `/mounts` and `/temps` have no button, since 📡 Status already shows them, but still work typed.
-- **Is everything up?** 📡 Status counts every service the bot uses and lists any that is down. `/services` shows the whole list, checked right then: every container (Pi and media PC), Sonarr, Radarr, Jackett, qBittorrent, Plex, Jellyfin, Pi-hole (a real DNS lookup), Hermes, Hermes status, Ollama, the media PC over SSH, the seedbox (SSH greeting and its qBittorrent page) and Telegram, GitHub, TVmaze, PrivTracker, TMDb and Anthropic online. Each check only opens the address (no key or login is sent) and waits at most `AVAIL_TIMEOUT` seconds (default 4). Kometa and the containers in `CONTAINER_SCHEDULE` are left out, since they run on a schedule; add more names to `AVAILABILITY_SKIP` (comma-separated).
-- **Down and back-up messages.** Every 2 minutes (`AVAIL_ALERT_INTERVAL`, 0 = off) the bot runs the same checks and messages you when something stops answering for 2 checks in a row (`AVAIL_ALERT_CONFIRM`), then again when it answers, with how long it was down. Everything that changed in one round comes as one message. Two switches in 🔔 `/alerts`, both on: **🚦 Service down / back** (Docker, the Pi's apps, the seedbox, the internet) and **🖥 PC down / back** (Hermes, Ollama, the media PC, which may sleep at night). Single stopped containers are left to 🩺 auto-diagnose, which already reports them with a cause; here only "Docker isn't answering" alerts, unless `AUTODIAG_INTERVAL=0`. If Telegram can't be reached, the messages wait and go out once it can. `AVAIL_ALERT_SKIP` leaves names out of the messages but keeps them in `/services`. A "not answering" message has one row of buttons per service still down (6 rows at most, the rest behind 🚦 All services): a container, or a Pi app whose container runs on the Pi, gets **📜 log** and **🔁 Restart** (the 🐳 `/docker` screens, opened as new messages; Restart asks first), anything else gets **🔄 Check again**, which runs the `/services` checks now and answers for that one service. Nothing restarts by itself here: a running app that stops answering is the freeze watch's job.
+- **Is everything up?** 📡 Status counts every service the bot uses and lists any that is down. `/services` shows the whole list, checked right then: every container (Pi and media PC), Sonarr, Radarr, Jackett, qBittorrent, Plex, Jellyfin, Pi-hole (a real DNS lookup), Hermes, Hermes status, Ollama, the media PC over SSH, the offsite box (SSH greeting and its qBittorrent page) and Telegram, GitHub, TVmaze, PrivIndex, TMDb and Anthropic online. Each check only opens the address (no key or login is sent) and waits at most `AVAIL_TIMEOUT` seconds (default 4). Kometa and the containers in `CONTAINER_SCHEDULE` are left out, since they run on a schedule; add more names to `AVAILABILITY_SKIP` (comma-separated).
+- **Down and back-up messages.** Every 2 minutes (`AVAIL_ALERT_INTERVAL`, 0 = off) the bot runs the same checks and messages you when something stops answering for 2 checks in a row (`AVAIL_ALERT_CONFIRM`), then again when it answers, with how long it was down. Everything that changed in one round comes as one message. Two switches in 🔔 `/alerts`, both on: **🚦 Service down / back** (Docker, the Pi's apps, the offsite box, the internet) and **🖥 PC down / back** (Hermes, Ollama, the media PC, which may sleep at night). Single stopped containers are left to 🩺 auto-diagnose, which already reports them with a cause; here only "Docker isn't answering" alerts, unless `AUTODIAG_INTERVAL=0`. If Telegram can't be reached, the messages wait and go out once it can. `AVAIL_ALERT_SKIP` leaves names out of the messages but keeps them in `/services`. A "not answering" message has one row of buttons per service still down (6 rows at most, the rest behind 🚦 All services): a container, or a Pi app whose container runs on the Pi, gets **📜 log** and **🔁 Restart** (the 🐳 `/docker` screens, opened as new messages; Restart asks first), anything else gets **🔄 Check again**, which runs the `/services` checks now and answers for that one service. Nothing restarts by itself here: a running app that stops answering is the freeze watch's job.
 
 New command? Add one line to `SECTIONS` in `menu.py` and it shows up in the menu and the "/" list.
 
@@ -204,8 +204,8 @@ so a `# comment` on the same line becomes part of the value.
 | `QBIT_USER` | qBittorrent login | none |
 | `QBIT_PASS` | qBittorrent login | none |
 
-No qBittorrent on the Pi? Leave both empty and fill in `scripts/seedbox/seedbox.env`: the bot then
-downloads on the seedbox only (see "Seedbox only" under Downloads view).
+No qBittorrent on the Pi? Leave both empty and fill in `scripts/offsite/offsite.env`: the bot then
+downloads on the offsite box only (see "Offsite box only" under Downloads view).
 
 These have defaults but should usually be set explicitly in real deployments:
 
@@ -237,18 +237,18 @@ These have defaults but should usually be set explicitly in real deployments:
 |---|---|
 | `JACKETT_INDEXERS` | `1337x` |
 | `JACKETT_FALLBACK_INDEXERS` | `yts,kickasstorrents.to,thepiratebay,TheRARBG` |
-| `PT_INDEXER` | `privtracker` — Jackett's id for PrivTracker (`/freeleech`) |
+| `PX_INDEXER` | `privindex` — Jackett's id for PrivIndex (`/freeleech`) |
 | `FREELEECH_CATEGORIES` | `2000,5000` — Torznab categories `/freeleech` lists (movies, TV) |
 | `HUNT_LIMIT` | `10` — how many candidates `/hunt` shows |
 | `HUNT_MAX_GB` | `30` — `/hunt` leaves out bigger torrents (`0` = no cap) |
 | `HUNT_CATEGORIES` | `all,2000,5000` — one `/hunt` search each: `all` or a Torznab category |
-| `HUNT_QUERY` | `tags:FREELEECH` — PrivTracker search `/hunt` sends (`off` = newest uploads) |
-| `HUNT_CATEGORY` | `pt-hunt` — seedbox category for `/hunt` grabs; keep it in `SEEDBOX_SEED_ONLY` |
+| `HUNT_QUERY` | `tags:FREELEECH` — PrivIndex search `/hunt` sends (`off` = newest uploads) |
+| `HUNT_CATEGORY` | `px-hunt` — offsite box category for `/hunt` grabs; keep it in `OFFSITE_SEED_ONLY` |
 | `HUNT_FRESH_MIN` | `30` — a `/hunt` list older than this can't be grabbed from (freeleech may have ended) |
-| `PT_COOKIE` | empty — your browser's PrivTracker `Cookie` header (`tluid=…; tlpass=…`) for `/ratio`'s account ratio (PrivTracker has no API; copy a fresh one when `/ratio` says it ran out) |
-| `PT_USERNAME` | empty — your PrivTracker username: `/ratio` reads your profile page |
-| `PT_PROFILE_URL` | `https://www.privtracker.example/profile/{user}/view` — the page `/ratio` reads |
-| `BKT_ID` | empty — a BookTracker `bkt_id` made for the Pi's home IP (not the VPN's), for `/ratio` |
+| `PX_COOKIE` | empty — your browser's PrivIndex `Cookie` header (`uid=…; pass=…`) for `/ratio`'s account ratio (PrivIndex has no API; copy a fresh one when `/ratio` says it ran out) |
+| `PX_USERNAME` | empty — your PrivIndex username: `/ratio` reads your profile page |
+| `PX_PROFILE_URL` | `https://www.privindex.example/profile/{user}/view` — the page `/ratio` reads |
+| `BKX_ID` | empty — a BookIndex `bkx_id` made for the Pi's home IP (not the VPN's), for `/ratio` |
 | `RATIO_CACHE_MIN` | `15` — `/ratio` reads the trackers' sites at most this often (🔄 Refresh reads now) |
 | `JACKETT_TIMEOUT` | `50` |
 | `DL_MAX_RESULTS` | `8` |
@@ -259,9 +259,9 @@ These have defaults but should usually be set explicitly in real deployments:
 | `QBIT_MOVIES_PATH` | `/movies_downloads` |
 | `QBIT_SHOWS_PATH` | `/shows_downloads` |
 | `QBIT_PAUSED` | `false` |
-| `QBIT_SEEDBOX` | `off` — `on`: `/dl` and pasted magnets go to the seedbox's qBittorrent instead (login from `scripts/seedbox/seedbox.env`), category `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other`; the seedbox sync copies them home. The bot still fetches the `.torrent` itself and uploads it, so private trackers (PrivTracker) work. ⬇️ Downloads lists the seedbox's torrents too, and can pause, resume and delete them |
-| `DL_ASK_COPY` | `on` — with `QBIT_SEEDBOX=on`, after 📥 in `/dl`, `/freeleech` or 🏹 Hunt the bot asks **📥 Copy to the Pi** or **🌱 Seed only**. `off`: no question (`/dl` copies, Hunt only seeds) |
-| `DL_SEED_CATEGORY` | `seed` — seedbox category for 🌱 Seed only grabs from `/dl`; keep it in `SEEDBOX_SEED_ONLY` (Hunt uses `HUNT_CATEGORY`) |
+| `QBIT_OFFSITE` | `off` — `on`: `/dl` and pasted magnets go to the offsite box's qBittorrent instead (login from `scripts/offsite/offsite.env`), category `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other`; the offsite box sync copies them home. The bot still fetches the `.torrent` itself and uploads it, so private indexers (PrivIndex) work. ⬇️ Downloads lists the offsite box's torrents too, and can pause, resume and delete them |
+| `DL_ASK_COPY` | `on` — with `QBIT_OFFSITE=on`, after 📥 in `/dl`, `/freeleech` or 🏹 Hunt the bot asks **📥 Copy to the Pi** or **🌱 Seed only**. `off`: no question (`/dl` copies, Hunt only seeds) |
+| `DL_SEED_CATEGORY` | `seed` — offsite box category for 🌱 Seed only grabs from `/dl`; keep it in `OFFSITE_SEED_ONLY` (Hunt uses `HUNT_CATEGORY`) |
 | `QBIT_TIMEOUT` | `20` |
 | `QBIT_VERIFY_SECONDS` | `15` — after adding, wait up to this long for the torrent to appear in qBittorrent |
 | `QBIT_EXTRA_TRACKERS` | public trackers (comma-separated) appended to magnets and pushed to torrents stuck on metadata; `none` disables |
@@ -293,40 +293,40 @@ Words in a title hide nothing.
 The ⬇️ Downloads screen has four tabs: **🟢 Running · 🌱 Seeding · 📚 Past · 🔎 Filter**.
 Running and Past show the bot's, Sonarr's and Radarr's downloads together. **🔀 Sources** picks
 which: tap a source to add or remove it, **1️⃣ Only** to see just that one, or add 👤 Other
-(anything else in qBittorrent). **🔐 PrivTracker** adds PrivTracker torrents from any app (found by
-their tracker), and the **🔐 PrivTracker only** button next to 🔀 Sources shows just those in one tap.
+(anything else in qBittorrent). **🔐 PrivIndex** adds PrivIndex torrents from any app (found by
+their tracker), and the **🔐 PrivIndex only** button next to 🔀 Sources shows just those in one tap.
 The choice is remembered per chat. 📂 Move never lists Sonarr or Radarr downloads, since those apps
 place their own. Seeding and Filter show every torrent in qBittorrent (`downloads_filter.py`):
 
-- **The seedbox is listed too** when `scripts/seedbox/seedbox.env` has its qBittorrent login
-  (`DOWNLOADS_SEEDBOX=off` hides it, except in seedbox-only mode below). Its torrents are marked ☁️ seedbox, and their card's buttons
-  (⚡ force start, ⏸ pause, ▶️ resume, 🔁 recheck, 📣 reannounce, 🗑 delete) act on the seedbox's
-  qBittorrent. 🗑 Delete lists them too. Once the seedbox sync has copied one to the Pi, you choose where
-  it goes: **☁️ Seedbox only** deletes the seedbox's torrent and files and the Pi's copy stays;
-  **🗑 Seedbox + Pi** asks once more, then deletes the seedbox's torrent and files and, only after that
+- **The offsite box is listed too** when `scripts/offsite/offsite.env` has its qBittorrent login
+  (`DOWNLOADS_OFFSITE=off` hides it, except in offsite-only mode below). Its torrents are marked ☁️ offsite box, and their card's buttons
+  (⚡ force start, ⏸ pause, ▶️ resume, 🔁 recheck, 📣 reannounce, 🗑 delete) act on the offsite box's
+  qBittorrent. 🗑 Delete lists them too. Once the offsite box sync has copied one to the Pi, you choose where
+  it goes: **☁️ Offsite box only** deletes the offsite box's torrent and files and the Pi's copy stays;
+  **🗑 Offsite box + Pi** asks once more, then deletes the offsite box's torrent and files and, only after that
   worked, the copy the sync made on the Pi (the folder it copied into, straight inside one of the
-  `SEEDBOX_DEST` folders, and never one another torrent's copy shares). For a Sonarr/Radarr grab that
-  copy is the one in `.seedbox-tv-sonarr` / `.seedbox-radarr`: the file Sonarr/Radarr imported into the
+  `OFFSITE_DEST` folders, and never one another torrent's copy shares). For a Sonarr/Radarr grab that
+  copy is the one in `.offsite-tv-sonarr` / `.offsite-radarr`: the file Sonarr/Radarr imported into the
   library is theirs and stays (delete it in Sonarr/Radarr). With nothing on the Pi yet it's the usual
-  **Delete + files** (seedbox only). The sync forgets a torrent removed from the seedbox on its next run,
-  so grabbing it again copies it again. Deleting a PrivTracker or BookTracker
+  **Delete + files** (offsite box only). The sync forgets a torrent removed from the offsite box on its next run,
+  so grabbing it again copies it again. Deleting a PrivIndex or BookIndex
   torrent that is still seeding warns about hit-and-run first. 📂 Move and 🧹 Failed leave them out
-  (the seedbox's category decides where the sync puts them). The bot refreshes the seedbox's list every `DOWNLOADS_SEEDBOX_TTL`
-  seconds (default 5), in the background and asking only for what changed, so the live view never waits on it. Every PrivTracker torrent carries a 🔐 PrivTracker badge.
-  When the seedbox can't be reached, the list keeps what it last showed (marked "can't reach it"),
-  and a torrent's details and files come from the copy the seedbox sync made on the Pi, shown as
-  📂 On the Pi (the sync's record: `~/.local/state/seedbox-sync/state.json`, or `SEEDBOX_SYNC_STATE`).
-  When the Pi's own qBittorrent is stopped (everything downloads on the seedbox), ⬇️ Downloads shows
-  the seedbox alone with a ⏸ note instead of an error. To keep it stopped, set
+  (the offsite box's category decides where the sync puts them). The bot refreshes the offsite box's list every `DOWNLOADS_OFFSITE_TTL`
+  seconds (default 5), in the background and asking only for what changed, so the live view never waits on it. Every PrivIndex torrent carries a 🔐 PrivIndex badge.
+  When the offsite box can't be reached, the list keeps what it last showed (marked "can't reach it"),
+  and a torrent's details and files come from the copy the offsite box sync made on the Pi, shown as
+  📂 On the Pi (the sync's record: `~/.local/state/offsite-sync/state.json`, or `OFFSITE_SYNC_STATE`).
+  When the Pi's own qBittorrent is stopped (everything downloads on the offsite box), ⬇️ Downloads shows
+  the offsite box alone with a ⏸ note instead of an error. To keep it stopped, set
   `CONTAINER_SCHEDULE` to `qbittorrent=manual` (section 12b): it stays off until you start it in `/schedule`.
-- **Seedbox only.** Leave `QBIT_USER` and `QBIT_PASS` empty in the bot's `.env` while
-  `scripts/seedbox/seedbox.env` has the seedbox's qBittorrent login, and the bot works with the seedbox
+- **Offsite box only.** Leave `QBIT_USER` and `QBIT_PASS` empty in the bot's `.env` while
+  `scripts/offsite/offsite.env` has the offsite box's qBittorrent login, and the bot works with the offsite box
   alone and never mentions or calls a qBittorrent on the Pi:
-  - `/dl`, pasted magnets, followed shows, 🧠 AI picks, `/freeleech` and 🏹 Hunt send to the seedbox
-    (as with `QBIT_SEEDBOX=on`, whatever it is set to). ⬇️ Downloads, 🏷 Filter & tags, 🔁 Replace slow,
-    🗑 Delete and the WhatsApp report show and act on the seedbox's torrents, with no ⏸ note. If the
-    seedbox can't be reached, the message says so about the seedbox.
-  - The 📡 download monitor (section 11) watches the seedbox's downloads, and its buttons act there.
+  - `/dl`, pasted magnets, followed shows, 🧠 AI picks, `/freeleech` and 🏹 Hunt send to the offsite box
+    (as with `QBIT_OFFSITE=on`, whatever it is set to). ⬇️ Downloads, 🏷 Filter & tags, 🔁 Replace slow,
+    🗑 Delete and the WhatsApp report show and act on the offsite box's torrents, with no ⏸ note. If the
+    offsite box can't be reached, the message says so about the offsite box.
+  - The 📡 download monitor (section 11) watches the offsite box's downloads, and its buttons act there.
   - Gone, because they work through a qBittorrent next to the files: ⚡ Speed control and 📂 Move in
     ⬇️ Downloads, 🐢 slow mode in `/stream` (who is watching, the boost and the pausing stay),
     `/rename` and `/librarysort` (each says why in one line, and leaves the menu and `/help`).
@@ -334,7 +334,7 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     `/services`, 📡 Status, `/vpn` and its guard (Jackett and FlareSolverr are still guarded),
     `/diag`'s stopped-container alert, `/mediacheck` and `/schedule` (a `qbittorrent=manual` entry still
     keeps it stopped, without a row). `/speedtest` runs its VPN test in Jackett's container, `/trtest`
-    and `/fix`'s self-test check the seedbox's qBittorrent, and `/clean` joins split show folders
+    and `/fix`'s self-test check the offsite box's qBittorrent, and `/clean` joins split show folders
     without asking a qBittorrent on the Pi whether it seeds them.
   With `QBIT_USER` and `QBIT_PASS` set, everything works as before.
 
@@ -352,8 +352,8 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   ETA). Pick one: a normal `/dl` search opens for the same title / season / episode (site tags like
   `www.UIndex.org -` stripped), without that same torrent in the list; 🧠 AI pick works there too.
   Once you send a different release, the slow one is deleted with its partial files and you get a
-  "🔁 Replaced" message. Seedbox downloads are listed too (☁️ seedbox): their partial files are
-  deleted on the seedbox. If you send nothing, nothing changes. Built on `torrent2.ON_BATCH_SENT`
+  "🔁 Replaced" message. Offsite box downloads are listed too (☁️ offsite box): their partial files are
+  deleted on the offsite box. If you send nothing, nothing changes. Built on `torrent2.ON_BATCH_SENT`
   (hooks that run after any results batch reaches qBittorrent).
 
 ### How `/dl` and `/downloads` behave
@@ -422,7 +422,7 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     at all but an `.exe` / `.iso` / `.zip` gets a ⚠️ "probably fake" message.
   - **Clean names:** site tags (`www.UIndex.com -`, `UIndex.org`, `[uindex]`, `【…】`, `[EZTVx.to]`, `[TGx]`)
     and non-English letters (Chinese, Arabic, …) never make it into a new show or movie name.
-    Downloads, the seedbox view and `/clean` also show names without those site tags
+    Downloads, the offsite box view and `/clean` also show names without those site tags
     (only the text shown changes; the files and torrents keep their names).
   - **Rename existing shows:** tap ✏️ #N for a preview, then ✅ Rename. If TVmaze picked
     the wrong show (e.g. The Office US vs UK), tap 📺 Not it? and the choice is remembered.
@@ -440,31 +440,31 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   - Renaming by hand doesn't trigger a new "Ready to watch" alert.
   - Unknown shows are title-cased from the file name ("law and order svu" → "Law and Order SVU").
   - Env: `RENAME_AUTO`, `RENAME_INTERVAL` (120 s), `RENAME_SKIP_CATEGORIES`, `RENAME_SETTINGS_FILE`, `RENAME_LOG_FILE`.
-- **🔐 Private trackers — `/trackers`.** Log in to PrivTracker, BookTracker, or any
-  other private tracker Jackett supports, straight from Telegram:
-  - **PrivTracker:** username + password (+ Alt 2FA token if your account uses 2FA).
-  - **BookTracker:** a `bkt_id` (booktracker.example → Preferences → Security → create a
+- **🔐 Private indexers — `/trackers`.** Log in to PrivIndex, BookIndex, or any
+  other private indexer Jackett supports, straight from Telegram:
+  - **PrivIndex:** username + password (+ Alt 2FA token if your account uses 2FA).
+  - **BookIndex:** a `bkx_id` (bookindex.example → Preferences → Security → create a
     session for your Pi's IP, or ASN-locked if your IP changes).
-  - **➕ Other private tracker:** type its name (typos get suggestions), then its login fields.
+  - **➕ Other private indexer:** type its name (typos get suggestions), then its login fields.
   - The login is handed to Jackett's admin API. Jackett checks it with the site immediately,
     and keeps it; the bot never writes it to disk. Each message you type is deleted as soon
     as it's read and is redacted from the `/fix` log. Only `TELEGRAM_ALLOWED_USER_ID` can
     use it. The panel shows ✅/⚠️ per tracker with 🧪 Test, 🔑 Re-login and 🚪 Log out.
-  - Logged-in private trackers are searched by `/dl` and the watchlist automatically
-    (`DL_PRIVATE_TRACKERS=off` to stop). Each result from one starts with its name, e.g.
-    **🔐 PrivTracker**, the result list counts them ("🔐 3 from PrivTracker"), and the
+  - Logged-in private indexers are searched by `/dl` and the watchlist automatically
+    (`DL_PRIVATE_INDEXERS=off` to stop). Each result from one starts with its name, e.g.
+    **🔐 PrivIndex**, the result list counts them ("🔐 3 from PrivIndex"), and the
     sending/tracking message and watchlist grabs name it too. A tracker added in Jackett's own
     UI (as for Sonarr/Radarr) counts the same; the bot notices it within 10 minutes. Private torrents never
-    get the extra public trackers added (that would break private-tracker rules).
-  - Public trackers show in the same list. When it mixes PrivTracker with others, **🔐 PrivTracker
-    only (n)** shows just PrivTracker's results, and **🌐 All trackers** brings the rest back. The list
-    counts both ("🔐 3 from PrivTracker · 🌐 5 public"). With `QBIT_SEEDBOX=on` a public grab stops
-    seeding once done and is deleted from the seedbox once its copy is on the Pi (the seedbox sync).
-  - **Copy to the Pi, or seed only?** With `QBIT_SEEDBOX=on`, tapping 📥 asks one more question:
-    **📥 Copy to the Pi** (the usual: the seedbox downloads and seeds it, and the sync copies it home)
-    or **🌱 Seed only** (it stays on the seedbox to seed, category `seed`, never copied to the Pi). In
+    get the extra public trackers added (that would break private-indexer rules).
+  - Public trackers show in the same list. When it mixes PrivIndex with others, **🔐 PrivIndex
+    only (n)** shows just PrivIndex's results, and **🌐 All trackers** brings the rest back. The list
+    counts both ("🔐 3 from PrivIndex · 🌐 5 public"). With `QBIT_OFFSITE=on` a public grab stops
+    seeding once done and is deleted from the offsite box once its copy is on the Pi (the offsite box sync).
+  - **Copy to the Pi, or seed only?** With `QBIT_OFFSITE=on`, tapping 📥 asks one more question:
+    **📥 Copy to the Pi** (the usual: the offsite box downloads and seeds it, and the sync copies it home)
+    or **🌱 Seed only** (it stays on the offsite box to seed, category `seed`, never copied to the Pi). In
     🏹 Hunt, 🌱 Seed only is the first button. Seed-only grabs, public ones too, keep seeding and leave
-    the seedbox by the PrivTracker clean-up rules minus the Pi copy (`SEEDBOX_DELETE_DRY_RUN` still
+    the offsite box by the PrivIndex clean-up rules minus the Pi copy (`OFFSITE_DELETE_DRY_RUN` still
     applies). Automatic grabs (followed shows, Sonarr/Radarr) don't ask: they copy. 🧠 AI pick's
     auto-send (also from `/discover` and `/tonight`) asks the same question first, on the results message.
     `DL_ASK_COPY=off` turns the question off.
@@ -472,65 +472,65 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     the name"). **🔄 Wrong, it's a 🎬 Movie** switches it on the spot, before anything is sent; with several
     picks for different folders, each line shows its own.
   - If Jackett has an admin password, set `JACKETT_ADMIN_PASSWORD` in the bot's env.
-- **🆓 PrivTracker freeleech — `/freeleech` (or `/fl`, or 🆓 PT freeleech in ⬇️ Get media).**
-  Freeleech downloads don't count against your PrivTracker ratio (uploads still do, so seed them).
-  - `/freeleech` lists the freeleech torrents among PrivTracker's newest movie and TV uploads;
-    `/freeleech <name>` searches PrivTracker for a title and keeps only the freeleech ones.
+- **🆓 PrivIndex freeleech — `/freeleech` (or `/fl`, or 🆓 PX freeleech in ⬇️ Get media).**
+  Freeleech downloads don't count against your PrivIndex ratio (uploads still do, so seed them).
+  - `/freeleech` lists the freeleech torrents among PrivIndex's newest movie and TV uploads;
+    `/freeleech <name>` searches PrivIndex for a title and keeps only the freeleech ones.
   - It's the normal results list: tap a name to pick it, then 📥. Shows go to the shows folder and
-    movies to the movies folder (from PrivTracker's category, else the title), and with
-    `QBIT_SEEDBOX=on` they go to the seedbox like any other PrivTracker grab.
-  - In `/dl`, every freeleech PrivTracker result carries **🆓** (and ⬆️ 2x when it has the upload
+    movies to the movies folder (from PrivIndex's category, else the title), and with
+    `QBIT_OFFSITE=on` they go to the offsite box like any other PrivIndex grab.
+  - In `/dl`, every freeleech PrivIndex result carries **🆓** (and ⬆️ 2x when it has the upload
     bonus), the list counts them, and **🆓 Freeleech only (n)** shows just those.
-  - How it knows: Jackett gives each PrivTracker result a download factor (0 = freeleech), read from
-    PrivTracker itself. Public trackers are never marked, since Jackett marks many of them 0 too.
-  - Env: `PT_INDEXER` (Jackett's id, default `privtracker`), `FREELEECH_CATEGORIES` (Torznab
+  - How it knows: Jackett gives each PrivIndex result a download factor (0 = freeleech), read from
+    PrivIndex itself. Public trackers are never marked, since Jackett marks many of them 0 too.
+  - Env: `PX_INDEXER` (Jackett's id, default `privindex`), `FREELEECH_CATEGORIES` (Torznab
     categories for the list, default `2000,5000` = movies, TV).
 - **🏹 Freeleech hunt — `/hunt` (or 🏹 Freeleech hunt in ⬇️ Get media).** Free upload for your
-  PrivTracker ratio: popular freeleech torrents to seed on the seedbox.
-  - Searches PrivTracker for its freeleech tag (`HUNT_QUERY`, default `tags:FREELEECH`), once per
+  PrivIndex ratio: popular freeleech torrents to seed on the offsite box.
+  - Searches PrivIndex for its freeleech tag (`HUNT_QUERY`, default `tags:FREELEECH`), once per
     entry of `HUNT_CATEGORIES` (default `all,2000,5000`: every category, then movies and TV on their
-    own). Jackett gets one page of PrivTracker's newest per search, so plain newest uploads were
+    own). Jackett gets one page of PrivIndex's newest per search, so plain newest uploads were
     mostly minutes old with a few seeders; the tag search reaches older, well-seeded freeleech. If it
     finds no freeleech (the tag isn't taken), Hunt falls back to the newest uploads.
   - Keeps the freeleech ones (same test as `/freeleech`), leaves out anything over `HUNT_MAX_GB` or
-    bigger than the seedbox's free room (from the seedbox sync's last disk check, used only if under 3 hours old), and lists the best
+    bigger than the offsite box's free room (from the offsite box sync's last disk check, used only if under 3 hours old), and lists the best
     `HUNT_LIMIT` with the most seeders first, then leechers (who you upload to).
   - The normal results list: tap a name, then 📥. Nothing is grabbed by itself.
   - After 📥 the bot asks **🌱 Seed only** (first button) or **📥 Copy to the Pi**. Seed only goes to
-    the seedbox in category `pt-hunt`. The seedbox sync treats it as seed-only (`SEEDBOX_SEED_ONLY`):
-    never copied to the Pi, deleted by the PrivTracker clean-up rules once its hit-and-run is done and
-    it's old enough or the seedbox is full (`SEEDBOX_DELETE_DRY_RUN` still applies). Copy to the Pi
+    the offsite box in category `px-hunt`. The offsite box sync treats it as seed-only (`OFFSITE_SEED_ONLY`):
+    never copied to the Pi, deleted by the PrivIndex clean-up rules once its hit-and-run is done and
+    it's old enough or the offsite box is full (`OFFSITE_DELETE_DRY_RUN` still applies). Copy to the Pi
     sends it like any `/dl` grab. The question shows its folder (movies or shows), and 🔄 switches it.
     `DL_ASK_COPY=off`: no question, every Hunt grab only seeds.
   - Freeleech can end at any time, and then the rest of a download counts. So the list is checked
     live, a list older than `HUNT_FRESH_MIN` minutes can't be grabbed from, and the size cap keeps
     downloads short.
-  - Needs `QBIT_SEEDBOX=on`: the Pi can't seed from home.
-  - With `PT_COOKIE` set, its notes also show your PrivTracker account ratio (from `/ratio`).
-- **📊 Tracker ratio — `/ratio` (or 📊 Tracker ratio in ⬇️ Get media).** Per private tracker
-  (PrivTracker, BookTracker), two lines:
-  - **🔐 Account**: the ratio the tracker counts, read from its own site. PrivTracker has no API, so
-    the bot reads your profile page with your browser's cookie: log in at privtracker.example, open
-    DevTools → Network, click any request to privtracker.example, copy its whole `Cookie` request header
-    (`tluid=…; tlpass=…`) into `PT_COOKIE`, and your username into `PT_USERNAME`. The cookie runs out
-    now and then; `/ratio` says so, and you copy a fresh one. BookTracker: `BKT_ID`, a `bkt_id`
+  - Needs `QBIT_OFFSITE=on`: the Pi can't seed from home.
+  - With `PX_COOKIE` set, its notes also show your PrivIndex account ratio (from `/ratio`).
+- **📊 Tracker ratio — `/ratio` (or 📊 Tracker ratio in ⬇️ Get media).** Per private indexer
+  (PrivIndex, BookIndex), two lines:
+  - **🔐 Account**: the ratio the tracker counts, read from its own site. PrivIndex has no API, so
+    the bot reads your profile page with your browser's cookie: log in at privindex.example, open
+    DevTools → Network, click any request to privindex.example, copy its whole `Cookie` request header
+    (`uid=…; pass=…`) into `PX_COOKIE`, and your username into `PX_USERNAME`. The cookie runs out
+    now and then; `/ratio` says so, and you copy a fresh one. BookIndex: `BKX_ID`, a `bkx_id`
     made for the Pi's home IP (Preferences → Security). The bot runs outside the VPN, so one made for
     the VPN's IP (what Jackett uses) won't work here. Without these, the line says what to add.
-  - **☁️ Seedbox**: what the seedbox's qBittorrent uploaded and downloaded for that tracker's torrents
+  - **☁️ Offsite box**: what the offsite box's qBittorrent uploaded and downloaded for that tracker's torrents
     still on it, with freeleech downloads left out the way the tracker leaves them out. qBittorrent
     doesn't know freeleech, so it's what was true when each torrent was grabbed: the bot's own grabs
     (`/dl`, `/freeleech`, 🏹 Hunt) get a qBittorrent tag from Jackett's download factor
     (`freeleech`, `halfleech` or `not-freeleech`); Sonarr's and Radarr's grabs are looked up in their
-    history (the Freeleech / Halfleech indexer flag) by infohash; the `pt-hunt` category is freeleech.
+    history (the Freeleech / Halfleech indexer flag) by infohash; the `px-hunt` category is freeleech.
     A torrent with none of these (grabbed before the tags, or by hand in qBittorrent) is counted in
     full, and the line says how many. Only this client's share, so it's never shown as the account
     ratio.
   - Account numbers are read at most every `RATIO_CACHE_MIN` (15) minutes; 🔄 Refresh reads them now.
-    Read-only on the trackers; the cookie and `bkt_id` are added to `/fix`'s log redaction. When
-    BookTracker hands back a new `bkt_id`, the bot keeps it in `ratio_state.json` (git-ignored, owner-only)
-    and uses it until you put a different `BKT_ID` in `.env`.
+    Read-only on the trackers; the cookie and `bkx_id` are added to `/fix`'s log redaction. When
+    BookIndex hands back a new `bkx_id`, the bot keeps it in `ratio_state.json` (git-ignored, owner-only)
+    and uses it until you put a different `BKX_ID` in `.env`.
 - **🎧 Audiobooks — `/ab <title or author>`.** Searches Jackett's audiobook category
-  (`AB_CATEGORIES`, default `3030`) on every indexer, including BookTracker when logged in.
+  (`AB_CATEGORIES`, default `3030`) on every indexer, including BookIndex when logged in.
   Minimum seeders `AB_MIN_SEEDERS` (default 1). Saved to `QBIT_AUDIOBOOKS_PATH`
   (default `/downloads/audiobooks`; that is inside the qBittorrent container, which maps
   `/downloads` to `/mnt/HDD/downloads`).
@@ -553,7 +553,7 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   - season picker: **🔄 Wrong — it's a 🎬 movie**
   - results: **🔄 Wrong type — it's a 📺 Show / 🎬 Movie** (later picks go to the other folder)
   - after sending: **📂 Wrong folder — move to …** moves what was already sent, files included. A
-    download on the seedbox gets the other category, so its copy lands in the right folder; one that's
+    download on the offsite box gets the other category, so its copy lands in the right folder; one that's
     already copied to the Pi can't be moved this way, and the bot says so
   - a torrent named like a season or episode (`S01`, `S01E02`, `Season 1`) goes to Shows even when the
     search was taken for a movie, unless you chose movie yourself ("arcane" = *Arcane: League of Legends*)
@@ -613,8 +613,8 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
 | `WATCH_MAX_TRIES` | `96` | Give up on an episode after this many failed checks (~2 days). |
 | `WATCH_MAX_PER_POLL` | `3` | Max episodes grabbed per show per check. |
 | `WATCHLIST_DEFAULT_QUALITY` | `1080p` | Default quality for `/follow`. |
-| `WATCH_PREFER_PUBLIC` | `on` | Among releases of the show's quality, public trackers first; PrivTracker only when no public one is found. `off`: best-seeded. |
-| `WATCH_PREFER_FREELEECH` | `on` | When the pick is a normal PrivTracker release, a freeleech one of the same quality goes first (doesn't count against your ratio). `off`: as before. |
+| `WATCH_PREFER_PUBLIC` | `on` | Among releases of the show's quality, public trackers first; PrivIndex only when no public one is found. `off`: best-seeded. |
+| `WATCH_PREFER_FREELEECH` | `on` | When the pick is a normal PrivIndex release, a freeleech one of the same quality goes first (doesn't count against your ratio). `off`: as before. |
 | `WATCHLIST_FILE` | `watch_list.json` | Followed shows + progress (old list files are migrated). |
 | `EPISODEFEED_RSS_URL` | empty | *Optional extra source.* Items matching a followed show are grabbed too, only in that show's own quality (any quality for "any"). |
 | `WATCHLIST_SEEN_FILE` | `watch_list_seen.json` | RSS de-dup history. |
@@ -675,7 +675,7 @@ New files are grouped **per show (or movie) folder** and announced **once**, as
 "📺 Ready to watch: <show> — 10 episodes: S03E01…S03E10", after nothing new has appeared there
 for `VIDEO_GROUP_QUIET_SECONDS` (default `600`) **and** no torrent with that show's name is still
 downloading. Queue file: `VIDEO_PENDING_FILE` (`video_pending.json`).
-Files the seedbox sync is still copying (`seedbox-incoming`, `.rsync-partial`) are skipped: the
+Files the offsite box sync is still copying (`offsite-incoming`, `.rsync-partial`) are skipped: the
 show is announced once the whole copy has moved into the library, with its final path and size.
 A file that drops out of a folder listing (a drive not answering) and comes back with the same path and time isn't announced again. That is remembered for 30 days in `video_gone_snapshot.json`; a new or replaced file still is.
 
@@ -888,7 +888,7 @@ journalctl -u gsbot -f
 <summary><b>Details</b></summary>
 
 - `/menu` → bot responds
-- `/trtest` → verifies Jackett + qBittorrent wiring, and the seedbox connection (qBittorrent login, SSH, copy tool, last copy) when `scripts/seedbox/seedbox.env` exists
+- `/trtest` → verifies Jackett + qBittorrent wiring, and the offsite box connection (qBittorrent login, SSH, copy tool, last copy) when `scripts/offsite/offsite.env` exists
 - `/dl ubuntu` → test torrent search/add flow
 - `/downloads` → bot-side qBittorrent view
 
@@ -1351,7 +1351,7 @@ In episode view it picks one per episode. Its rules:
 4. more seeders wins among similar ones
 
 It explains why, and sends the pick to qBittorrent right away, with the usual live
-tracking on the results message (with `QBIT_SEEDBOX=on` it first asks **Copy to the Pi, or seed
+tracking on the results message (with `QBIT_OFFSITE=on` it first asks **Copy to the Pi, or seed
 only?**, as 📥 Download does). Results with no seeders aren't offered to it. If the PC
 is off, Claude picks instead (paid; see section 10). If no AI answers (or the answer is
 unusable), the release with the best 🎯 My system score and enough seeders is downloaded
@@ -1467,15 +1467,15 @@ their API keys from `/mnt/HDD/appdata/<app>/config/config.xml`). Otherwise set `
 
 **Public trackers first:** in the apps listed in `ARR_PREFER_PUBLIC` (default `sonarr,radarr`; `sonarr`, or
 `off`), every Jackett indexer gets a priority: public ones `ARR_PUBLIC_PRIORITY` (10), private ones such as
-PrivTracker `ARR_PRIVATE_PRIORITY` (40). Lower wins, so among releases Sonarr or Radarr rates the same (quality,
-custom format score) it takes the public one, and PrivTracker when no public release is that good.
+PrivIndex `ARR_PRIVATE_PRIORITY` (40). Lower wins, so among releases Sonarr or Radarr rates the same (quality,
+custom format score) it takes the public one, and PrivIndex when no public release is that good.
 Checked on start and every 6 hours, changing only the priority where it differs (you get one message when
 it does). Runs without `PLEX_TOKEN` too. Jackett's "all" indexer is left alone (it mixes both kinds).
 
-**Freeleech first on the PrivTracker fallback:** in the same apps, a custom format `Freeleech` (indexer flag
+**Freeleech first on the PrivIndex fallback:** in the same apps, a custom format `Freeleech` (indexer flag
 Freeleech, read from Jackett's downloadvolumefactor 0) gets `ARR_FREELEECH_SCORE` (10) in every quality profile
 (`ARR_PREFER_FREELEECH=off` to skip). The apps compare quality, then custom format score, then priority: a
-freeleech PrivTracker release beats a normal one of the same quality, never a better quality. Most public
+freeleech PrivIndex release beats a normal one of the same quality, never a better quality. Most public
 trackers have factor 0 in Jackett too, so they tie and still win on priority. Left alone: a profile that
 upgrades by custom format score (cutoff above 0, it would re-download files) and a score you set yourself.
 
@@ -1575,7 +1575,7 @@ stops it. Default: `kometa=02:50-07:00` (Kometa builds its collections at 03:00)
   cross midnight (`22:00-06:00`). `off` = no schedule.
 - Off until you need it: `qbittorrent=manual` (no window). The container stays stopped, and
   `/schedule` gets a ▶️ Start button for it; once started it runs until you tap ⏹ Stop there. Made for
-  the Pi's own qBittorrent while everything downloads on the seedbox: its torrents and settings stay
+  the Pi's own qBittorrent while everything downloads on the offsite box: its torrents and settings stay
   where they are. While it is off the VPN guard leaves it alone, the jobs that only look at it (library
   sort, the stalled-download watch, the automatic rename check) skip their rounds, and ⬇️ Downloads says where to start
   it. It is stopped at once, without waiting for it to be idle. If `docker start` can't bring it back
@@ -2075,7 +2075,7 @@ CLIs are not counted: `/usage` covers those. Kept 30 days in `api_log.json` (git
 ## 19) Speed tests (`/speedtest`)
 
 `/speedtest` measures the home line and the VPN; `/speedtest device` measures your phone or TV to the Pi;
-`/speedtest seedbox` gives a speedtest.net result link of the seedbox that ends in a number.
+`/speedtest offsite` gives a speedtest.net result link of the offsite box that ends in a number.
 
 <details>
 <summary><b>Details</b></summary>
@@ -2116,24 +2116,24 @@ random part, so nobody can guess it, and the port is closed again afterwards.
 - From outside your home the page isn't reachable (nothing is opened to the internet). For outside
   viewers, the home line's upload from `/speedtest` is the number that counts.
 
-**`/speedtest seedbox`: a speedtest.net link of the seedbox** (`seedbox_speed.py`)
+**`/speedtest offsite`: a speedtest.net link of the offsite box** (`offsite_speed.py`)
 
-Some tracker sign-up forms want a speedtest.net result of your seedbox and refuse the
+Some tracker sign-up forms want a speedtest.net result of your offsite box and refuse the
 `speedtest.net/result/c/<long code>` links that Ookla's own command-line tool gives. This test gives
 `https://www.speedtest.net/result/<number>` (and the same with `.png` for a picture of it).
-Buttons: 🛡 VPN & network → ☁️ Seedbox speed test, or ☁️ Seedbox link under a `/speedtest` result
-(shown only when the seedbox's SSH login is set up). It asks first (☁️ Run it / ✖️ Cancel), since the
-test fills the seedbox's line for about a minute.
+Buttons: 🛡 VPN & network → ☁️ Offsite box speed test, or ☁️ Offsite box link under a `/speedtest` result
+(shown only when the offsite box's SSH login is set up). It asks first (☁️ Run it / ✖️ Cancel), since the
+test fills the offsite box's line for about a minute.
 
-- It logs in over the seedbox sync's SSH login (`scripts/seedbox/seedbox.env`), makes a temporary
+- It logs in over the offsite box sync's SSH login (`scripts/offsite/offsite.env`), makes a temporary
   folder there, downloads `speedtest.py` from sivel/speedtest-cli v2.1.3 on GitHub, checks its SHA-256
-  against the copy pinned in `seedbox_speed.py` (a changed file is never run), runs one test with
+  against the copy pinned in `offsite_speed.py` (a changed file is never run), runs one test with
   `--share` and deletes the folder. Nothing is installed or left behind, and no licence is accepted.
-- The speeds come from a Python test, so on a very fast seedbox they come out lower than Ookla's own
+- The speeds come from a Python test, so on a very fast offsite box they come out lower than Ookla's own
   app shows. The link is a real speedtest.net result all the same.
 - Links of the `/result/i/<number>` kind seem to come only from the Speedtest phone app; no
   command-line tool we know of makes one.
-- Setting: `SEEDBOX_SPEEDTEST_SECONDS` (180), the time limit on the seedbox.
+- Setting: `OFFSITE_SPEEDTEST_SECONDS` (180), the time limit on the offsite box.
 
 **CPU:** nothing while idle. During an internet test, curl uses part of one core for about
 40 seconds. The device page uses Python's built-in web server and sends plain zeros: well under a
@@ -2231,8 +2231,8 @@ the first piece arrives the file is empty data with a video name.
 ## 21b) Clean-up (`/clean`)
 
 `/clean` (📺 Watch → 🧹 Clean-up) finds duplicate videos, junk files, site tags in file and folder names
-(`www.UIndex.com - …`), shows split across more than one folder and public torrents on the seedbox, and
-shows PrivTracker stats. You see each list first; nothing changes until you tap **Yes, delete**,
+(`www.UIndex.com - …`), shows split across more than one folder and public torrents on the offsite box, and
+shows PrivIndex stats. You see each list first; nothing changes until you tap **Yes, delete**,
 **Yes, rename** or **Yes, join**. A Yes acts only on what its own question listed, once: after
 🔄 Refresh or 🔄 Look again an older question's Yes (or 🔁) changes nothing and asks you to run the check
 again. One exception: a file Sonarr or
@@ -2244,7 +2244,7 @@ latest clean-ups, from either way, under **🕘 Recent clean-ups**.
 
 - **🔍 Duplicates, junk, names, split shows:** one low-priority walk (`nice`, `ionice`; names and sizes only, no file is read)
   of `CLEAN_ROOTS` (default `BROKEN_ROOTS`, then `/storage/shows`, `/storage/movies`), on the media machine when
-  `MEDIA_HOST` is set. Hidden folders (`.seedbox-incoming`, …) are skipped.
+  `MEDIA_HOST` is set. Hidden folders (`.offsite-incoming`, …) are skipped.
   - Duplicates: the same episode (show + `SxxEyy`) or movie (title + year) more than once. The biggest
     copy stays (same size: the one Sonarr/Radarr track, then one in their show or movie folder, then the newest). Before anything is deleted the bot
     lists every pair, what stays and what goes, six to a page, with a 🔁 button per pair to keep another copy
@@ -2265,22 +2265,22 @@ latest clean-ups, from either way, under **🕘 Recent clean-ups**.
     qBittorrent is moved by it (keeps seeding), the rest on the drive; nothing is overwritten, a name already
     there stays where it was. Left alone: two Sonarr shows, several downloads in one folder, the Pi's
     qBittorrent off. The join is remembered in `show_folders_state.json`, and new downloads (the renamer's
-    show folders, the seedbox sync's show grabs) go into the show's existing folder (`showfolders.py`).
+    show folders, the offsite box sync's show grabs) go into the show's existing folder (`showfolders.py`).
     A show of another year with the same title keeps its own folder.
   - A delete only removes files still the size they were in the list; Plex and Jellyfin rescan after.
   - Site tags: files and folders whose names carry `www.UIndex.com -`, `[uindex]`, `[EZTVx.to]`, `【…】` and the
     like (the renamer's `strip_site_tags`) are listed by their new name with only the part that changes
     (`✂️ [eztv.io] → removed`), in up to three sections:
-    - **☁️ Remote:** copies the seedbox sync made on the Pi (its state file). Renamed on the drive, and the
+    - **☁️ Remote:** copies the offsite box sync made on the Pi (its state file). Renamed on the drive, and the
       sync's record of the copy is moved to the new name, under the sync's own lock (while a sync runs, those
-      wait: try again in a minute). Not shown when the seedbox isn't set up or is off in 🎛 Features.
+      wait: try again in a minute). Not shown when the offsite box isn't set up or is off in 🎛 Features.
     - **🖥 Local:** files in a torrent of the Pi's qBittorrent, renamed through qBittorrent so it keeps seeding
       (only a torrent whose own file list holds it counts). Not shown while the Pi's qBittorrent is off or not
       answering (`qbittorrent=manual` in /schedule): it is left out, and its files count as plain library files.
     - **📚 Library:** the rest. One in a Sonarr/Radarr folder is renamed on the drive, then Sonarr/Radarr rescan
       that show or movie.
     **✏️ Fix names** renames them in place, deepest first. Sonarr/Radarr's own show and movie folders, a
-    torrent's download folder, a folder that holds torrent files or seedbox copies, and a name another rename
+    torrent's download folder, a folder that holds torrent files or offsite box copies, and a name another rename
     would take are left as they are.
 - **🏷 Site tags on new imports (no tap):** the bot already reads Sonarr/Radarr's history every minute for
   🍿 Ready to watch. Each newly imported file whose name has a site tag (`www.UIndex.org - Dune.2021.mkv`) is
@@ -2293,13 +2293,13 @@ latest clean-ups, from either way, under **🕘 Recent clean-ups**.
 - **🕘 Recent clean-ups:** the last renames and deletes, on import or by your tap, newest first, with the
   files left as they are and why. Kept in `clean_state.json` next to the bot (`CLEAN_LOG_FILE`, git-ignored),
   last 100.
-- **☁️ Public on seedbox:** every torrent the seedbox's qBittorrent shows is public (the same check as
-  the seedbox sync: not private, real trackers, none PrivTracker/BookTracker), marked ✅ on the Pi or not.
-  Seed-only categories (`SEEDBOX_SEED_ONLY`) aren't listed: the sync keeps them seeding.
+- **☁️ Public on offsite box:** every torrent the offsite box's qBittorrent shows is public (the same check as
+  the offsite box sync: not private, real trackers, none PrivIndex/BookIndex), marked ✅ on the Pi or not.
+  Seed-only categories (`OFFSITE_SEED_ONLY`) aren't listed: the sync keeps them seeding.
   Delete all, or only those on the Pi, files included; each is checked again just before. Logged to the
   sync's `deletions.log`. The sync already removes public torrents by itself once the Pi has them
-  (`SEEDBOX_PUBLIC_DELETE`); this is for the rest.
-- **🔐 PrivTracker:** read-only: each PrivTracker torrent's seeding time (time active while it
+  (`OFFSITE_PUBLIC_DELETE`); this is for the rest.
+- **🔐 PrivIndex:** read-only: each PrivIndex torrent's seeding time (time active while it
   downloads), downloaded and uploaded size, ratio, and totals. Nothing here deletes them.
 
 **CPU:** the walk runs only when you tap it, at the lowest priority. On import: nothing unless a new file's
@@ -2362,10 +2362,10 @@ Then /fix → Restart.
 
 🧰 More tools → 🎛 Features. One screen, three parts. Tap a switch to flip it.
 
-- 🤖 **Bot**: the seedbox, PrivTracker, Hermes, local AI, Claude, Codex, PC power, Discover, AV setup,
+- 🤖 **Bot**: the offsite box, PrivIndex, Hermes, local AI, Claude, Codex, PC power, Discover, AV setup,
   ready-to-watch messages, stream priority, WhatsApp bot watch, update news, clean names on import and key expiry alerts. Off hides the feature's buttons (menu and
-  Telegram's "/" list) and stops its background work. Example: seedbox off means new downloads go to the
-  Pi, Downloads, `/clean`, `/status` and `/trtest` stop asking the seedbox, and 📤 Seedbox copies leaves the menu.
+  Telegram's "/" list) and stops its background work. Example: offsite box off means new downloads go to the
+  Pi, Downloads, `/clean`, `/status` and `/trtest` stop asking the offsite box, and 📤 Offsite box copies leaves the menu.
   Saved in `features.json` next to the bot (git-ignored, overrides the same switches in `.env`). The bot
   reads it when it starts, so tap ♻️ **Restart the bot to apply** after a change.
 - 🧪 **CI**: the repo variables the pull-request workflows read: Codex review, ask Codex again after
