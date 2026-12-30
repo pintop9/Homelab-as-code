@@ -543,9 +543,9 @@ def _mon_message(items: list[dict], verdicts: dict, ai_label: str) -> tuple[str,
 
 
 async def monitor_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    if torrent2.pi_qbit_parked() and not torrent2.seedbox_only():
+    if torrent2.pi_qbit_parked() and not torrent2.offsite_only():
         return            # off on purpose: nothing downloads there, so nothing can stall
-    # (seedbox only: the list below is the seedbox's, whatever the Pi's old container does)
+    # (offsite box only: the list below is the offsite box's, whatever the Pi's old container does)
     try:
         torrents = await asyncio.to_thread(torrent2.qbit_downloads, "")
     except Exception as e:  # noqa: BLE001
@@ -628,7 +628,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not it:
         await q.answer("That warning is old; wait for the next check.", show_alert=True)
         return
-    qb = torrent2.qbit_routed()   # the Pi's qBittorrent, or the seedbox's for a torrent that is there
+    qb = torrent2.qbit_routed()   # the Pi's qBittorrent, or the offsite box's for a torrent that is there
     try:
         if action == "ra":
             await asyncio.to_thread(qb.reannounce, [it["hash"]])

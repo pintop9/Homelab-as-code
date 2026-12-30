@@ -1,4 +1,4 @@
-"""Freeleech first on the PrivTracker fallback: followed shows in the bot, and the Freeleech
+"""Freeleech first on the PrivIndex fallback: followed shows in the bot, and the Freeleech
 custom format in Sonarr and Radarr."""
 import copy
 import unittest
@@ -7,13 +7,13 @@ from unittest import mock
 import arr_watchlist as aw
 import watchlist as wl
 
-PT = {"title": "Show.S01E01.1080p.WEB.H264", "size": 10, "seeders": 90, "peers": 3, "magnet": "",
-      "link": "http://jackett/dl/privtracker/x", "tracker": "PrivTracker", "tracker_id": "privtracker",
+PX = {"title": "Show.S01E01.1080p.WEB.H264", "size": 10, "seeders": 90, "peers": 3, "magnet": "",
+      "link": "http://jackett/dl/privindex/x", "tracker": "PrivIndex", "tracker_id": "privindex",
       "private": True, "published": 0, "dl_factor": 1}
-PT_FREE = dict(PT, title="Show.S01E01.1080p.WEB.x265-FL", seeders=5, dl_factor=0)
-PT_FREE_720 = dict(PT_FREE, title="Show.S01E01.720p.WEB.x265-FL", seeders=200)
-PT_FREE_4K = dict(PT_FREE, title="Show.S01E01.2160p.WEB.x265-FL", seeders=300)
-PUB = dict(PT, title="Show.S01E01.1080p.x265", seeders=12, tracker="1337x", tracker_id="1337x",
+PX_FREE = dict(PX, title="Show.S01E01.1080p.WEB.x265-FL", seeders=5, dl_factor=0)
+PX_FREE_720 = dict(PX_FREE, title="Show.S01E01.720p.WEB.x265-FL", seeders=200)
+PX_FREE_4K = dict(PX_FREE, title="Show.S01E01.2160p.WEB.x265-FL", seeders=300)
+PUB = dict(PX, title="Show.S01E01.1080p.x265", seeders=12, tracker="1337x", tracker_id="1337x",
            private=False, dl_factor=0)
 
 
@@ -23,31 +23,31 @@ def titles(rs):
 
 class FollowFallback(unittest.TestCase):
     def test_freeleech_beats_normal_of_same_quality(self):
-        got = wl.rank_for_follow([PT, PT_FREE], "1080p")
-        self.assertEqual(titles(got), [PT_FREE["title"], PT["title"]])
+        got = wl.rank_for_follow([PX, PX_FREE], "1080p")
+        self.assertEqual(titles(got), [PX_FREE["title"], PX["title"]])
 
     def test_public_still_first(self):
-        got = wl.rank_for_follow([PT, PT_FREE, PUB], "1080p")
+        got = wl.rank_for_follow([PX, PX_FREE, PUB], "1080p")
         self.assertEqual(got[0]["title"], PUB["title"])
 
     def test_never_a_worse_quality(self):
-        self.assertEqual(wl.rank_for_follow([PT, PT_FREE_720], "1080p")[0]["title"], PT["title"])
+        self.assertEqual(wl.rank_for_follow([PX, PX_FREE_720], "1080p")[0]["title"], PX["title"])
         # "any" quality: the normal pick (most seeders) is 1080p, so a 720p freeleech doesn't replace it
-        few = dict(PT_FREE_720, seeders=5)
-        self.assertEqual(wl.rank_for_follow([PT, few], "any")[0]["title"], PT["title"])
+        few = dict(PX_FREE_720, seeders=5)
+        self.assertEqual(wl.rank_for_follow([PX, few], "any")[0]["title"], PX["title"])
 
     def test_never_a_different_quality_on_any(self):
-        self.assertEqual(wl.rank_for_follow([PT, PT_FREE_4K], "any")[0]["title"], PT_FREE_4K["title"])
+        self.assertEqual(wl.rank_for_follow([PX, PX_FREE_4K], "any")[0]["title"], PX_FREE_4K["title"])
         # 4K freeleech led on seeders already; with a normal 4K pick a 1080p freeleech stays behind
-        normal_4k = dict(PT, title="Show.S01E01.2160p.WEB", seeders=500)
-        self.assertEqual(wl.rank_for_follow([normal_4k, PT_FREE], "any")[0]["title"], normal_4k["title"])
+        normal_4k = dict(PX, title="Show.S01E01.2160p.WEB", seeders=500)
+        self.assertEqual(wl.rank_for_follow([normal_4k, PX_FREE], "any")[0]["title"], normal_4k["title"])
 
     def test_off(self):
         with mock.patch.object(wl, "PREFER_FREELEECH", False):
-            self.assertEqual(wl.rank_for_follow([PT, PT_FREE], "1080p")[0]["title"], PT["title"])
+            self.assertEqual(wl.rank_for_follow([PX, PX_FREE], "1080p")[0]["title"], PX["title"])
 
     def test_keeps_every_result(self):
-        rs = [PT, PT_FREE, PUB, PT_FREE_720]
+        rs = [PX, PX_FREE, PUB, PX_FREE_720]
         self.assertEqual(sorted(titles(wl.rank_for_follow(rs, "1080p"))), sorted(titles(rs)))
 
 

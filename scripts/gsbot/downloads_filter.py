@@ -70,7 +70,7 @@ STATUS = [  # key, label
     ("err", "🔴 Errored"),
 ]
 SOURCES = [("all", "🌐 All sources"), ("bot", "🤖 tg-bot"), ("other", "👤 Other"),
-           ("pt", "🔐 PrivTracker")]
+           ("px", "🔐 PrivIndex")]
 SORTS = [("new", "🆕 Newest"), ("speed", "🚀 Speed"), ("prog", "📈 Progress"),
          ("ratio", "⚖️ Ratio"), ("size", "💾 Size"), ("name", "🔤 Name")]
 # "tg-bot" is a virtual category covering the bot's qBittorrent category or tag.
@@ -82,9 +82,9 @@ def _cat_set(name: str, default: str) -> set[str]:
 
 SONARR_CATEGORIES = _cat_set("DOWNLOADS_SONARR_CATEGORIES", "tv-sonarr,sonarr")
 RADARR_CATEGORIES = _cat_set("DOWNLOADS_RADARR_CATEGORIES", "radarr")
-# "pt" isn't a fourth app: it adds PrivTracker torrents from any app (pick 1️⃣ Only for just those).
+# "px" isn't a fourth app: it adds PrivIndex torrents from any app (pick 1️⃣ Only for just those).
 VIEW_SOURCES = [("bot", "🤖 Bot"), ("sonarr", "📺 Sonarr"), ("radarr", "🎬 Radarr"), ("other", "👤 Other"),
-                ("pt", "🔐 PrivTracker")]
+                ("px", "🔐 PrivIndex")]
 VIEW_SOURCE_KEYS = [k for k, _ in VIEW_SOURCES]
 DEFAULT_VIEW_SOURCES = ["bot", "sonarr", "radarr"]
 DEFAULT_FILTER = {"st": "all", "src": "all", "cats": ["tg-bot", "radarr", "tv-sonarr"],
@@ -112,7 +112,7 @@ def is_bot(t: dict) -> bool:
     cat = (t.get("category") or "").strip()
     if torrent.QBIT_CATEGORY and cat == torrent.QBIT_CATEGORY:
         return True
-    if t.get("_where") == "seedbox" and cat.startswith("sb-"):   # /dl with QBIT_SEEDBOX=on
+    if t.get("_where") == "offsite" and cat.startswith("sb-"):   # /dl with QBIT_OFFSITE=on
         return True
     bot_tag = getattr(torrent, "QBIT_TAG", "")
     return bool(bot_tag) and bot_tag in tags_of(t)
@@ -140,17 +140,17 @@ def clean_sources(value) -> list[str]:
 
 def filter_sources(items: list[dict], sources=None) -> list[dict]:
     wanted = set(clean_sources(sources if sources is not None else DEFAULT_VIEW_SOURCES))
-    pt = "pt" in wanted
-    return [t for t in items if source_of(t) in wanted or (pt and torrent.is_privtracker(t))]
+    px = "px" in wanted
+    return [t for t in items if source_of(t) in wanted or (px and torrent.is_privindex(t))]
 
 
 def source_counts(items: list[dict]) -> dict[str, int]:
-    """How many torrents each 🔀 Sources choice covers (PrivTracker overlaps the apps)."""
+    """How many torrents each 🔀 Sources choice covers (PrivIndex overlaps the apps)."""
     counts = {k: 0 for k in VIEW_SOURCE_KEYS}
     for t in items:
         counts[source_of(t)] += 1
-        if torrent.is_privtracker(t):
-            counts["pt"] += 1
+        if torrent.is_privindex(t):
+            counts["px"] += 1
     return counts
 
 
@@ -203,10 +203,10 @@ def matches(t: dict, f: dict) -> bool:
         return False
     if src == "other" and is_bot(t):
         return False
-    if src == "pt" and not torrent.is_privtracker(t):
+    if src == "px" and not torrent.is_privindex(t):
         return False
     cats = f.get("cats")
-    if cats is not None and src != "pt":   # PrivTracker: every one, whatever its category
+    if cats is not None and src != "px":   # PrivIndex: every one, whatever its category
         category = category_of(t)
         if not cats or not any((selected == "tg-bot" and is_bot(t)) or
                                (selected != "tg-bot" and category.casefold() == selected.casefold())
@@ -322,11 +322,11 @@ def state_label(s: str) -> str:
 def _badges(t: dict) -> str:
     """Compact, consistently formatted source/category/tag badges."""
     bits = []
-    if torrent.is_privtracker(t):
-        bits.append("🔐 <b><u>PrivTracker</u></b>")
-    if t.get("_where") == "seedbox":
-        bits.append("☁️ <code>seedbox, can't reach it</code>" if t.get("_sb_offline")
-                    else "☁️ <code>seedbox</code>")
+    if torrent.is_privindex(t):
+        bits.append("🔐 <b><u>PrivIndex</u></b>")
+    if t.get("_where") == "offsite":
+        bits.append("☁️ <code>offsite box, can't reach it</code>" if t.get("_sb_offline")
+                    else "☁️ <code>offsite box</code>")
     if is_bot(t):
         bits.append("🤖 <code>tg-bot</code>")
     cat = category_of(t)
@@ -508,8 +508,8 @@ def chooser(which: str, items: list[dict], f: dict, tags: list[tuple[str, int]])
                  + (f" or tag <code>{html.escape(torrent.QBIT_TAG)}</code>" if getattr(torrent, "QBIT_TAG", "") else "")
                  + ".</i>")
         for k, label in SOURCES:
-            n = (len(items) if k == "all" else sum(1 for t in items if torrent.is_privtracker(t))
-                 if k == "pt" else sum(1 for t in items if is_bot(t) == (k == "bot")))
+            n = (len(items) if k == "all" else sum(1 for t in items if torrent.is_privindex(t))
+                 if k == "px" else sum(1 for t in items if is_bot(t) == (k == "bot")))
             add(f"{label} ({n})", f"dv:fl:src:{k}", f["src"] == k)
     elif which == "cat":
         title = ("📁 <b>Filter by category</b>\n"
@@ -564,10 +564,10 @@ def render_item(t: dict) -> str:
     local = t.get("_local_path") or ""
     if path and path != local:
         lines.append(f"📁 <code>{html.escape(path[:100])}</code>")
-    if local:   # a seedbox torrent the seedbox sync already copied to the Pi
+    if local:   # an offsite box torrent the offsite box sync already copied to the Pi
         lines.append(f"📂 On the Pi: <code>{html.escape(local[:100])}</code>")
     if t.get("_sb_offline"):
-        lines += ["", f"<i>{html.escape(torrent.SEEDBOX_OFFLINE_NOTE)}</i>"]
+        lines += ["", f"<i>{html.escape(torrent.OFFSITE_OFFLINE_NOTE)}</i>"]
     return "\n".join(lines)
 
 

@@ -1,5 +1,5 @@
-"""Tests for scripts/seedbox/seedbox_sync.py: Sonarr/Radarr import after a copy, and clean-up
-of grabs they moved away (no seedbox, Sonarr or Radarr needed: a local fake HTTP server)."""
+"""Tests for scripts/offsite/offsite_sync.py: Sonarr/Radarr import after a copy, and clean-up
+of grabs they moved away (no offsite box, Sonarr or Radarr needed: a local fake HTTP server)."""
 import importlib.util
 import json
 import os
@@ -13,8 +13,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from ci_ports import local_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location("seedbox_sync",
-                                              os.path.join(HERE, "..", "seedbox", "seedbox_sync.py"))
+spec = importlib.util.spec_from_file_location("offsite_sync",
+                                              os.path.join(HERE, "..", "offsite", "offsite_sync.py"))
 sb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sb)
 
@@ -43,9 +43,9 @@ class ArrImport(unittest.TestCase):
         with open(bot, "w") as fh:
             fh.write(f"SONARR_URL=http://127.0.0.1:{self.srv.server_port}\nSONARR_API_KEY=k1\n")
         self._bot, sb.BOT_ENV = sb.BOT_ENV, bot
-        env = os.path.join(self.tmp, "seedbox.env")
+        env = os.path.join(self.tmp, "offsite.env")
         with open(env, "w") as fh:
-            fh.write(f"SEEDBOX_QBIT_URL=x\nSEEDBOX_ARR_APPDATA={self.tmp}/appdata\n")
+            fh.write(f"OFFSITE_QBIT_URL=x\nOFFSITE_ARR_APPDATA={self.tmp}/appdata\n")
         self.cfg = sb.Config(env)
 
     def tearDown(self):
@@ -54,36 +54,36 @@ class ArrImport(unittest.TestCase):
 
     def test_defaults_route_arr_categories_to_staging(self):
         # inside the libraries Sonarr/Radarr import into, so their import is a rename
-        self.assertEqual(self.cfg.dest["tv-sonarr"], "/storage/shows/.seedbox-tv-sonarr")
-        self.assertEqual(self.cfg.dest["radarr"], "/storage/movies/.seedbox-radarr")
+        self.assertEqual(self.cfg.dest["tv-sonarr"], "/storage/shows/.offsite-tv-sonarr")
+        self.assertEqual(self.cfg.dest["radarr"], "/storage/movies/.offsite-radarr")
         self.assertEqual(self.cfg.dest["sb-shows"], "/storage/shows")
         self.assertEqual(self.cfg.arr, {"tv-sonarr": "sonarr", "radarr": "radarr"})
 
     def test_path_is_translated_for_the_container(self):
         # the library mounts (/shows, /movies), the same mount their root folders are on
-        self.assertEqual(sb.arr_path(self.cfg, "/storage/shows/.seedbox-tv-sonarr/A"),
-                         "/shows/.seedbox-tv-sonarr/A")
-        self.assertEqual(sb.arr_path(self.cfg, "/storage/movies/.seedbox-radarr/M"),
-                         "/movies/.seedbox-radarr/M")
+        self.assertEqual(sb.arr_path(self.cfg, "/storage/shows/.offsite-tv-sonarr/A"),
+                         "/shows/.offsite-tv-sonarr/A")
+        self.assertEqual(sb.arr_path(self.cfg, "/storage/movies/.offsite-radarr/M"),
+                         "/movies/.offsite-radarr/M")
         # older setups that still stage in /mnt/HDD/downloads keep working
-        self.assertEqual(sb.arr_path(self.cfg, "/mnt/HDD/downloads/seedbox/tv-sonarr/A"),
-                         "/downloads/seedbox/tv-sonarr/A")
+        self.assertEqual(sb.arr_path(self.cfg, "/mnt/HDD/downloads/offsite/tv-sonarr/A"),
+                         "/downloads/offsite/tv-sonarr/A")
         self.assertEqual(sb.arr_path(self.cfg, "/storage/showsX/A"), "/storage/showsX/A")
         self.assertEqual(sb.arr_path(self.cfg, "/elsewhere/A"), "/elsewhere/A")
 
     def test_an_old_single_pair_map_still_gets_the_library_mounts(self):
-        # seedbox.env files made from the old template set only /mnt/HDD/downloads:/downloads
+        # offsite.env files made from the old template set only /mnt/HDD/downloads:/downloads
         env = os.path.join(self.tmp, "old.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_ARR_PATH_MAP=/mnt/HDD/downloads:/downloads\n")
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_ARR_PATH_MAP=/mnt/HDD/downloads:/downloads\n")
         cfg = sb.Config(env)
-        self.assertEqual(sb.arr_path(cfg, "/storage/shows/.seedbox-tv-sonarr/A"), "/shows/.seedbox-tv-sonarr/A")
+        self.assertEqual(sb.arr_path(cfg, "/storage/shows/.offsite-tv-sonarr/A"), "/shows/.offsite-tv-sonarr/A")
         self.assertEqual(sb.arr_path(cfg, "/mnt/HDD/downloads/x"), "/downloads/x")
 
     def test_a_pair_you_set_wins_and_the_longest_match_is_used(self):
         env = os.path.join(self.tmp, "mine.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_ARR_PATH_MAP=/storage/shows:/tv, /storage/shows/.x:/stage/\n")
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_ARR_PATH_MAP=/storage/shows:/tv, /storage/shows/.x:/stage/\n")
         cfg = sb.Config(env)
         self.assertEqual(sb.arr_path(cfg, "/storage/shows/A"), "/tv/A")
         self.assertEqual(sb.arr_path(cfg, "/storage/shows/.x/A"), "/stage/A")
@@ -91,12 +91,12 @@ class ArrImport(unittest.TestCase):
 
     def test_sonarr_is_asked_to_import_with_the_hash(self):
         note = sb.arr_import(self.cfg, {"hash": "abc1", "category": "tv-sonarr"},
-                             "/storage/shows/.seedbox-tv-sonarr/Show.S01E01")
+                             "/storage/shows/.offsite-tv-sonarr/Show.S01E01")
         self.assertEqual(note, "Sonarr importing")
         path, key, body = FakeArr.calls[-1]
         self.assertEqual((path, key), ("/api/v3/command", "k1"))
         self.assertEqual(body, {"name": "DownloadedEpisodesScan",
-                                "path": "/shows/.seedbox-tv-sonarr/Show.S01E01",
+                                "path": "/shows/.offsite-tv-sonarr/Show.S01E01",
                                 "downloadClientId": "ABC1", "importMode": "Move"})
 
     def test_radarr_key_from_config_xml(self):
@@ -106,14 +106,14 @@ class ArrImport(unittest.TestCase):
         self.assertEqual(sb.arr_api_key(self.cfg, "radarr"), "rk")
 
     def test_other_categories_are_left_alone(self):
-        self.assertEqual(sb.arr_import(self.cfg, {"hash": "a", "category": "pt-movies"}, "/x"), "")
+        self.assertEqual(sb.arr_import(self.cfg, {"hash": "a", "category": "px-movies"}, "/x"), "")
         self.assertEqual(FakeArr.calls, [])
 
     def test_unreachable_app_is_not_an_import(self):
         self.cfg.arr_appdata = os.path.join(self.tmp, "none")
         with open(sb.BOT_ENV, "w") as fh:
             fh.write("RADARR_URL=http://127.0.0.1:9\nRADARR_API_KEY=x\n")
-        note = sb.arr_import(self.cfg, {"hash": "a", "category": "radarr"}, "/mnt/HDD/downloads/seedbox/radarr/M")
+        note = sb.arr_import(self.cfg, {"hash": "a", "category": "radarr"}, "/mnt/HDD/downloads/offsite/radarr/M")
         self.assertFalse(note.endswith("importing"))
 
 
@@ -141,18 +141,18 @@ class QuietRuns(unittest.TestCase):
 
 class CleanupAfterImport(unittest.TestCase):
     def setUp(self):
-        env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\n")
+            fh.write("OFFSITE_QBIT_URL=x\n")
         self.cfg = sb.Config(env)
         now = time.time()
-        self.t = {"hash": "h1", "category": "tv-sonarr", "tracker": "https://tracker.privtracker.example/a",
+        self.t = {"hash": "h1", "category": "tv-sonarr", "tracker": "https://tracker.privindex.example/a",
                   "tags": "synced", "size": 10, "seeding_time": 11 * sb.DAY, "ratio": 0.2,
                   "added_on": now - 40 * sb.DAY}
 
-    def test_privtracker_grab_imported_by_sonarr_can_be_cleaned(self):
+    def test_privindex_grab_imported_by_sonarr_can_be_cleaned(self):
         st = {"synced": {"h1": {"path": "/gone/after/import", "arr_import": True}}, "notified": {}}
-        self.assertEqual(sb.kind(self.t), "pt")
+        self.assertEqual(sb.kind(self.t), "px")
         self.assertEqual(len(sb.cleanup_candidates(self.cfg, st, [self.t])), 1)
 
     def test_missing_copy_without_import_keeps_seeding(self):
@@ -166,27 +166,27 @@ class CleanupAfterImport(unittest.TestCase):
 
 
 class SeedOnly(unittest.TestCase):
-    """The bot's 🏹 Hunt grabs (category pt-hunt) only seed: never copied to the Pi, cleaned up by
-    the PT rules minus the Pi copy."""
+    """The bot's 🏹 Hunt grabs (category px-hunt) only seed: never copied to the Pi, cleaned up by
+    the PX rules minus the Pi copy."""
 
     def setUp(self):
-        env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(env, "w") as fh:
-            # his real file sets SEEDBOX_DEST with a pt: catch-all: seed-only must still win
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_DEST=pt:/mnt/HDD/downloads/seedbox\n")
+            # his real file sets OFFSITE_DEST with a px: catch-all: seed-only must still win
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_DEST=px:/mnt/HDD/downloads/offsite\n")
         self.cfg = sb.Config(env)
         now = time.time()
-        self.t = {"hash": "h9", "name": "Hunt.Release", "category": "pt-hunt", "progress": 1,
-                  "tracker": "https://tracker.privtracker.example/a", "tags": "", "size": 10,
+        self.t = {"hash": "h9", "name": "Hunt.Release", "category": "px-hunt", "progress": 1,
+                  "tracker": "https://tracker.privindex.example/a", "tags": "", "size": 10,
                   "seeding_time": 11 * sb.DAY, "ratio": 0.4, "added_on": now - 40 * sb.DAY}
 
     def test_default_categories(self):
-        self.assertEqual(self.cfg.seed_only, {"pt-hunt", "seed"})
+        self.assertEqual(self.cfg.seed_only, {"px-hunt", "seed"})
         self.assertTrue(sb.seed_only(self.cfg, self.t))
 
     def test_never_copied_to_the_pi(self):
         self.assertEqual(sb.dest_for(self.cfg, self.t), "")
-        self.assertEqual(sb.dest_for(self.cfg, dict(self.t, category="pt-movies")), "/mnt/HDD/downloads/seedbox")
+        self.assertEqual(sb.dest_for(self.cfg, dict(self.t, category="px-movies")), "/mnt/HDD/downloads/offsite")
 
     def test_cleaned_after_hit_and_run_without_a_pi_copy(self):
         st = {"synced": {}, "notified": {}}
@@ -199,34 +199,34 @@ class SeedOnly(unittest.TestCase):
         self.assertEqual(sb.cleanup_candidates(self.cfg, st, [dict(self.t, seeding_time=sb.DAY)]), [])
         self.assertEqual(sb.cleanup_candidates(self.cfg, st, [dict(self.t, progress=0.5)]), [])
         young = dict(self.t, added_on=time.time() - 12 * sb.DAY)
-        with unittest.mock.patch.object(sb, "seedbox_used_pct", return_value=50.0):
+        with unittest.mock.patch.object(sb, "offsite_used_pct", return_value=50.0):
             self.assertEqual(sb.cleanup_candidates(self.cfg, st, [young]), [])
 
     def test_public_seed_only_goes_by_the_same_rules(self):
-        # the bot's 🌱 Seed only answer on a public /dl grab: category seed, no PrivTracker tracker
+        # the bot's 🌱 Seed only answer on a public /dl grab: category seed, no PrivIndex tracker
         st = {"synced": {}, "notified": {}}
         pub = dict(self.t, category="seed", tracker="udp://open.example:1337/announce")
         self.assertEqual(len(sb.cleanup_candidates(self.cfg, st, [pub])), 1)
         self.assertEqual(sb.cleanup_candidates(self.cfg, st, [dict(pub, seeding_time=sb.DAY)]), [])
         self.assertEqual(sb.cleanup_candidates(self.cfg, st, [dict(pub, private=True)]), [])
-        # in doubt (no working tracker, a private tracker in the magnet): kept, like a private one
+        # in doubt (no working tracker, a private indexer in the magnet): kept, like a private one
         self.assertEqual(sb.cleanup_candidates(self.cfg, st, [dict(pub, tracker="")]), [])
-        mag = "magnet:?xt=urn:btih:a&tr=https%3A%2F%2Ft.booktracker.example%2Ftracker.php"
+        mag = "magnet:?xt=urn:btih:a&tr=https%3A%2F%2Ft.bookindex.example%2Ftracker.php"
         self.assertEqual(sb.cleanup_candidates(self.cfg, st, [dict(pub, tracker="", magnet_uri=mag)]), [])
         self.assertEqual(sb.cleanup_candidates(self.cfg, st, [dict(pub, magnet_uri=mag)]), [])
-        bkt = dict(pub, tracker="https://t.booktracker.example/tracker.php/k/announce")
-        self.assertEqual(sb.cleanup_candidates(self.cfg, st, [bkt]), [])       # BKT: never deleted
+        bkx = dict(pub, tracker="https://t.bookindex.example/tracker.php/k/announce")
+        self.assertEqual(sb.cleanup_candidates(self.cfg, st, [bkx]), [])       # BKX: never deleted
         self.assertEqual(sb.cleanup_candidates(self.cfg, st, [dict(pub, category="sb-movies")]), [])
 
     def test_can_be_switched_off(self):
-        env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_SEED_ONLY=off\n")
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_SEED_ONLY=off\n")
         self.assertEqual(sb.Config(env).seed_only, set())
 
     def test_run_copies_nothing_and_says_nothing(self):
-        saved = {k: getattr(sb, k) for k in ("Qbit", "copy_one", "telegram", "STATE_DIR", "seedbox_used_pct")}
-        sb.seedbox_used_pct = lambda cfg, st: 10.0
+        saved = {k: getattr(sb, k) for k in ("Qbit", "copy_one", "telegram", "STATE_DIR", "offsite_used_pct")}
+        sb.offsite_used_pct = lambda cfg, st: 10.0
         sb.STATE_DIR = tempfile.mkdtemp()
         copies, sent = [], []
         t = dict(self.t, added_on=time.time())
@@ -251,7 +251,7 @@ class SeedOnly(unittest.TestCase):
 
 
 class StopPublic(unittest.TestCase):
-    """Only PrivTracker and BookTracker torrents keep seeding on the seedbox."""
+    """Only PrivIndex and BookIndex torrents keep seeding on the offsite box."""
     BASE = {"progress": 1, "state": "uploading", "category": "radarr",
             "tracker": "udp://open.example:1337/announce", "magnet_uri": ""}
 
@@ -263,22 +263,22 @@ class StopPublic(unittest.TestCase):
         self.assertEqual(self.pick(), ["a" * 40])
         self.assertEqual(self.pick(state="stalledUP", category="sb-movies"), ["a" * 40])
 
-    def test_private_trackers_keep_seeding(self):
-        self.assertEqual(self.pick(tracker="https://tracker.privtracker.example/a/k/announce"), [])
-        self.assertEqual(self.pick(tracker="https://tracker.privtracker-cdn.example/a/k/announce"), [])
-        self.assertEqual(self.pick(tracker="https://t.booktracker.example/tracker.php/k/announce"), [])
-        self.assertEqual(self.pick(category="pt-movies"), [])
-        self.assertEqual(self.pick(category="bkt"), [])
+    def test_private_indexers_keep_seeding(self):
+        self.assertEqual(self.pick(tracker="https://tracker.privindex.example/a/k/announce"), [])
+        self.assertEqual(self.pick(tracker="https://tracker.privindex-cdn.example/a/k/announce"), [])
+        self.assertEqual(self.pick(tracker="https://t.bookindex.example/tracker.php/k/announce"), [])
+        self.assertEqual(self.pick(category="px-movies"), [])
+        self.assertEqual(self.pick(category="bkx"), [])
 
     def test_seed_only_categories_keep_seeding(self):
         t = dict(self.BASE, hash="a" * 40, name="x", category="seed")
-        self.assertEqual(sb.public_seeding([t], {"seed", "pt-hunt"}), [])
+        self.assertEqual(sb.public_seeding([t], {"seed", "px-hunt"}), [])
         self.assertEqual([x["hash"] for x in sb.public_seeding([t])], ["a" * 40])
 
     def test_when_in_doubt_it_keeps_seeding(self):
         self.assertEqual(self.pick(tracker=""), [])               # tracker not known yet
         self.assertEqual(self.pick(private=True), [])             # qBittorrent 5 says private
-        self.assertEqual(self.pick(magnet_uri="magnet:?xt=urn:btih:a&tr=https%3A%2F%2Ftracker.privtracker.example"), [])
+        self.assertEqual(self.pick(magnet_uri="magnet:?xt=urn:btih:a&tr=https%3A%2F%2Ftracker.privindex.example"), [])
 
     def test_unfinished_or_stopped_is_left_alone(self):
         self.assertEqual(self.pick(progress=0.5, state="downloading"), [])
@@ -327,12 +327,12 @@ class StopPublic(unittest.TestCase):
         self.assertEqual(calls, ["/api/v2/torrents/addTags", "/api/v2/torrents/addTags"])
 
     def test_on_by_default(self):
-        env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\n")
+            fh.write("OFFSITE_QBIT_URL=x\n")
         self.assertTrue(sb.Config(env).stop_public)
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_STOP_PUBLIC=off\n")
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_STOP_PUBLIC=off\n")
         self.assertFalse(sb.Config(env).stop_public)
 
 
@@ -340,9 +340,9 @@ class Incoming(unittest.TestCase):
     """New copies wait outside the library, so Plex and Jellyfin never list half a folder."""
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.env = os.path.join(self.tmp, "seedbox.env")
+        self.env = os.path.join(self.tmp, "offsite.env")
         with open(self.env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\n")
+            fh.write("OFFSITE_QBIT_URL=x\n")
         # the temp folders are on the same drive as / here; the SD card guard has its own test
         self._root, sb.on_root_drive = sb.on_root_drive, lambda p: False
 
@@ -366,7 +366,7 @@ class Incoming(unittest.TestCase):
         self.assertEqual(ran, [])
         self.assertEqual(os.listdir(lib), [])
         with open(self.env, "a") as fh:
-            fh.write("SEEDBOX_SD_GUARD=off\n")
+            fh.write("OFFSITE_SD_GUARD=off\n")
         self.assertFalse(sb.Config(self.env).sd_guard)
 
     def test_root_drive_check_walks_up_to_a_folder_that_exists(self):
@@ -377,10 +377,10 @@ class Incoming(unittest.TestCase):
     def test_next_to_the_library_by_default(self):
         cfg = sb.Config(self.env)
         # hidden inside the destination by default: same drive, never the SD card behind /storage
-        self.assertEqual(sb.incoming_dir(cfg, "/storage/shows"), "/storage/shows/.seedbox-incoming")
-        self.assertEqual(sb.incoming_dir(cfg, "/storage/movies/"), "/storage/movies/.seedbox-incoming")
+        self.assertEqual(sb.incoming_dir(cfg, "/storage/shows"), "/storage/shows/.offsite-incoming")
+        self.assertEqual(sb.incoming_dir(cfg, "/storage/movies/"), "/storage/movies/.offsite-incoming")
         with open(self.env, "a") as fh:
-            fh.write("SEEDBOX_INCOMING=/big/stage/\n")
+            fh.write("OFFSITE_INCOMING=/big/stage/\n")
         self.assertEqual(sb.incoming_dir(sb.Config(self.env), "/storage/shows"), "/big/stage/shows")
 
     def _copy(self, cfg, lib, rename=None, wrap=False):
@@ -411,28 +411,28 @@ class Incoming(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertEqual(path, os.path.join(lib, "Show.S01"))
         self.assertTrue(os.path.isfile(os.path.join(lib, "Show.S01", "ep.mkv")))
-        self.assertFalse(os.path.exists(os.path.join(lib, ".seedbox-incoming")))
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "storage", "seedbox-incoming", "shows")))
+        self.assertFalse(os.path.exists(os.path.join(lib, ".offsite-incoming")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "storage", "offsite-incoming", "shows")))
 
     def test_sonarr_grab_stays_inside_the_library_drive(self):
         # tv-sonarr lands in a hidden folder of the library: staged next to it, renamed in, and
         # Sonarr's import from there to /shows/<Show> is a rename too (no second copy)
         lib = os.path.join(self.tmp, "storage", "shows")
-        dest = os.path.join(lib, ".seedbox-tv-sonarr")
+        dest = os.path.join(lib, ".offsite-tv-sonarr")
         os.makedirs(lib)
         ok, path, msg = self._copy(sb.Config(self.env), dest)
         self.assertTrue(ok, msg)
         self.assertEqual(path, os.path.join(dest, "Show.S01"))
         self.assertTrue(os.path.isfile(os.path.join(dest, "Show.S01", "ep.mkv")))
         self.assertEqual(os.listdir(dest), ["Show.S01"])            # staging folder removed
-        self.assertEqual(sorted(os.listdir(lib)), [".seedbox-tv-sonarr"])   # nothing visible to Plex
+        self.assertEqual(sorted(os.listdir(lib)), [".offsite-tv-sonarr"])   # nothing visible to Plex
 
     def test_staging_on_another_drive_is_copied_in(self):
         import errno as _errno
         real = os.rename
 
         def cross_drive(a, b):
-            if os.sep + os.path.join("storage", "seedbox-incoming") + os.sep in a:   # the outside staging
+            if os.sep + os.path.join("storage", "offsite-incoming") + os.sep in a:   # the outside staging
                 raise OSError(_errno.EXDEV, "Invalid cross-device link")
             if a.startswith(lib) and os.path.basename(b) == "Show.S01":
                 seen.append(a)   # what was renamed into the library
@@ -441,18 +441,18 @@ class Incoming(unittest.TestCase):
         lib = os.path.join(self.tmp, "storage", "shows")
         os.makedirs(lib)
         with open(self.env, "a") as fh:   # staging set to another drive
-            fh.write(f"SEEDBOX_INCOMING={os.path.join(self.tmp, 'storage', 'seedbox-incoming')}\n")
+            fh.write(f"OFFSITE_INCOMING={os.path.join(self.tmp, 'storage', 'offsite-incoming')}\n")
         ok, path, msg = self._copy(sb.Config(self.env), lib, rename=cross_drive)
         self.assertTrue(ok, msg)
         self.assertTrue(os.path.isfile(os.path.join(lib, "Show.S01", "ep.mkv")))
         # copied into a hidden folder on the library's drive, then renamed in whole
         self.assertEqual(len(seen), 1)
-        self.assertIn(os.sep + ".seedbox-incoming" + os.sep, seen[0])
-        self.assertFalse(os.path.exists(os.path.join(lib, ".seedbox-incoming")))
+        self.assertIn(os.sep + ".offsite-incoming" + os.sep, seen[0])
+        self.assertFalse(os.path.exists(os.path.join(lib, ".offsite-incoming")))
 
     def test_copy_started_in_the_old_staging_is_finished_there(self):
         lib = os.path.join(self.tmp, "downloads", "audiobooks")
-        old = os.path.join(lib, ".seedbox-incoming", "Show.S01")
+        old = os.path.join(lib, ".offsite-incoming", "Show.S01")
         os.makedirs(old)
         with open(os.path.join(old, "part.mkv"), "wb") as fh:
             fh.write(b"x" * 4)
@@ -467,9 +467,9 @@ class Incoming(unittest.TestCase):
             self._copy(sb.Config(self.env), lib, wrap=True)
         finally:
             sb.transfer_cmd = real
-        self.assertEqual(targets, [os.path.join(lib, ".seedbox-incoming")])
+        self.assertEqual(targets, [os.path.join(lib, ".offsite-incoming")])
         self.assertTrue(os.path.isfile(os.path.join(lib, "Show.S01", "ep.mkv")))
-        self.assertFalse(os.path.exists(os.path.join(lib, ".seedbox-incoming")))
+        self.assertFalse(os.path.exists(os.path.join(lib, ".offsite-incoming")))
 
 
 class NoEarlyScan(unittest.TestCase):
@@ -478,9 +478,9 @@ class NoEarlyScan(unittest.TestCase):
 
     def setUp(self):
         self._dir, sb.STATE_DIR = sb.STATE_DIR, tempfile.mkdtemp()
-        env = os.path.join(self.tmp_dir(), "seedbox.env")
+        env = os.path.join(self.tmp_dir(), "offsite.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\n")
+            fh.write("OFFSITE_QBIT_URL=x\n")
         self.cfg = sb.Config(env)
         self.saved = {k: getattr(sb, k) for k in ("Qbit", "copy_one", "arr_import", "rescan_libraries",
                                                     "telegram", "dest_for", "cleanup_candidates")}
@@ -495,7 +495,7 @@ class NoEarlyScan(unittest.TestCase):
             def add_tag(s, h, t): pass
 
         sb.Qbit = Q
-        sb.dest_for = lambda cfg, t: "/storage/shows/.seedbox-tv-sonarr"
+        sb.dest_for = lambda cfg, t: "/storage/shows/.offsite-tv-sonarr"
         sb.copy_one = lambda cfg, t, d, dry: (True, d + "/Show.S01E01.mkv", "5 B, rclone", 42.0)
         sb.rescan_libraries = lambda: self.scans.append(1) or ["Plex"]
         sb.telegram = lambda cfg, text: self.sent.append(text)
@@ -526,13 +526,13 @@ class NoEarlyScan(unittest.TestCase):
 
 
 class PublicCleanup(unittest.TestCase):
-    """Public torrents leave the seedbox once the Pi has them; private ones never do."""
+    """Public torrents leave the offsite box once the Pi has them; private ones never do."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.env = os.path.join(self.tmp, "seedbox.env")
+        self.env = os.path.join(self.tmp, "offsite.env")
         with open(self.env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\n")
+            fh.write("OFFSITE_QBIT_URL=x\n")
         self.cfg = sb.Config(self.env)
         self.copy = os.path.join(self.tmp, "Movie.2024.1080p")
         os.makedirs(self.copy)
@@ -558,10 +558,10 @@ class PublicCleanup(unittest.TestCase):
 
     def test_on_by_default_and_follows_stop_public(self):
         self.assertEqual(self.cfg.public_delete, "on")
-        for line, want in (("SEEDBOX_PUBLIC_DELETE=dry", "dry"), ("SEEDBOX_PUBLIC_DELETE=off", "off"),
-                           ("SEEDBOX_STOP_PUBLIC=off", "off")):
+        for line, want in (("OFFSITE_PUBLIC_DELETE=dry", "dry"), ("OFFSITE_PUBLIC_DELETE=off", "off"),
+                           ("OFFSITE_STOP_PUBLIC=off", "off")):
             with open(self.env, "w") as fh:
-                fh.write(f"SEEDBOX_QBIT_URL=x\n{line}\n")
+                fh.write(f"OFFSITE_QBIT_URL=x\n{line}\n")
             self.assertEqual(sb.Config(self.env).public_delete, want, line)
 
     def test_public_bot_grab_with_full_copy_on_the_pi(self):
@@ -584,14 +584,14 @@ class PublicCleanup(unittest.TestCase):
         self.st["synced"] = {}
         self.assertEqual(self.pick(), [])
 
-    def test_private_trackers_never_go(self):
-        self.trackers = [{"url": "https://tracker.privtracker.example/a/k/announce"}]
+    def test_private_indexers_never_go(self):
+        self.trackers = [{"url": "https://tracker.privindex.example/a/k/announce"}]
         self.assertEqual(self.pick(), [])
-        self.trackers = [{"url": "https://t.booktracker.example/tracker.php/k/announce"}]
+        self.trackers = [{"url": "https://t.bookindex.example/tracker.php/k/announce"}]
         self.assertEqual(self.pick(), [])
         self.trackers = [{"url": "udp://open.example:1337/announce"}]
-        for kw in ({"private": True}, {"category": "pt-movies"}, {"category": "bkt"},
-                   {"magnet_uri": "magnet:?xt=urn:btih:a&tr=https%3A%2F%2Ftracker.privtracker.example"}):
+        for kw in ({"private": True}, {"category": "px-movies"}, {"category": "bkx"},
+                   {"magnet_uri": "magnet:?xt=urn:btih:a&tr=https%3A%2F%2Ftracker.privindex.example"}):
             t = dict(self.t, **kw)
             self.assertEqual(sb.public_cleanup_candidates(self.cfg, self.st, [t], self.qb,
                                                           imported=lambda *a: True), [], kw)
@@ -650,7 +650,7 @@ class PublicCleanupRun(unittest.TestCase):
 
     def setUp(self):
         self._dir, sb.STATE_DIR = sb.STATE_DIR, tempfile.mkdtemp()
-        self.env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        self.env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         self.saved = {k: getattr(sb, k) for k in ("Qbit", "telegram", "public_cleanup_candidates",
                                                     "cleanup_candidates", "recovered")}
         self.sent, self.deleted = [], []
@@ -678,7 +678,7 @@ class PublicCleanupRun(unittest.TestCase):
 
     def cfg(self, line=""):
         with open(self.env, "w") as fh:
-            fh.write(f"SEEDBOX_QBIT_URL=x\n{line}\n")
+            fh.write(f"OFFSITE_QBIT_URL=x\n{line}\n")
         return sb.Config(self.env)
 
     def test_live_deletes_and_tells_once(self):
@@ -686,10 +686,10 @@ class PublicCleanupRun(unittest.TestCase):
         self.assertEqual(self.deleted, ["h1"])
         self.assertEqual(len(self.sent), 1)
         self.assertIn("still on the Pi", self.sent[0])
-        self.assertTrue(sb.load_state()["synced"]["h1"]["deleted_on_seedbox"])
+        self.assertTrue(sb.load_state()["synced"]["h1"]["deleted_on_offsite"])
 
     def test_dry_only_reports_once(self):
-        cfg = self.cfg("SEEDBOX_PUBLIC_DELETE=dry")
+        cfg = self.cfg("OFFSITE_PUBLIC_DELETE=dry")
         sb.run(cfg, dry=False)
         sb.run(cfg, dry=False)
         self.assertEqual(self.deleted, [])
@@ -703,14 +703,14 @@ class PublicCleanupRun(unittest.TestCase):
 
 
 class QuotaWarning(unittest.TestCase):
-    """A Telegram warning when the seedbox nears its quota: once, again after 24 h, ✅ when back under."""
+    """A Telegram warning when the offsite box nears its quota: once, again after 24 h, ✅ when back under."""
 
     def setUp(self):
-        self.env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
-        self.saved = {k: getattr(sb, k) for k in ("telegram", "seedbox_used_pct")}
+        self.env = os.path.join(tempfile.mkdtemp(), "offsite.env")
+        self.saved = {k: getattr(sb, k) for k in ("telegram", "offsite_used_pct")}
         self.sent, self.pct = [], 95.0
         sb.telegram = lambda cfg, text: self.sent.append(text)
-        sb.seedbox_used_pct = lambda cfg, st: self.pct
+        sb.offsite_used_pct = lambda cfg, st: self.pct
         self.st = {"synced": {"h1": {"path": "/x"}}, "usage": {"used": 1_900_000_000_000, "at": time.time()},
                    "quota_warn": None}
         self.torrents = [{"hash": "h1", "size": 40_000_000_000}, {"hash": "h2", "size": 5}]
@@ -721,14 +721,14 @@ class QuotaWarning(unittest.TestCase):
 
     def cfg(self, line=""):
         with open(self.env, "w") as fh:
-            fh.write(f"SEEDBOX_QBIT_URL=x\nSEEDBOX_SSH_HOST=h\nSEEDBOX_QUOTA_GB=2000\n{line}\n")
+            fh.write(f"OFFSITE_QBIT_URL=x\nOFFSITE_SSH_HOST=h\nOFFSITE_QUOTA_GB=2000\n{line}\n")
         return sb.Config(self.env)
 
     def test_on_by_default_at_90(self):
         self.assertEqual(self.cfg().quota_warn_pct, 90.0)
-        self.assertEqual(self.cfg("SEEDBOX_QUOTA_WARN_PCT=off").quota_warn_pct, 0.0)
-        self.assertEqual(self.cfg("SEEDBOX_QUOTA_WARN_PCT=85").quota_warn_pct, 85.0)
-        self.assertEqual(self.cfg("SEEDBOX_QUOTA_WARN_PCT=lots").quota_warn_pct, 90.0)
+        self.assertEqual(self.cfg("OFFSITE_QUOTA_WARN_PCT=off").quota_warn_pct, 0.0)
+        self.assertEqual(self.cfg("OFFSITE_QUOTA_WARN_PCT=85").quota_warn_pct, 85.0)
+        self.assertEqual(self.cfg("OFFSITE_QUOTA_WARN_PCT=lots").quota_warn_pct, 90.0)
 
     def test_warns_once_with_what_is_on_the_pi(self):
         cfg = self.cfg()
@@ -737,7 +737,7 @@ class QuotaWarning(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn("95% full (1900 of 2000 GB)", self.sent[0])
         self.assertIn("1 torrent(s) there are already on the Pi (40 GB)", self.sent[0])
-        self.assertIn("SEEDBOX_DELETE_DRY_RUN=false", self.sent[0])     # PT clean-up still dry by default
+        self.assertIn("OFFSITE_DELETE_DRY_RUN=false", self.sent[0])     # PX clean-up still dry by default
 
     def test_again_after_a_day(self):
         cfg = self.cfg()
@@ -763,7 +763,7 @@ class QuotaWarning(unittest.TestCase):
         self.pct = 50.0
         sb.quota_check(self.cfg(), self.st, self.torrents, dry=False)
         self.pct = 99.0
-        sb.quota_check(self.cfg("SEEDBOX_QUOTA_WARN_PCT=off"), self.st, self.torrents, dry=False)
+        sb.quota_check(self.cfg("OFFSITE_QUOTA_WARN_PCT=off"), self.st, self.torrents, dry=False)
         sb.quota_check(self.cfg(), self.st, self.torrents, dry=True)
         self.pct = None                      # du failed
         sb.quota_check(self.cfg(), self.st, self.torrents, dry=False)
@@ -784,7 +784,7 @@ class QuotaWarning(unittest.TestCase):
 
         def boom(cfg, st):
             raise OSError("ssh missing")
-        sb.seedbox_used_pct = boom
+        sb.offsite_used_pct = boom
         self.assertEqual(sb.run(self.cfg(), dry=False), 0)
 
 
@@ -799,9 +799,9 @@ class SftpTuning(unittest.TestCase):
         sb.rclone_knows = lambda flag: True
 
     def cfg(self, *lines):
-        env = os.path.join(self.tmp, "seedbox.env")
+        env = os.path.join(self.tmp, "offsite.env")
         with open(env, "w") as fh:
-            fh.write("\n".join(("SEEDBOX_QBIT_URL=x", "SEEDBOX_TRANSFER=rclone") + lines) + "\n")
+            fh.write("\n".join(("OFFSITE_QBIT_URL=x", "OFFSITE_TRANSFER=rclone") + lines) + "\n")
         return sb.Config(env)
 
     def test_pi4_gets_big_packets_and_chacha_first(self):
@@ -820,10 +820,10 @@ class SftpTuning(unittest.TestCase):
 
     def test_settings_off_and_own_values(self):
         sb.cpu_has_aes = lambda: False
-        self.assertEqual(sb.sftp_flags(self.cfg("SEEDBOX_SFTP_CHUNK=off", "SEEDBOX_SFTP_CIPHERS=off")),
+        self.assertEqual(sb.sftp_flags(self.cfg("OFFSITE_SFTP_CHUNK=off", "OFFSITE_SFTP_CIPHERS=off")),
                          ["--sftp-idle-timeout=2m"])   # not a setting: always on when rclone knows it
-        flags = sb.sftp_flags(self.cfg("SEEDBOX_SFTP_CHUNK=128k", "SEEDBOX_SFTP_CONCURRENCY=128",
-                                       "SEEDBOX_SFTP_CIPHERS=aes256-ctr"))
+        flags = sb.sftp_flags(self.cfg("OFFSITE_SFTP_CHUNK=128k", "OFFSITE_SFTP_CONCURRENCY=128",
+                                       "OFFSITE_SFTP_CIPHERS=aes256-ctr"))
         self.assertEqual(flags, ["--sftp-chunk-size=128k", "--sftp-concurrency=128", "--sftp-ciphers=aes256-ctr",
                                  "--sftp-idle-timeout=2m"])
 
@@ -837,11 +837,11 @@ class SftpTuning(unittest.TestCase):
     def test_flags_are_in_the_rclone_command_only(self):
         sb.cpu_has_aes = lambda: False
         with unittest.mock.patch.object(sb.shutil, "which", return_value="/usr/bin/rclone"):
-            tool, cmd = sb.transfer_cmd(self.cfg(), "/home/u/done/Movie", "/storage/movies/.seedbox-incoming", "Movie")
+            tool, cmd = sb.transfer_cmd(self.cfg(), "/home/u/done/Movie", "/storage/movies/.offsite-incoming", "Movie")
         self.assertEqual(tool, "rclone")
         self.assertIn("--sftp-chunk-size=255k", cmd)
-        self.assertEqual(cmd[2:4][1], "/storage/movies/.seedbox-incoming/Movie")   # positionals unchanged
-        tool, cmd = sb.transfer_cmd(self.cfg("SEEDBOX_TRANSFER=rsync"), "/r/Movie", "/t", "Movie")
+        self.assertEqual(cmd[2:4][1], "/storage/movies/.offsite-incoming/Movie")   # positionals unchanged
+        tool, cmd = sb.transfer_cmd(self.cfg("OFFSITE_TRANSFER=rsync"), "/r/Movie", "/t", "Movie")
         self.assertFalse(any("sftp" in a for a in cmd))
 
     def test_rclone_knows_reads_help_flags_once(self):
@@ -873,9 +873,9 @@ class OneBadTorrent(unittest.TestCase):
 
     def setUp(self):
         self._dir, sb.STATE_DIR = sb.STATE_DIR, tempfile.mkdtemp()
-        self.env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        self.env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(self.env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_PUBLIC_DELETE=off\n")
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_PUBLIC_DELETE=off\n")
         self.saved = {k: getattr(sb, k) for k in ("Qbit", "copy_one", "arr_import", "rescan_libraries",
                                                     "telegram", "dest_for", "cleanup_candidates",
                                                     "on_root_drive")}
@@ -890,7 +890,7 @@ class OneBadTorrent(unittest.TestCase):
             def add_tag(s, h, t): pass
 
         sb.Qbit = Q
-        sb.dest_for = lambda cfg, t: "/storage/movies/.seedbox-radarr"
+        sb.dest_for = lambda cfg, t: "/storage/movies/.offsite-radarr"
         sb.arr_import = lambda cfg, t, p: ""
         sb.rescan_libraries = lambda: []
         sb.telegram = lambda cfg, text: self.sent.append(text)
@@ -936,13 +936,13 @@ class OneBadTorrent(unittest.TestCase):
 
 
 class Regrab(unittest.TestCase):
-    """A torrent the sync deleted from the seedbox and that's grabbed again copies to the Pi again."""
+    """A torrent the sync deleted from the offsite box and that's grabbed again copies to the Pi again."""
 
     def setUp(self):
         self._dir, sb.STATE_DIR = sb.STATE_DIR, tempfile.mkdtemp()
-        self.env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        self.env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(self.env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_PUBLIC_DELETE=off\n")
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_PUBLIC_DELETE=off\n")
         self.saved = {k: getattr(sb, k) for k in ("Qbit", "copy_one", "arr_import", "rescan_libraries",
                                                     "telegram", "dest_for", "cleanup_candidates")}
         self.copied, self.added_on = [], 0
@@ -973,7 +973,7 @@ class Regrab(unittest.TestCase):
     def state(self, deleted_at):
         with open(os.path.join(sb.STATE_DIR, "state.json"), "w") as fh:
             json.dump({"synced": {"h1": {"path": "/storage/movies/Movie", "size": 5,
-                                         "deleted_on_seedbox": deleted_at}}}, fh)
+                                         "deleted_on_offsite": deleted_at}}}, fh)
 
     def test_grabbed_again_after_delete_copies_again(self):
         deleted = time.time() - 3 * 86400
@@ -982,7 +982,7 @@ class Regrab(unittest.TestCase):
         sb.run(sb.Config(self.env), dry=False)
         self.assertEqual(self.copied, ["h1"])
         rec = sb.load_state()["synced"]["h1"]
-        self.assertNotIn("deleted_on_seedbox", rec)
+        self.assertNotIn("deleted_on_offsite", rec)
 
     def test_still_listed_from_before_the_delete_isnt_copied_again(self):
         deleted = time.time() - 60
@@ -1012,10 +1012,10 @@ class FakeMain:
 class Watch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.env = os.path.join(self.tmp, "seedbox.env")
+        self.env = os.path.join(self.tmp, "offsite.env")
         with open(self.env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_QBIT_USER=u\nSEEDBOX_QBIT_PASS=p\n"
-                     "SEEDBOX_SSH_HOST=h\nSEEDBOX_SSH_USER=u\n")
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_QBIT_USER=u\nOFFSITE_QBIT_PASS=p\n"
+                     "OFFSITE_SSH_HOST=h\nOFFSITE_SSH_USER=u\n")
         self.runs = []
         self.w = sb.Watcher(self.env, os.path.join(self.tmp, "state", "lock"), runner=self.runs.append)
 
@@ -1067,7 +1067,7 @@ class Watch(unittest.TestCase):
         self.w.step()
         self.assertEqual(len(self.runs), 2)
 
-    def test_seedbox_down_waits_longer_and_starts_over(self):
+    def test_offsite_down_waits_longer_and_starts_over(self):
         self.feed({"rid": 7, "full_update": True, "torrents": {}},
                   sb.QbitError("can't reach"), sb.QbitError("can't reach"),
                   {"rid": 1, "full_update": True, "torrents": {}})
@@ -1089,10 +1089,10 @@ class Watch(unittest.TestCase):
 
     def test_off_idles_and_new_code_reloads(self):
         with open(self.env, "a") as fh:
-            fh.write("SEEDBOX_WATCH=off\n")
+            fh.write("OFFSITE_WATCH=off\n")
         self.feed()
-        self.assertEqual(self.w.step(), 60)                          # no call to the seedbox
-        self.w.code_mtime = -1.0                                     # a deploy changed seedbox_sync.py
+        self.assertEqual(self.w.step(), 60)                          # no call to the offsite box
+        self.w.code_mtime = -1.0                                     # a deploy changed offsite_sync.py
         self.assertEqual(self.w.step(), sb.RELOAD)
 
     def test_new_settings_new_session(self):
@@ -1109,13 +1109,13 @@ class Watch(unittest.TestCase):
         self.assertTrue(cfg.watch)
         self.assertEqual(cfg.watch_sec, 15)
         with open(self.env, "a") as fh:
-            fh.write("SEEDBOX_WATCH_SEC=1\n")
-        self.assertEqual(sb.Config(self.env).watch_sec, 5)           # never hammer the seedbox
+            fh.write("OFFSITE_WATCH_SEC=1\n")
+        self.assertEqual(sb.Config(self.env).watch_sec, 5)           # never hammer the offsite box
 
 
 class EnvValue(unittest.TestCase):
     def test_values(self):
-        cases = {'"keep, pt-hunt"   # mine': "keep, pt-hunt", "'a b'": "a b", '"pa#ss"': "pa#ss",
+        cases = {'"keep, px-hunt"   # mine': "keep, px-hunt", "'a b'": "a b", '"pa#ss"': "pa#ss",
                  "plain   # note": "plain", "plain#hash": "plain#hash", "# nothing": "", '"say "hi""': 'say "hi"',
                  '""': "", "": ""}
         for raw, want in cases.items():
@@ -1123,10 +1123,10 @@ class EnvValue(unittest.TestCase):
 
     def test_read_env_and_config(self):
         with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as fh:
-            fh.write('SEEDBOX_SEED_ONLY="keep,pt-hunt"   # mine\nSEEDBOX_QBIT_PASS="p#w"\n')
+            fh.write('OFFSITE_SEED_ONLY="keep,px-hunt"   # mine\nOFFSITE_QBIT_PASS="p#w"\n')
         self.addCleanup(os.remove, fh.name)
         cfg = sb.Config(fh.name)
-        self.assertEqual(cfg.seed_only, {"keep", "pt-hunt"})
+        self.assertEqual(cfg.seed_only, {"keep", "px-hunt"})
         self.assertEqual(cfg.qbit_pass, "p#w")
 
 
@@ -1146,26 +1146,26 @@ class StatusKeepsRunsState(unittest.TestCase):
 class NumberTypo(unittest.TestCase):
     def test_typo_uses_the_default_and_is_reported(self):
         with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as fh:
-            fh.write("SEEDBOX_TL_MIN_RATIO=1,5\nSEEDBOX_QUOTA_GB=2TB\nSEEDBOX_COPY_TIMEOUT_MIN=abc\n"
-                     "SEEDBOX_TL_MAX_AGE_DAYS=45\nSEEDBOX_WATCH_SEC=x\n")
+            fh.write("OFFSITE_PX_MIN_RATIO=1,5\nOFFSITE_QUOTA_GB=2TB\nOFFSITE_COPY_TIMEOUT_MIN=abc\n"
+                     "OFFSITE_PX_MAX_AGE_DAYS=45\nOFFSITE_WATCH_SEC=x\n")
         self.addCleanup(os.remove, fh.name)
         cfg = sb.Config(fh.name)                     # before: ValueError, the sync and watcher stopped
         self.assertEqual((cfg.min_ratio, cfg.quota_gb, cfg.copy_timeout, cfg.max_age_days, cfg.watch_sec),
                          (1.0, 1000.0, 360 * 60, 45.0, 15))
         self.assertEqual(len(cfg.bad), 4)
-        self.assertTrue(any("SEEDBOX_QUOTA_GB" in b for b in cfg.bad))
+        self.assertTrue(any("OFFSITE_QUOTA_GB" in b for b in cfg.bad))
         with unittest.mock.patch.object(sb, "Qbit", side_effect=sb.QbitError("no")), \
                 unittest.mock.patch.object(sb, "ssh_run", return_value=(255, "no")), \
                 unittest.mock.patch.object(sb, "STATE_DIR", tempfile.mkdtemp()):
             rows = sb.connectivity(cfg)
-        self.assertEqual([r for r in rows if r[1] == "seedbox.env"][0][0], False)
+        self.assertEqual([r for r in rows if r[1] == "offsite.env"][0][0], False)
 
 
 class UsageCommand(unittest.TestCase):
-    """The seedbox's home can be a symlink: plain du -sb then answers 16 bytes, not the disk used."""
+    """The offsite box's home can be a symlink: plain du -sb then answers 16 bytes, not the disk used."""
 
     def _cfg(self, line=""):
-        env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(env, "w", encoding="utf-8") as fh:
             fh.write(line + "\n")
         return sb.Config(env)
@@ -1174,11 +1174,11 @@ class UsageCommand(unittest.TestCase):
         self.assertIn("du -sbD", self._cfg().usage_cmd)
 
     def test_old_default_from_the_example_is_upgraded(self):
-        cfg = self._cfg('SEEDBOX_USAGE_CMD=du -sb "$HOME" 2>/dev/null | cut -f1')
+        cfg = self._cfg('OFFSITE_USAGE_CMD=du -sb "$HOME" 2>/dev/null | cut -f1')
         self.assertEqual(cfg.usage_cmd, sb.USAGE_CMD)
 
     def test_own_command_is_kept(self):
-        self.assertEqual(self._cfg("SEEDBOX_USAGE_CMD=quota -b").usage_cmd, "quota -b")
+        self.assertEqual(self._cfg("OFFSITE_USAGE_CMD=quota -b").usage_cmd, "quota -b")
 
     def test_du_d_measures_behind_a_symlink(self):
         tmp = tempfile.mkdtemp()
@@ -1199,9 +1199,9 @@ class ShowFolders(unittest.TestCase):
     so a season pack at the top of the library was a second box for the same show."""
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.env = os.path.join(self.tmp, "seedbox.env")
+        self.env = os.path.join(self.tmp, "offsite.env")
         with open(self.env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\n")
+            fh.write("OFFSITE_QBIT_URL=x\n")
         self.lib = os.path.join(self.tmp, "storage", "shows")
         os.makedirs(self.lib)
         self._root, sb.on_root_drive = sb.on_root_drive, lambda p: False
@@ -1258,7 +1258,7 @@ class ShowFolders(unittest.TestCase):
     def test_a_run_that_stopped_before_recording_does_not_copy_twice(self):
         ok, path, _ = self._copy("Fauda.S05.1080p.WEB-DL")
         show = os.path.dirname(path)
-        self.assertIn(".seedbox-bbbbbbbb", os.listdir(path))                    # whose copy this season folder is
+        self.assertIn(".offsite-bbbbbbbb", os.listdir(path))                    # whose copy this season folder is
         calls = []
         before = sb.transfer_cmd
         sb.transfer_cmd = lambda *a: calls.append(a) or ("rsync", ["true"])
@@ -1310,10 +1310,10 @@ class ShowFolders(unittest.TestCase):
         self.assertEqual(path, os.path.join(self.lib, "Special Ops - Lioness (2023)", "Season 3"))
 
     def test_other_categories_and_off_stay_at_the_top(self):
-        ok, path, _ = self._copy("Some.Show.S01.720p", category="pt")
+        ok, path, _ = self._copy("Some.Show.S01.720p", category="px")
         self.assertEqual(path, os.path.join(self.lib, "Some.Show.S01.720p"))
         with open(self.env, "a") as fh:
-            fh.write("SEEDBOX_SHOW_FOLDERS=off\n")
+            fh.write("OFFSITE_SHOW_FOLDERS=off\n")
         cfg = sb.Config(self.env)
         self.assertEqual(cfg.show_folders, set())
         t = {"category": "sb-shows"}
@@ -1330,9 +1330,9 @@ class OnlyVideo(unittest.TestCase):
     """2026-12-25: "Dexter S02E09" was a 1 GB .exe and a 4-minute clip, and it was copied into the library."""
 
     def cfg(self, extra=""):
-        env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_SSH_HOST=h\nSEEDBOX_SSH_USER=u\n" + extra)
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_SSH_HOST=h\nOFFSITE_SSH_USER=u\n" + extra)
         return sb.Config(env)
 
     def t(self, cat="sb-shows", name="Rel"):
@@ -1343,26 +1343,26 @@ class OnlyVideo(unittest.TestCase):
 
     def test_a_program_refuses_the_whole_torrent(self):
         fake = self.f("Rel.exe", "readme/readme.mkv")
-        for cat in ("sb-shows", "tv-sonarr", "pt-movies", "bkt", "sb-audiobooks", ""):
+        for cat in ("sb-shows", "tv-sonarr", "px-movies", "bkx", "sb-audiobooks", ""):
             self.assertIn("program (Rel.exe)", sb.refusal(self.cfg(), self.t(cat), fake), cat)
 
     def test_a_program_picked_by_hand_is_copied(self):
         """The filter is for what the bot fetches by itself; the owner downloads programs too."""
         app = self.f("setup.exe", "readme.txt")
-        for cat in ("sb-other", "PT"):
+        for cat in ("sb-other", "PX"):
             self.assertEqual(sb.refusal(self.cfg(), self.t(cat), app), "")
             self.assertIsNone(sb.files_to_copy(self.cfg(), self.t(cat), app))
-        self.assertIn("program", sb.refusal(self.cfg("SEEDBOX_PROGRAMS_OK=off\n"), self.t("sb-other"), app))
+        self.assertIn("program", sb.refusal(self.cfg("OFFSITE_PROGRAMS_OK=off\n"), self.t("sb-other"), app))
         # a movie or show category stays guarded, even when listed by mistake
-        self.assertIn("program", sb.refusal(self.cfg("SEEDBOX_PROGRAMS_OK=sb-shows\n"), self.t("sb-shows"), app))
+        self.assertIn("program", sb.refusal(self.cfg("OFFSITE_PROGRAMS_OK=sb-shows\n"), self.t("sb-shows"), app))
 
-    def test_a_program_the_seedbox_skipped_still_counts(self):
+    def test_a_program_the_offsite_skipped_still_counts(self):
         fake = [{"name": "Rel/a.mkv", "size": 5, "priority": 1}, {"name": "Rel/Setup.SCR", "size": 9, "priority": 0}]
         self.assertIn("Setup.SCR", sb.refusal(self.cfg(), self.t(), fake))
 
     def test_a_show_without_video_is_refused_an_audiobook_is_not(self):
         self.assertIn("no video", sb.refusal(self.cfg(), self.t(), self.f("a.txt", "b.jpg")))
-        self.assertEqual(sb.refusal(self.cfg(), self.t("bkt"), self.f("book.m4b", "cover.jpg")), "")
+        self.assertEqual(sb.refusal(self.cfg(), self.t("bkx"), self.f("book.m4b", "cover.jpg")), "")
 
     def test_only_a_sample_is_refused_not_recorded_as_copied(self):
         """The sample is left out of the copy, so nothing would reach the Pi and it would still count as synced."""
@@ -1388,8 +1388,8 @@ class OnlyVideo(unittest.TestCase):
     def test_nothing_to_leave_out_copies_as_before(self):
         self.assertIsNone(sb.files_to_copy(self.cfg(), self.t(), self.f("a.mkv", "b.mkv")))
         self.assertIsNone(sb.files_to_copy(self.cfg(), self.t(name="e.mkv"), [{"name": "e.mkv", "size": 1}]))
-        self.assertIsNone(sb.files_to_copy(self.cfg(), self.t("bkt"), self.f("a.mp3", "b.jpg")))
-        self.assertIsNone(sb.files_to_copy(self.cfg("SEEDBOX_VIDEO_ONLY=off\n"), self.t(), self.f("a.mkv", "b.nfo")))
+        self.assertIsNone(sb.files_to_copy(self.cfg(), self.t("bkx"), self.f("a.mp3", "b.jpg")))
+        self.assertIsNone(sb.files_to_copy(self.cfg("OFFSITE_VIDEO_ONLY=off\n"), self.t(), self.f("a.mkv", "b.nfo")))
 
     def test_one_episode_never_gets_a_season_folder(self):
         """season_folder has its own list of video types; the lists here must not take its name."""
@@ -1401,7 +1401,7 @@ class OnlyVideo(unittest.TestCase):
                 self.assertEqual(sb.season_folder({"hash": "h", "name": name}, "/x", name), "")
 
     def test_the_copy_gets_the_list(self):
-        cfg = self.cfg("SEEDBOX_TRANSFER=rsync\n")
+        cfg = self.cfg("OFFSITE_TRANSFER=rsync\n")
         cmd = sb.transfer_cmd(cfg, "/d/Rel", "/in", "Rel", "/tmp/list")[1]
         self.assertEqual(cmd[-3:], ["--files-from=/tmp/list", "u@h:/d/Rel/", "/in/Rel/"])
         self.assertNotIn("--files-from", " ".join(sb.transfer_cmd(cfg, "/d/Rel", "/in", "Rel")[1]))
@@ -1422,17 +1422,17 @@ class OnlyVideo(unittest.TestCase):
                                  cleanup_candidates=lambda *a: [], public_seeding=lambda *a: [],
                                  quota_check=lambda *a: None, rescan_libraries=lambda: []):
             for _ in range(2):
-                sb.run(self.cfg("SEEDBOX_PUBLIC_DELETE=off\n"), dry=False)
+                sb.run(self.cfg("OFFSITE_PUBLIC_DELETE=off\n"), dry=False)
             self.assertEqual((stopped, copied), (["h"], []))
             told = [m for m in sent if "Not copied to the Pi" in m]
             self.assertEqual(len(told), 1)
-            self.assertIn("Set its category to pt", told[0])
+            self.assertIn("Set its category to px", told[0])
             cat[0] = "sb-other"             # the owner wants it anyway
             self.assertEqual(started, [])
-            sb.run(self.cfg("SEEDBOX_PUBLIC_DELETE=off\n"), dry=False)
+            sb.run(self.cfg("OFFSITE_PUBLIC_DELETE=off\n"), dry=False)
             self.assertEqual(sb.load_state().get("refused", {}), {})
         self.assertEqual(len(copied), 1)
-        self.assertEqual(started, ["h"])    # stopped when refused: seeds again (PrivTracker hit and run)
+        self.assertEqual(started, ["h"])    # stopped when refused: seeds again (PrivIndex hit and run)
 
 
 class FakeQueue(BaseHTTPRequestHandler):
@@ -1476,9 +1476,9 @@ class FailRefusedFakes(unittest.TestCase):
         self.addCleanup(self.srv.shutdown)
 
     def cfg(self, extra=""):
-        env = os.path.join(self.tmp, "seedbox.env")
+        env = os.path.join(self.tmp, "offsite.env")
         with open(env, "w") as fh:
-            fh.write(f"SEEDBOX_QBIT_URL=x\nSEEDBOX_ARR_APPDATA={self.tmp}/appdata\n" + extra)
+            fh.write(f"OFFSITE_QBIT_URL=x\nOFFSITE_ARR_APPDATA={self.tmp}/appdata\n" + extra)
         return sb.Config(env)
 
     def test_each_queue_row_of_the_grab_is_blocklisted_and_left_in_qbittorrent(self):
@@ -1492,7 +1492,7 @@ class FailRefusedFakes(unittest.TestCase):
 
     def test_not_theirs_or_switched_off_is_never_touched(self):
         for t, extra in (({"hash": "abc", "category": "sb-shows"}, ""),    # the bot's own grab
-                         ({"hash": "abc", "category": "tv-sonarr"}, "SEEDBOX_ARR_FAIL_FAKES=off\n")):
+                         ({"hash": "abc", "category": "tv-sonarr"}, "OFFSITE_ARR_FAIL_FAKES=off\n")):
             self.assertEqual(sb.arr_fail(self.cfg(extra), t), "")
         self.assertEqual(FakeQueue.calls, [])
 
@@ -1522,10 +1522,10 @@ class FailRefusedFakes(unittest.TestCase):
                                           dest_for=lambda cfg, t: "/x", copy_one=lambda *a: (False, "", "stop", 0),
                                           cleanup_candidates=lambda *a: [], public_seeding=lambda *a: [],
                                           quota_check=lambda *a: None, rescan_libraries=lambda: []):
-            sb.run(self.cfg("SEEDBOX_PUBLIC_DELETE=off\n"), dry=True)     # a dry run tells no one
+            sb.run(self.cfg("OFFSITE_PUBLIC_DELETE=off\n"), dry=True)     # a dry run tells no one
             self.assertEqual(failed, [])
             for _ in range(2):
-                sb.run(self.cfg("SEEDBOX_PUBLIC_DELETE=off\n"), dry=False)
+                sb.run(self.cfg("OFFSITE_PUBLIC_DELETE=off\n"), dry=False)
         self.assertEqual(failed, ["abc"])                                 # the fake, once; never the real one
         told = [m for m in sent if "Not copied" in m]
         self.assertEqual(len(told), 1)
@@ -1540,9 +1540,9 @@ class Unpack(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        env = os.path.join(self.tmp, "seedbox.env")
+        env = os.path.join(self.tmp, "offsite.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\n")
+            fh.write("OFFSITE_QBIT_URL=x\n")
         self.cfg = sb.Config(env)
         self.rel = os.path.join(self.tmp, "Show.S02E02.1080p.BluRay.x264-GRP")
         for sub in ("Sample", "Subs", "Proof"):
@@ -1644,7 +1644,7 @@ class Unpack(unittest.TestCase):
         self.assertEqual(self.cfg.unpack_timeout, 3600)
         env = os.path.join(self.tmp, "off.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_UNPACK=off\nSEEDBOX_UNPACK_TIMEOUT_MIN=5\n")
+            fh.write("OFFSITE_UNPACK=off\nOFFSITE_UNPACK_TIMEOUT_MIN=5\n")
         cfg = sb.Config(env)
         self.assertEqual((cfg.unpack, cfg.unpack_timeout), (False, 300))
 

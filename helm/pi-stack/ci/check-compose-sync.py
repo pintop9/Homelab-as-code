@@ -16,7 +16,7 @@ PROFILE_TO_ROLE = {"media": "mediaServer", "remote": "remote", "downloader": "do
                    "vpn": "vpn", "dns": "dns", "hermes": "aiMemory",
                    "watchsync": "watchSync"}
 # Monitoring is Docker-specific (it reads Docker's API); a cluster uses kube-prometheus-stack.
-NOT_IN_CHART = {"victoriametrics", "grafana", "node-exporter", "docker-stats", "socket-proxy-ro", "ci-runners", "seedbox-exporter",
+NOT_IN_CHART = {"victoriametrics", "grafana", "node-exporter", "docker-stats", "socket-proxy-ro", "ci-runners", "offsite-exporter",
                 "uplink-exporter", "status-page"}
 # compose paths the chart replaces on purpose (relative to the repo → emptyDir / ConfigMap)
 RELATIVE_OK = {("gluetun", "/gluetun"), ("qbittorrent", "/custom-cont-init.d"), ("sonarr", "/custom-cont-init.d"),

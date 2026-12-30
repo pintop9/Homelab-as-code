@@ -87,7 +87,7 @@ class ProbeListTests(unittest.TestCase):
 
     def test_only_apps_whose_container_exists(self):
         with _env():
-            probes = av.build_probes({"sonarr", "pihole"}, set(), seedbox={})
+            probes = av.build_probes({"sonarr", "pihole"}, set(), offsite={})
         names = self.names(probes)
         self.assertIn(("pi", "Sonarr"), names)
         self.assertIn(("pi", "Pi-hole (DNS)"), names)
@@ -98,28 +98,28 @@ class ProbeListTests(unittest.TestCase):
 
     def test_a_set_url_is_checked_even_without_its_container(self):
         with _env(PLEX_URL="http://10.0.0.5:32400/"):
-            probes = av.build_probes(set(), set(), seedbox={})
+            probes = av.build_probes(set(), set(), offsite={})
         self.assertIn({"group": "pi", "name": "Plex", "kind": "http", "target": "http://10.0.0.5:32400"},
                       probes)
 
     def test_skipped_app_is_not_probed(self):
         with _env():
-            probes = av.build_probes({"plex"}, {"plex"}, seedbox={})
+            probes = av.build_probes({"plex"}, {"plex"}, offsite={})
         self.assertNotIn(("pi", "Plex"), self.names(probes))
 
-    def test_pc_seedbox_and_internet(self):
+    def test_pc_offsite_and_internet(self):
         with _env(HERMES_URL="http://10.0.0.2:8083", MEDIA_HOST="gsbot-media",
                   JACKETT_API_KEY="k" * 32, TMDB_API_KEY="t" * 32, ANTHROPIC_API_KEY="a" * 32):
-            probes = av.build_probes(set(), set(), seedbox={
-                "SEEDBOX_SSH_HOST": "box.seedbox.example.com", "SEEDBOX_SSH_PORT": "2222",
-                "SEEDBOX_QBIT_URL": "https://u.box.seedbox.example.com/qbittorrent/"})
+            probes = av.build_probes(set(), set(), offsite={
+                "OFFSITE_SSH_HOST": "box.offsite.example.com", "OFFSITE_SSH_PORT": "2222",
+                "OFFSITE_QBIT_URL": "https://u.box.offsite.example.com/qbittorrent/"})
         by = {p["name"]: p for p in probes}
         self.assertEqual(by["Hermes status"]["target"], "http://10.0.0.2:8084")
         self.assertEqual(by["Ollama (local AI)"]["target"], "http://10.0.0.2:11434")
         self.assertEqual(by["Media PC (SSH)"]["kind"], "ssh_alias")
-        self.assertEqual(by["Seedbox (SSH)"]["target"], ("box.seedbox.example.com", 2222))
-        self.assertEqual(by["Seedbox qBittorrent"]["target"], "https://u.box.seedbox.example.com/qbittorrent")
-        for name in ("PrivTracker (site)", "TMDb", "Anthropic"):
+        self.assertEqual(by["Offsite box (SSH)"]["target"], ("box.offsite.example.com", 2222))
+        self.assertEqual(by["Offsite box qBittorrent"]["target"], "https://u.box.offsite.example.com/qbittorrent")
+        for name in ("PrivIndex (site)", "TMDb", "Anthropic"):
             self.assertEqual(by[name]["group"], "internet")
         # no key, token or password ever goes into a target
         for p in probes:
@@ -127,21 +127,21 @@ class ProbeListTests(unittest.TestCase):
 
     def test_hermes_status_off(self):
         with _env(HERMES_URL="http://10.0.0.2:8083", HERMES_STATUS_URL="off"):
-            names = [p["name"] for p in av.build_probes(set(), set(), seedbox={})]
+            names = [p["name"] for p in av.build_probes(set(), set(), offsite={})]
         self.assertIn("Hermes", names)
         self.assertNotIn("Hermes status", names)
 
-    def test_seedbox_settings_reads_no_secret(self):
+    def test_offsite_settings_reads_no_secret(self):
         with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
-            f.write('SEEDBOX_QBIT_URL="https://u.box/qb"  # its web UI\nSEEDBOX_QBIT_PASS=hunter2\n'
-                    "SEEDBOX_SSH_HOST='box.seedbox.example.com'   # the server\nSEEDBOX_SSH_PORT=\n")
+            f.write('OFFSITE_QBIT_URL="https://u.box/qb"  # its web UI\nOFFSITE_QBIT_PASS=hunter2\n'
+                    "OFFSITE_SSH_HOST='box.offsite.example.com'   # the server\nOFFSITE_SSH_PORT=\n")
         try:
-            got = av.seedbox_settings(f.name)
+            got = av.offsite_settings(f.name)
         finally:
             os.unlink(f.name)
-        self.assertEqual(got, {"SEEDBOX_QBIT_URL": "https://u.box/qb", "SEEDBOX_SSH_HOST": "box.seedbox.example.com",
-                               "SEEDBOX_SSH_PORT": ""})
-        self.assertEqual(av.seedbox_settings("/nonexistent/seedbox.env"), {})
+        self.assertEqual(got, {"OFFSITE_QBIT_URL": "https://u.box/qb", "OFFSITE_SSH_HOST": "box.offsite.example.com",
+                               "OFFSITE_SSH_PORT": ""})
+        self.assertEqual(av.offsite_settings("/nonexistent/offsite.env"), {})
 
 
 # The Pi's CI runner may only reach 127.0.0.1 on TCP ports 47800-47899
@@ -250,7 +250,7 @@ class LiveProbeTests(unittest.TestCase):
         # the internet ones are answered here, so the test never goes online
         fake = lambda url, t: ("up", "", 5) if url.startswith("https://") else real(url, t)  # noqa: E731
         with _env(SONARR_URL=f"http://127.0.0.1:{self.port}", AVAIL_TIMEOUT="2"), \
-                mock.patch.object(av, "seedbox_settings", return_value={}), \
+                mock.patch.object(av, "offsite_settings", return_value={}), \
                 mock.patch.object(av, "http_probe", side_effect=fake):
             results, _ = av.check_all(cs)
         names = {(r["group"], r["name"]): r["state"] for r in results}
@@ -265,7 +265,7 @@ class RenderTests(unittest.TestCase):
         {"group": "docker", "name": "qbittorrent", "state": "paused", "detail": "paused", "ms": None},
         {"group": "pi", "name": "Plex", "state": "down", "detail": "refused (not running?)", "ms": None},
         {"group": "pi", "name": "Sonarr", "state": "up", "detail": "", "ms": 12},
-        {"group": "seedbox", "name": "Seedbox (SSH)", "state": "warn", "detail": "port open, but no SSH greeting",
+        {"group": "offsite", "name": "Offsite box (SSH)", "state": "warn", "detail": "port open, but no SSH greeting",
          "ms": 40},
         {"group": "internet", "name": "Telegram", "state": "up", "detail": "", "ms": 80},
     ]
@@ -275,13 +275,13 @@ class RenderTests(unittest.TestCase):
         lines = text.splitlines()
         self.assertIn("🟢 3 up · ⏸ 1 paused · 🟠 1 need a look · 🔴 1 down", lines[0])
         self.assertIn("Plex", lines[1])
-        self.assertIn("Seedbox (SSH)", lines[2])
+        self.assertIn("Offsite box (SSH)", lines[2])
         self.assertIn("qbittorrent", lines[3])
         self.assertNotIn("Telegram", text)
 
     def test_full_has_every_group_and_the_left_out_line(self):
         text = av.render_full(self.RESULTS, ["kometa"], when="21:10")
-        for part in ("🐳 Docker", "🏠 On the Pi", "📦 Seedbox", "🌍 Internet", "Sonarr <i>12 ms</i>",
+        for part in ("🐳 Docker", "🏠 On the Pi", "📦 Offsite box", "🌍 Internet", "Sonarr <i>12 ms</i>",
                      "🔴 <b>Plex</b>: refused (not running?)", "kometa", "checked 21:10"):
             self.assertIn(part, text)
         self.assertNotIn("🖥 PC", text)

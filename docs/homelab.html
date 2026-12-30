@@ -59,7 +59,7 @@ footer{border-top:1px solid var(--line);margin-top:32px;padding-top:14px}
 <article class="panel"><span class="tag">Home LAN · 192.168.1.3</span><h3>Raspberry Pi</h3><p>The always-on media server. It mounts the media disks, runs Docker Compose, and hosts the Telegram bot and Hermes’s shared database.</p><button type="button" data-host="Pi">Explore Pi services</button></article>
 <article class="panel"><span class="tag">Home LAN · 192.168.1.2</span><h3>Gaming PC</h3><p>The GPU machine. Ollama serves the models and minikube runs Hermes. Pop!_OS runs the cluster directly. On Windows the cluster runs in WSL and reaches Ollama through a relay.</p><button type="button" data-host="PC">Explore PC services</button></article>
 <article class="panel cloudflare"><span class="tag">Internet edge</span><h3>Cloudflare</h3><p>The repo documents a Jellyfin hostname routed through a tunnel the Pi opens outbound. The home router needs no inbound port forward for this route.</p><button type="button" data-route="Cloudflare Tunnel">Trace the tunnel</button></article>
-<article class="panel"><span class="tag">Hosted services</span><h3>Seedbox, GitHub and APIs</h3><p>The seedbox downloads and seeds off-site. GitHub supplies deployment configuration. Telegram and the AI providers connect users and agent commands to the homelab.</p><button type="button" data-host="External">Explore external services</button></article>
+<article class="panel"><span class="tag">Hosted services</span><h3>Offsite box, GitHub and APIs</h3><p>The offsite box downloads and seeds off-site. GitHub supplies deployment configuration. Telegram and the AI providers connect users and agent commands to the homelab.</p><button type="button" data-host="External">Explore external services</button></article>
 </div>
 </section>
 
@@ -104,9 +104,9 @@ const paths = {
     "Sonarr and Radarr manage the TV and movie libraries. The download client shares Gluetun’s network so its internet traffic follows the VPN.",
     ["Sonarr / Radarr · Pi", "Find and queue media"], ["qBittorrent · Pi", "Download client on port 8080"], ["Gluetun · Pi", "VPN network for peer traffic"], ["Media disks · Pi", "Completed files imported by Sonarr or Radarr"]
   ],
-  "Seedbox sync": [
+  "Offsite box sync": [
     "The Pi pulls selected completed files and places them into the appropriate destination after transfer. The hosted client continues seeding.",
-    ["Trackers", "BookTracker and PrivTracker"], ["Hosted seedbox", "Downloads and seeds"], ["Seedbox sync · Pi", "Timer and SSH transfer"], ["Pi storage", "Category determines destination"]
+    ["Indexers", "BookIndex and PrivIndex"], ["Hosted offsite box", "Downloads and seeds"], ["Offsite box sync · Pi", "Timer and SSH transfer"], ["Pi storage", "Category determines destination"]
   ],
   "Deploy changes": [
     "The Pi deploy script and the PC’s Argo CD watch the same repo. Hermes runs on whichever OS is booted.",
@@ -138,7 +138,7 @@ const catalog = [
   ["Pi","kagent-db",":5432 · hermes profile","Postgres with pgvector for shared Hermes sessions and tasks. Long-term recall also needs agent memory configuration."],
   ["Pi","gsbot","systemd · Telegram","Handles downloads, alerts, diagnostics and commands such as /ai, /hermes, /claude and /codex."],
   ["Pi","Storage and Samba","Mounted disks · local file shares","Media services read the mounted library. Mergerfs combines storage branches and Samba shares files on the LAN."],
-  ["Pi","Seedbox sync","systemd timer","Pulls selected completed items from the hosted seedbox and verifies copies."],
+  ["Pi","Offsite box sync","systemd timer","Pulls selected completed items from the hosted offsite box and verifies copies."],
   ["Pi","Deployment and maintenance","Shell scripts","The deploy script polls GitHub, while provisioning and weekly maintenance handle the Pi’s base setup."],
   ["PC","Ollama",":11434 · GPU","Serves local models to the Pi bot and kagent. Windows runs Ollama outside WSL."],
   ["PC","minikube","Kubernetes","Runs the kagent and Hermes tool workloads."],
@@ -146,7 +146,7 @@ const catalog = [
   ["PC","MCP tool servers","minikube","Hermes uses the SSH tool server to inspect the Pi, Playwright to read interfaces, and GitHub MCP for repo queries when configured."],
   ["PC","Argo CD","GitOps","Syncs Hermes manifests from the repo’s main branch to the cluster."],
   ["External","Cloudflare","DNS and Tunnel edge","The repo’s tunnel setup carries Jellyfin requests through the connector on the Pi."],
-  ["External","Hosted seedbox","Remote qBittorrent","Downloads and seeds selected private tracker items off-site."],
+  ["External","Hosted offsite box","Remote qBittorrent","Downloads and seeds selected private indexer items off-site."],
   ["External","GitHub","your-github-user/homelab-as-code","Hosts the repo and automation that builds the Hermes SSH MCP image."],
   ["External","Telegram","Bot API","Carries commands, alerts and approval buttons between you and gsbot."],
   ["External","Anthropic and OpenAI","Cloud AI","Claude Code and Codex run as clients on the Pi. Model requests go to their providers."]

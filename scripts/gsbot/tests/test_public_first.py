@@ -1,5 +1,5 @@
-"""Public trackers first: /dl's 🔐 PrivTracker only button, followed shows that fall back to
-PrivTracker only when no public release is found, and Sonarr indexer priorities."""
+"""Public trackers first: /dl's 🔐 PrivIndex only button, followed shows that fall back to
+PrivIndex only when no public release is found, and Sonarr indexer priorities."""
 import asyncio
 import unittest
 from types import SimpleNamespace
@@ -9,10 +9,10 @@ import arr_watchlist as aw
 import torrent2 as t
 import watchlist as wl
 
-PT = {"title": "Show.S01E01.1080p.WEB.H264", "size": 10, "seeders": 90, "peers": 3, "magnet": "",
-      "link": "http://jackett/dl/privtracker/x", "tracker": "PrivTracker", "tracker_id": "privtracker",
+PX = {"title": "Show.S01E01.1080p.WEB.H264", "size": 10, "seeders": 90, "peers": 3, "magnet": "",
+      "link": "http://jackett/dl/privindex/x", "tracker": "PrivIndex", "tracker_id": "privindex",
       "private": True, "published": 0}
-PUB = dict(PT, title="Show.S01E01.1080p.x265", seeders=12, tracker="1337x", tracker_id="1337x", private=False)
+PUB = dict(PX, title="Show.S01E01.1080p.x265", seeders=12, tracker="1337x", tracker_id="1337x", private=False)
 PUB4K = dict(PUB, title="Show.S01E01.2160p.x265", seeders=50)
 
 
@@ -24,36 +24,36 @@ def buttons(kb):
     return [(b.text, b.callback_data) for row in kb.inline_keyboard for b in row]
 
 
-class PrivTrackerOnly(unittest.TestCase):
+class PrivIndexOnly(unittest.TestCase):
     def test_button_only_when_the_list_mixes_trackers(self):
-        _, kb = t._build_results_view("tg", entry([PT, PUB]))
-        self.assertIn(("🔐 PrivTracker only (1)", "dl:S:tg:pt"), buttons(kb))
-        for only in ([PT], [PUB]):
+        _, kb = t._build_results_view("tg", entry([PX, PUB]))
+        self.assertIn(("🔐 PrivIndex only (1)", "dl:S:tg:px"), buttons(kb))
+        for only in ([PX], [PUB]):
             _, kb = t._build_results_view("tg", entry(only))
             self.assertFalse([b for b in buttons(kb) if b[1].startswith("dl:S:")])
 
-    def test_filter_shows_privtracker_and_can_go_back(self):
-        e = entry([PUB, PT, PUB4K])
-        e["src"] = "pt"
+    def test_filter_shows_privindex_and_can_go_back(self):
+        e = entry([PUB, PX, PUB4K])
+        e["src"] = "px"
         self.assertEqual(t._view_order(e), [1])
         text, kb = t._build_results_view("tg", e)
-        self.assertIn("PrivTracker only", text)
+        self.assertIn("PrivIndex only", text)
         self.assertNotIn("1337x", text)
         self.assertIn(("🌐 All trackers (3)", "dl:S:tg:all"), buttons(kb))
 
     def test_public_results_are_counted(self):
-        with mock.patch.object(t, "seedbox_adds_on", return_value=True):
-            text, _ = t._build_results_view("tg", entry([PT, PUB, PUB4K]))
+        with mock.patch.object(t, "offsite_adds_on", return_value=True):
+            text, _ = t._build_results_view("tg", entry([PX, PUB, PUB4K]))
         self.assertIn("🌐 <b>2</b> public", text)
-        self.assertIn("removed from the seedbox", text)
+        self.assertIn("removed from the offsite box", text)
 
     def test_tap_switches_the_view(self):
-        e = entry([PT, PUB])
+        e = entry([PX, PUB])
         edits = []
 
         async def safe_edit(q, text, **kw):
             edits.append(text)
-        query = SimpleNamespace(data="dl:S:tg:pt", message=SimpleNamespace())
+        query = SimpleNamespace(data="dl:S:tg:px", message=SimpleNamespace())
         upd = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=0))
         ctx = SimpleNamespace(user_data={t.PENDING_KEY: {"tg": e}}, bot=SimpleNamespace())
 
@@ -61,7 +61,7 @@ class PrivTrackerOnly(unittest.TestCase):
             return None
         with mock.patch.object(t, "_safe_edit", safe_edit), mock.patch.object(t, "_safe_answer", nothing):
             asyncio.run(t.on_dl_callback(upd, ctx))
-            self.assertEqual(e["src"], "pt")
+            self.assertEqual(e["src"], "px")
             query.data = "dl:S:tg:all"
             asyncio.run(t.on_dl_callback(upd, ctx))
         self.assertEqual(e["src"], "")
@@ -69,18 +69,18 @@ class PrivTrackerOnly(unittest.TestCase):
 
 
 class FollowedShows(unittest.TestCase):
-    def test_public_first_then_privtracker(self):
-        got = wl.rank_for_follow([PT, PUB4K, PUB], "1080p")
-        self.assertEqual([r["tracker"] for r in got], ["1337x", "PrivTracker", "1337x"])
+    def test_public_first_then_privindex(self):
+        got = wl.rank_for_follow([PX, PUB4K, PUB], "1080p")
+        self.assertEqual([r["tracker"] for r in got], ["1337x", "PrivIndex", "1337x"])
         self.assertEqual(got[0]["title"], PUB["title"])
-        self.assertEqual(wl.rank_for_follow([PT, PUB4K], "1080p")[0]["tracker"], "PrivTracker")
+        self.assertEqual(wl.rank_for_follow([PX, PUB4K], "1080p")[0]["tracker"], "PrivIndex")
 
     def test_any_quality_still_public_first(self):
-        self.assertEqual(wl.rank_for_follow([PT, PUB], "any")[0]["tracker"], "1337x")
+        self.assertEqual(wl.rank_for_follow([PX, PUB], "any")[0]["tracker"], "1337x")
 
     def test_off_is_just_seeders(self):
         with mock.patch.object(wl, "PREFER_PUBLIC", False):
-            self.assertEqual(wl.rank_for_follow([PUB, PT], "1080p")[0]["tracker"], "PrivTracker")
+            self.assertEqual(wl.rank_for_follow([PUB, PX], "1080p")[0]["tracker"], "PrivIndex")
 
 
 def ix(iid, prio=25, ix_id=1):
@@ -96,7 +96,7 @@ class SonarrPriorities(unittest.TestCase):
         self.assertEqual(aw.prefer_public_apps(aw.PREFER_PUBLIC_RAW), ["sonarr", "radarr"])
 
     def test_wanted_priority(self):
-        self.assertEqual(aw.wanted_priority(ix("privtracker"), set()), aw.PRIVATE_PRIORITY)
+        self.assertEqual(aw.wanted_priority(ix("privindex"), set()), aw.PRIVATE_PRIORITY)
         self.assertEqual(aw.wanted_priority(ix("iptorrents"), {"iptorrents"}), aw.PRIVATE_PRIORITY)
         self.assertEqual(aw.wanted_priority(ix("1337x"), set()), aw.PUBLIC_PRIORITY)
         self.assertIsNone(aw.wanted_priority(ix("all"), set()))          # mixes both kinds
@@ -109,11 +109,11 @@ class SonarrPriorities(unittest.TestCase):
         def call(app, path, method="GET", body=None, timeout=30):
             calls.append((method, path, body and body.get("priority")))
             if method == "GET":
-                return [ix("privtracker", 25, 1), ix("1337x", aw.PUBLIC_PRIORITY, 2), ix("all", 25, 3)]
+                return [ix("privindex", 25, 1), ix("1337x", aw.PUBLIC_PRIORITY, 2), ix("all", 25, 3)]
         with mock.patch.object(aw, "call", call), \
-                mock.patch.object(t, "refresh_configured_indexers", return_value={"privtracker", "1337x"}):
+                mock.patch.object(t, "refresh_configured_indexers", return_value={"privindex", "1337x"}):
             changed = aw.prefer_public("sonarr")
-        self.assertEqual(changed, [f"privtracker: 25 → {aw.PRIVATE_PRIORITY}"])
+        self.assertEqual(changed, [f"privindex: 25 → {aw.PRIVATE_PRIORITY}"])
         self.assertEqual(calls[1], ("PUT", "/api/v3/indexer/1?forceSave=true", aw.PRIVATE_PRIORITY))
         self.assertEqual(len(calls), 2)
 

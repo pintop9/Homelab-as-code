@@ -1822,7 +1822,7 @@ WRITE_FLAGS = {
     "file": ("-C", "--compile"),
 }
 # Names a glob or a quoted word could still reach: a glob like .e* or sha*ow is checked against these.
-SECRET_NAMES = (".env", "vpn.env", "tunnel.env", "watchsync.env", "seedbox.env", "config.yml", "shadow",
+SECRET_NAMES = (".env", "vpn.env", "tunnel.env", "watchsync.env", "offsite.env", "config.yml", "shadow",
                 "id_ed25519", "id_rsa", "key.pem", "environ", "secrets", "known_hosts", "config.xml",
                 "qBittorrent.conf", "pihole.toml", "setupVars.conf", ".htpasswd", "credentials")
 GLOB_CHARS = set("*?[")
@@ -2032,7 +2032,7 @@ def _glob_hits(path: str, targets: list) -> bool:
 _LOGIN_PLACES = [f"{HOME_DIR}/{f}" for f in (
     ".config/gh/hosts.yml", ".codex/auth.json", ".claude/.credentials.json", ".ssh/id_ed25519")] + [
     f"{REPO_DIR}/{f}" for f in (
-        ".git/config", "scripts/gsbot/.env", "scripts/seedbox/seedbox.env", "qbittorrent/vpn.env", "cloudflared/tunnel.env",
+        ".git/config", "scripts/gsbot/.env", "scripts/offsite/offsite.env", "qbittorrent/vpn.env", "cloudflared/tunnel.env",
         "watchsync/watchsync.env", "kagentdb/db.env", "whatsapp-bot/.env", "picc/pihole.env", "config/kometa/config.yml")] + [
     "/mnt/HDD/appdata/sonarr/config/config.xml", "/mnt/Giant/appdata/kagent-db", "/qbittorrent/appdata/qBittorrent/qBittorrent.conf",
     "/etc/gsbot.conf", "/etc/shadow", "/proc/self/environ", "/root/.ssh/id_ed25519", "/home/*/.ssh/id_ed25519"]

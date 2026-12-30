@@ -147,7 +147,7 @@ Overview, Containers, Services, Scheduled, Listeners, Pi-hole and Storage: what 
 - **Containers:** every container from `docker ps -a`, grouped by the `pi.group` label, with CPU,
   memory, published ports, and the last log lines of the selected one. Problems sort to the top.
 - **Services:** systemd services. By default it shows yours (unit files in `/etc/systemd/system`, like
-  `gsbot`, `pi-github-webhook`, `seedbox-sync`), failed ones, and the ones the stack depends on (Docker,
+  `gsbot`, `pi-github-webhook`, `offsite-sync`), failed ones, and the ones the stack depends on (Docker,
   SSH, cron, networking). `a` shows all of them.
 - **Scheduled:** systemd timers (with plain-English schedules, next and last run) and cron jobs from
   your crontab, root's crontab, `/etc/crontab`, `/etc/cron.d` and `/etc/cron.{hourly,daily,…}`.

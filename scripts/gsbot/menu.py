@@ -51,14 +51,14 @@ SECTIONS = [
         ("disc", "🧭 Discover",       "discover", "", None, "new and trending titles by genre, auto-download"),
         ("ton",  "🍿 Something to watch", "tonight", "", None, "pick a vibe, get highly rated picks"),
         ("pwl",  "📌 Plex watchlist", "plexwl", "", None, "your Plex watchlist downloads itself"),
-        ("dls",  "📥 Downloads",      "downloads", "", None, "Pi + seedbox downloads, Sonarr/Radarr grabs"),
-        ("upl",  "📤 Seedbox copies", "uploads", "", None, "what's coming from the seedbox, per file, live"),
+        ("dls",  "📥 Downloads",      "downloads", "", None, "Pi + offsite box downloads, Sonarr/Radarr grabs"),
+        ("upl",  "📤 Offsite box copies", "uploads", "", None, "what's coming from the offsite box, per file, live"),
         ("ren",  "✏️ Rename",         "rename", "", None, "episode naming, auto-rename"),
-        ("trk",  "🔐 Trackers",       "trackers", "", None, "private tracker logins"),
-        ("fl",   "🆓 PT freeleech",   "freeleech", "", None, "PrivTracker freeleech: no ratio hit"),
-        ("hnt",  "🏹 Freeleech hunt", "hunt", "", None, "popular PT freeleech to seed: free upload"),
-        ("rto",  "📊 Tracker ratio",  "ratio", "", None, "your private tracker ratio: account + seedbox"),
-        ("trt",  "🧪 Test search",    "trtest", "", None, "check Jackett, qBittorrent, seedbox"),
+        ("trk",  "🔐 Trackers",       "trackers", "", None, "private indexer logins"),
+        ("fl",   "🆓 PX freeleech",   "freeleech", "", None, "PrivIndex freeleech: no ratio hit"),
+        ("hnt",  "🏹 Freeleech hunt", "hunt", "", None, "popular PX freeleech to seed: free upload"),
+        ("rto",  "📊 Tracker ratio",  "ratio", "", None, "your private indexer ratio: account + offsite box"),
+        ("trt",  "🧪 Test search",    "trtest", "", None, "check Jackett, qBittorrent, offsite box"),
     ]),
     ("tv", "📺 Watch", [
         ("wl",   "🔭 Followed shows", "watchlist", "", None, "shows you follow"),
@@ -70,7 +70,7 @@ SECTIONS = [
         ("wsy",  "🔁 Sync watched",   "watchsync", "", None, "copy watched + resume points Plex ⇄ Jellyfin now"),
         ("lsrt", "📂 Library sort",   "librarysort", "", None, "downloads from outside the bot into Plex/Jellyfin"),
         ("brk",  "🩹 Broken files",   "brokenfiles", "", None, "videos Plex/Jellyfin can't read"),
-        ("cln",  "🧹 Clean-up",       "clean", "", None, "duplicates, junk, public seedbox torrents"),
+        ("cln",  "🧹 Clean-up",       "clean", "", None, "duplicates, junk, public offsite box torrents"),
         ("avp",  "🎯 My system",      "avprofile", "", None, "your TV + sound system"),
         ("avs",  "🎛 AV setup (AI)",  "avsetup", "", None, "AI interview about your gear"),
     ]),
@@ -80,7 +80,7 @@ SECTIONS = [
         ("dns",  "🧱 Pi-hole (DNS)",  "dns", "", None, "Pi-hole: answers, blocking on, lists fresh"),
         ("spd",  "📶 Speed test",     "speedtest", "", None, "internet speed, straight and through the VPN"),
         ("spdd", "📱 Device speed test", "speedtest", "device", None, None),
-        ("spds", "☁️ Seedbox speed test", "speedtest", "seedbox", None, None),
+        ("spds", "☁️ Offsite box speed test", "speedtest", "offsite", None, None),
     ]),
     ("pi", "🍓 Pi health", [
         ("sts",  "📡 Status",         "status", "", None, "snapshot: drives, temperatures, is every service up"),
@@ -152,25 +152,25 @@ BOTTOM_ACTIONS = {"🏠 menu": None, "🔍 download": "dl", "📥 downloads": "d
                   "📡 status": "sts", "🛡 vpn": "vpn", "🩺 diagnose": "diag"}
 
 
-# Seedbox only (no qBittorrent on the Pi): these two work through one, so their buttons go, and
+# Offsite box only (no qBittorrent on the Pi): these two work through one, so their buttons go, and
 # these "/" list descriptions stop naming it.
-SEEDBOX_ONLY_HIDDEN = {"ren", "lsrt"}
-SEEDBOX_ONLY_DESC = {"dls": "seedbox downloads, Sonarr/Radarr grabs", "trt": "check Jackett, seedbox",
+OFFSITE_ONLY_HIDDEN = {"ren", "lsrt"}
+OFFSITE_ONLY_DESC = {"dls": "offsite box downloads, Sonarr/Radarr grabs", "trt": "check Jackett, offsite box",
                      "str": "who watches Plex/Jellyfin, how, upload used",
                      "vpn": "VPN for searches: status, country, reconnect"}
 
 
-def _seedbox_only() -> bool:
+def _offsite_only() -> bool:
     try:
         import torrent2
-        return torrent2.seedbox_only()
+        return torrent2.offsite_only()
     except Exception:  # noqa: BLE001
         return False
 
 
 def _shown(item_id: str) -> bool:
     """False for a button whose feature is switched off in 🎛 Features."""
-    if item_id in SEEDBOX_ONLY_HIDDEN and _seedbox_only():
+    if item_id in OFFSITE_ONLY_HIDDEN and _offsite_only():
         return False
     return not features.is_hidden(item_id)
 
@@ -386,7 +386,7 @@ async def on_any_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 # =============================================================
 def bot_commands() -> list[BotCommand]:
     seen, out = set(), [BotCommand("menu", "every command as a button")]
-    only = SEEDBOX_ONLY_DESC if _seedbox_only() else {}
+    only = OFFSITE_ONLY_DESC if _offsite_only() else {}
     for item_id, _, cmd, preset, _, desc in ALL_ITEMS:
         if cmd and desc and cmd not in seen and not preset and _shown(item_id):
             seen.add(cmd)

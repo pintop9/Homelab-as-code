@@ -212,20 +212,20 @@ HELP_TEXT = (
     "<i>Every command is also a button: /menu. Tap a section to open it.</i>\n\n"
     "<b>⬇️ Get media</b>\n"
     "<blockquote expandable>"
-    "/dl &lt;name&gt; — search and download; for a show, pick a season. 🔐 marks private tracker results\n"
+    "/dl &lt;name&gt; — search and download; for a show, pick a season. 🔐 marks private indexer results\n"
     "/ab &lt;title&gt; — audiobook\n"
     "/magnet &lt;link&gt; — add a magnet (or just paste the link)\n"
     "/discover — new and trending titles you don't have, by genre\n"
     "/tonight — pick a vibe, get well-rated picks\n"
     "/plexwl — your Plex watchlist downloads itself\n"
-    "/downloads — Pi and seedbox downloads, Sonarr/Radarr grabs\n"
-    "/uploads — what's being copied from the seedbox right now, per file, live\n"
+    "/downloads — Pi and offsite box downloads, Sonarr/Radarr grabs\n"
+    "/uploads — what's being copied from the offsite box right now, per file, live\n"
     "/rename — episode naming and auto-rename\n"
-    "/trackers — private tracker logins\n"
-    "/freeleech [name] — PrivTracker freeleech (downloads don't count against your ratio)\n"
-    "/hunt — popular PrivTracker freeleech to seed on the seedbox: free upload for your ratio\n"
-    "/ratio — your private tracker ratio: the account's (from the tracker) and the seedbox's share\n"
-    "/trtest — check Jackett, qBittorrent and the seedbox"
+    "/trackers — private indexer logins\n"
+    "/freeleech [name] — PrivIndex freeleech (downloads don't count against your ratio)\n"
+    "/hunt — popular PrivIndex freeleech to seed on the offsite box: free upload for your ratio\n"
+    "/ratio — your private indexer ratio: the account's (from the tracker) and the offsite box's share\n"
+    "/trtest — check Jackett, qBittorrent and the offsite box"
     "</blockquote>\n"
     "<b>📺 Watch</b>\n"
     "<blockquote expandable>"
@@ -235,19 +235,19 @@ HELP_TEXT = (
     "/watchsync — copy watched + resume points between Plex and Jellyfin now\n"
     "/librarysort — puts downloads from outside the bot into Movies/Shows\n"
     "/brokenfiles — videos Plex and Jellyfin can't read\n"
-    "/clean — duplicate videos, junk files, public seedbox torrents, PrivTracker stats\n"
+    "/clean — duplicate videos, junk files, public offsite box torrents, PrivIndex stats\n"
     "/avprofile — your TV + sound system · /avsetup — set it up with AI"
     "</blockquote>\n"
     "<b>🛡 VPN &amp; network</b>\n"
     "<blockquote expandable>"
     "/vpn — VPN status, reconnect · /vpn &lt;country&gt; to switch\n"
     "/dns — is Pi-hole answering and blocking?\n"
-    "/speedtest — home line and VPN · device: phone/TV · seedbox: number link"
+    "/speedtest — home line and VPN · device: phone/TV · offsite box: number link"
     "</blockquote>\n"
     "<b>🍓 Pi health</b>\n"
     "<blockquote expandable>"
     "/status — the Pi, and is every service it uses up · /docker — every container: log, errors, restart (/logs too) · /diag\n"
-    "/services — every service checked now: containers, apps, PC, seedbox, internet\n"
+    "/services — every service checked now: containers, apps, PC, offsite box, internet\n"
     "/mounts · /temps · /top — typed only: Status already shows the first two\n"
     "/fix — errors, log, update, retry a deploy, restart, rollback · /fix &lt;what broke&gt; files a bug\n"
     "/whatsnew — what the last update brought\n"
@@ -256,7 +256,7 @@ HELP_TEXT = (
     "/ghr — your self-hosted GitHub runners: online, last run, failed step log\n"
     "/uplink — router, internet, tunnel: state now, past incidents\n"
     "/whatsapp — the WhatsApp bot: connected?, restarts, restart, logs\n"
-    "/features — switch parts of the bot (seedbox, PrivTracker, Hermes…) and CI settings on or off, pause CI on a machine\n"
+    "/features — switch parts of the bot (offsite box, PrivIndex, Hermes…) and CI settings on or off, pause CI on a machine\n"
     "/steps — sudo steps on the Pi that a merge needs: run each with one tap"
     "</blockquote>\n"
     "<b>🤖 Local AI &amp; Hermes</b>\n"
@@ -1373,13 +1373,13 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if target:
         await send_help(target)
 
-# Seedbox only (torrent.seedbox_only): the lines of HELP_TEXT that speak of a qBittorrent on the Pi,
+# Offsite box only (torrent.offsite_only): the lines of HELP_TEXT that speak of a qBittorrent on the Pi,
 # and what stands there instead ("" = the line goes: the command has nothing to work on).
-HELP_SEEDBOX_ONLY = [
-    ("/downloads — Pi and seedbox downloads, Sonarr/Radarr grabs\n",
-     "/downloads — seedbox downloads, Sonarr/Radarr grabs\n"),
+HELP_OFFSITE_ONLY = [
+    ("/downloads — Pi and offsite box downloads, Sonarr/Radarr grabs\n",
+     "/downloads — offsite box downloads, Sonarr/Radarr grabs\n"),
     ("/rename — episode naming and auto-rename\n", ""),
-    ("/trtest — check Jackett, qBittorrent and the seedbox", "/trtest — check Jackett and the seedbox"),
+    ("/trtest — check Jackett, qBittorrent and the offsite box", "/trtest — check Jackett and the offsite box"),
     ("/stream — who's watching; downloads slow down meanwhile\n", "/stream — who's watching Plex and Jellyfin\n"),
     ("/librarysort — puts downloads from outside the bot into Movies/Shows\n", ""),
 ]
@@ -1387,8 +1387,8 @@ HELP_SEEDBOX_ONLY = [
 
 def help_text() -> str:
     text = HELP_TEXT
-    if torrent.seedbox_only():
-        for old, new in HELP_SEEDBOX_ONLY:
+    if torrent.offsite_only():
+        for old, new in HELP_OFFSITE_ONLY:
             text = text.replace(old, new)
     return text
 
@@ -1526,10 +1526,10 @@ def is_plex_up() -> bool:
     return plex_status()[0] is True
 
 _TRASH_PART = re.compile(r"/\.hermes-trash-\d{8}-")
-# Copies still in progress: the seedbox sync copies into .seedbox-incoming and moves the folder into
+# Copies still in progress: the offsite box sync copies into .offsite-incoming and moves the folder into
 # the library only once the whole torrent is on the Pi (rsync keeps parts in .rsync-partial, rclone
 # writes *.partial). Those files are announced from their final place, with their real size.
-_COPYING_PART = re.compile(r"/\.?(seedbox-incoming|rsync-partial)/|\.partial$")
+_COPYING_PART = re.compile(r"/\.?(offsite-incoming|rsync-partial)/|\.partial$")
 
 
 def scan_videos() -> dict | None:
@@ -2390,7 +2390,7 @@ def build_app(bot=None):
     import media_profile
     media_profile.register(app)   # /avprofile + av: callbacks (🎯 My system sort)
     import trackers
-    trackers.register(app)        # /trackers + tk: callbacks (private tracker logins)
+    trackers.register(app)        # /trackers + tk: callbacks (private indexer logins)
     import renamer
     renamer.register(app)         # /rename + rn: callbacks (episode naming)
     import mediamounts
@@ -2401,12 +2401,12 @@ def build_app(bot=None):
     dnsguard.register(app)        # /dns + dg: callbacks + guard job (Pi-hole running but not working)
     import streamguard
     streamguard.register(app)     # /stream + sg: callbacks + job (slow qBittorrent while streaming)
-    import seedbox_view
-    seedbox_view.register(app)    # /uploads + ul: callbacks (seedbox → Pi copies, live per file)
+    import offsite_view
+    offsite_view.register(app)    # /uploads + ul: callbacks (offsite box → Pi copies, live per file)
     import hunt
-    hunt.register(app)            # /hunt: PT freeleech worth seeding (its list uses /dl's dl: buttons)
+    hunt.register(app)            # /hunt: PX freeleech worth seeding (its list uses /dl's dl: buttons)
     import ratio
-    ratio.register(app)           # /ratio + rto: (private tracker ratio: account + seedbox)
+    ratio.register(app)           # /ratio + rto: (private indexer ratio: account + offsite box)
     import scheduler
     scheduler.register(app)       # /schedule + cs: callbacks + job (part-time containers run only in their window)
     import claude_chat
@@ -2471,14 +2471,14 @@ def build_app(bot=None):
     av_interview.register(app)    # /avsetup: AI interview for the 🎯 My system profile (ax: callbacks)
     import speedtest
     speedtest.register(app)       # /speedtest + spd: callbacks (internet, VPN and device speed tests, on demand only)
-    import seedbox_speed
-    seedbox_speed.register(app)   # sbs: callbacks (/speedtest seedbox: speedtest.net result link that ends in a number)
+    import offsite_speed
+    offsite_speed.register(app)   # sbs: callbacks (/speedtest offsite: speedtest.net result link that ends in a number)
     import library_sort
     library_sort.register(app)    # /librarysort + ls: callbacks + job (downloads from outside the bot → Movies/Shows)
     import brokenfiles
     brokenfiles.register(app)     # /brokenfiles + bf: callbacks + job (videos with an empty start: .!qB on, re-check, re-download)
     import cleanup
-    cleanup.register(app)         # /clean + cln: callbacks (duplicates, junk, public seedbox torrents, PrivTracker list)
+    cleanup.register(app)         # /clean + cln: callbacks (duplicates, junk, public offsite box torrents, PrivIndex list)
     import watchsync_now
     watchsync_now.register(app)   # /watchsync + wsn: callbacks (Plex ⇄ Jellyfin watch progress pass now, on demand only)
 

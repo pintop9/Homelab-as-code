@@ -17,7 +17,7 @@ flowchart TB
 
     subgraph HOME["🏠 Home LAN (behind CGNAT)"]
         subgraph PI["🍓 Raspberry Pi 4 · always on<br/>Raspberry Pi OS Trixie (Debian 13) · ARM64"]
-            pi_sys["systemd<br/>gsbot · deploy webhook · seedbox-sync<br/>pc-remote · Samba · GitHub runners"]
+            pi_sys["systemd<br/>gsbot · deploy webhook · offsite-sync<br/>pc-remote · Samba · GitHub runners"]
             pi_dock["Docker Compose<br/>Plex · Jellyfin · *arr · qBittorrent<br/>Gluetun · Pi-hole · kagent-db"]
             pi_disk[("USB drives<br/>mergerfs /storage")]
         end
@@ -37,7 +37,7 @@ flowchart TB
 
     subgraph CLOUD["☁️ Outside"]
         gh[("🐙 GitHub<br/>repo · Actions · Codex · PR-Agent")]
-        sb[("📦 seedbox<br/>qBittorrent")]
+        sb[("📦 offsite box<br/>qBittorrent")]
         cf[("Cloudflare Tunnel")]
         vpnp[("VPN provider<br/>WireGuard")]
         ai[("Anthropic · Claude")]
@@ -67,7 +67,7 @@ flowchart TB
 | 💻 NpuLaptop | laptop with an NPU | Windows + WSL 2 | standby Hermes when GamingPC is off |
 | 🖥️ Mini PC *(planned)* | i5 with Quick Sync, 2-bay enclosure | Debian 13 server | media apps and drives, once moved off the Pi |
 | 🎮 Handheld | Anbernic RG40XX H *(model not in the repo)* | *(not in the repo)* | Moonlight client, pc-remote jobs, game save backups to the Pi |
-| ☁️ Seedbox | a managed seedbox | managed | downloads and seeds private-tracker torrents |
+| ☁️ Offsite box | a managed offsite box | managed | downloads and seeds private-indexer torrents |
 
 ## 🍓 Raspberry Pi
 
@@ -90,7 +90,7 @@ flowchart TB
         bot["gsbot<br/>Telegram bot · /claude · /codex"]
         hook["github_webhook.py<br/>→ pi-deploy.sh · deploy_health.py"]
         upd["auto-update timer<br/>5-min backup check"]
-        seed["seedbox-sync timer<br/>every 2 min"]
+        seed["offsite-sync timer<br/>every 2 min"]
         remote["pc_remote.py<br/>handheld job page"]
         smb["Samba<br/>drives + Movies / Shows"]
         maint["weekly maintenance · safe-update<br/>Pi-hole backup"]
@@ -126,8 +126,8 @@ flowchart TB
 
 | Layer | What |
 |---|---|
-| Containers | Gluetun, qBittorrent, Jackett, FlareSolverr, Sonarr, Radarr, Bazarr, Plex, Jellyfin, Kometa, watchsync, cloudflared, Pi-hole, kagent-db, and with the monitoring role Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter, status-page |
-| Host services | gsbot, deploy webhook + auto-update, seedbox-sync, backup line (phone hotspot), pc-remote, Samba, weekly maintenance, Pi-hole backup, Pi-hole list check, picc |
+| Containers | Gluetun, qBittorrent, Jackett, FlareSolverr, Sonarr, Radarr, Bazarr, Plex, Jellyfin, Kometa, watchsync, cloudflared, Pi-hole, kagent-db, and with the monitoring role Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, offsite-exporter, uplink-exporter, status-page |
+| Host services | gsbot, deploy webhook + auto-update, offsite-sync, backup line (phone hotspot), pc-remote, Samba, weekly maintenance, Pi-hole backup, Pi-hole list check, picc |
 | CI | two self-hosted runners: `pi` (tests on the Pi) and `pi-gate` (AI review and merge gate) |
 | Storage | OS on the SD card; data on USB drives, shows and movies on mergerfs pools under `/storage` |
 | Also as code | the same stack as a Helm chart in `helm/pi-stack/` (kept in sync by CI) |
@@ -214,9 +214,9 @@ flowchart LR
     req["/dl in Telegram<br/>or Sonarr / Radarr"] --> jk["Jackett + FlareSolverr<br/>(through the VPN)"]
     jk --> pick{"where does the<br/>torrent go?"}
     pick -- "the Pi" --> qb["qBittorrent on the Pi"] --> vpn["Gluetun VPN"] --> net(("Internet"))
-    pick -- "seedbox" --> sb["seedbox<br/>downloads + seeds"]
-    hand["BookTracker · PrivTracker<br/>added by hand"] --> sb
-    sb -- "seedbox-sync, SFTP every 2 min" --> stage["hidden staging folder<br/>on /storage"]
+    pick -- "offsite" --> sb["offsite<br/>downloads + seeds"]
+    hand["BookIndex · PrivIndex<br/>added by hand"] --> sb
+    sb -- "offsite-sync, SFTP every 2 min" --> stage["hidden staging folder<br/>on /storage"]
     qb --> lib[("/storage/shows · /storage/movies")]
     stage -- "Sonarr / Radarr import (rename)" --> lib
     lib --> scan["Plex + Jellyfin rescan<br/>Telegram message"]

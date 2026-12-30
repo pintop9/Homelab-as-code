@@ -934,7 +934,7 @@ fi
 MONITORING_CODE=(
   "socket-proxy-ro monitoring/docker-stats/haproxy.cfg"
   "docker-stats monitoring/docker-stats/exporter.py"
-  "seedbox-exporter monitoring/seedbox/exporter.py"
+  "offsite-exporter monitoring/offsite/exporter.py"
   "uplink-exporter monitoring/uplink/exporter.py"
   "status-page monitoring/status/server.py"
   "ci-runners monitoring/ci-runners/exporter.py"

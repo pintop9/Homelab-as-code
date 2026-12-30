@@ -23,8 +23,8 @@ venv/
 # VPN private key / password
 qbittorrent/vpn.env
 qbittorrent/vpn.env.tmp
-# seedbox qBittorrent password
-scripts/seedbox/seedbox.env
+# offsite box qBittorrent password
+scripts/offsite/offsite.env
 picc/pihole.env
 config/kometa/config.yml
 scripts/gsbot/keys_local.json
@@ -108,8 +108,8 @@ hermes/terraform/terraform.tfvars
 # Watch sync Jellyfin <-> Plex (Plex token + Jellyfin API key)
 watchsync/watchsync.env
 
-# Seedbox sync settings (qBittorrent password)
-scripts/seedbox/seedbox.env
+# Offsite box sync settings (qBittorrent password)
+scripts/offsite/offsite.env
 
 # per-machine compose additions (media/docker-compose.quicksync.yml on the media PC)
 docker-compose.override.yml

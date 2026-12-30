@@ -66,8 +66,8 @@ class Finds(FakeRepo):
         self.assertEqual(got, [("setting", "PI_DEPLOY_LEGACY"), ("setting", "GSBOT_OLD_FLAG")])
 
     def test_env_example_line_no_code_reads(self):
-        self.write("scripts/gsbot/.env.example", "TELEGRAM_BOT_TOKEN=\n# QBIT_SEEDBOX=off\n")
-        self.assertEqual(self.run_check("# Bot\n"), [("setting", "QBIT_SEEDBOX")])
+        self.write("scripts/gsbot/.env.example", "TELEGRAM_BOT_TOKEN=\n# QBIT_OFFSITE=off\n")
+        self.assertEqual(self.run_check("# Bot\n"), [("setting", "QBIT_OFFSITE")])
 
 
 class NoFalseAlarms(FakeRepo):

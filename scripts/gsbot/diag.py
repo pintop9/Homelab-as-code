@@ -74,8 +74,8 @@ try:
             print('qBittorrent version ->', ver)
         except Exception as e:
             print('qBittorrent check exception:', repr(e))
-    elif mod.seedbox_only():
-        print('none on the Pi: downloads go to the seedbox')
+    elif mod.offsite_only():
+        print('none on the Pi: downloads go to the offsite')
     else:
         print('qBittorrent not fully configured (missing URL/user/pass)')
 except Exception as e:

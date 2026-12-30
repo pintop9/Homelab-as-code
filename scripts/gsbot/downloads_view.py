@@ -164,8 +164,8 @@ def split_torrents(items: list[dict]) -> tuple[list[dict], list[dict]]:
 
 def visible_running(running: list[dict]) -> list[dict]:
     """What the Running view shows: still downloading, failed ones left out
-    (they live under 🧹 Failed). Seedbox ones always show: 🧹 Failed doesn't cover the seedbox."""
-    return [t for t in running if t.get("_where") == "seedbox" or not failure_reason(t)]
+    (they live under 🧹 Failed). Offsite box ones always show: 🧹 Failed doesn't cover the offsite box."""
+    return [t for t in running if t.get("_where") == "offsite" or not failure_reason(t)]
 
 
 def _count_active(running: list[dict]) -> int:
@@ -305,22 +305,22 @@ def _sources_button(sources, view: str) -> list[InlineKeyboardButton]:
     if sources is None:
         return []
     sel = dfilter.clean_sources(sources)
-    pt = (InlineKeyboardButton("↺ All sources", callback_data=f"dv:tlv:d:{view}") if sel == ["pt"]
-          else InlineKeyboardButton("🔐 PrivTracker only", callback_data=f"dv:tlv:o:{view}"))
+    px = (InlineKeyboardButton("↺ All sources", callback_data=f"dv:pxv:d:{view}") if sel == ["px"]
+          else InlineKeyboardButton("🔐 PrivIndex only", callback_data=f"dv:pxv:o:{view}"))
     return [InlineKeyboardButton(f"🔀 Sources: {dfilter.sources_label(sources)} ▾",
-                                 callback_data=f"dv:vs:m:{view}"), pt]
+                                 callback_data=f"dv:vs:m:{view}"), px]
 
 
 def _speed_row() -> list[list[InlineKeyboardButton]]:
     """⚡ Speed control limits a qBittorrent on the Pi (a share of the VPN's speed): no row without one."""
-    return [] if torrent.seedbox_only() else [[InlineKeyboardButton("⚡ Speed control", callback_data="dv:speed")]]
+    return [] if torrent.offsite_only() else [[InlineKeyboardButton("⚡ Speed control", callback_data="dv:speed")]]
 
 
 def running_keyboard(live: bool, n_failed: int = 0, sources=None) -> InlineKeyboardMarkup:
     row2 = [InlineKeyboardButton("📄 Episodes %", callback_data="dv:files:0"),
             InlineKeyboardButton("📂 Move", callback_data="dv:mv"),
             InlineKeyboardButton("🗑 Delete", callback_data="dv:del:0")]
-    if torrent.seedbox_only():   # the seedbox's category decides where a download lands: nothing to move
+    if torrent.offsite_only():   # the offsite box's category decides where a download lands: nothing to move
         del row2[1]
     row3 = [InlineKeyboardButton(f"🧹 Failed ({n_failed})", callback_data="dv:fail")] if n_failed else []
     tools = [InlineKeyboardButton("⚡ Force start", callback_data="dv:fq"),
@@ -620,7 +620,7 @@ def failure_reason(t: dict) -> str:
 def find_failed(running: list[dict]) -> list[dict]:
     out = []
     for t in running:
-        if t.get("_where") == "seedbox":   # the bot doesn't delete on the seedbox
+        if t.get("_where") == "offsite":   # the bot doesn't delete on the offsite box
             continue
         why = failure_reason(t)
         if why:
@@ -839,23 +839,23 @@ def delete_with_files(hashes: list[str]) -> list[str]:
 
 
 # =============================================================
-# 🗑 a seedbox torrent's copy on the Pi (🗑 Seedbox + Pi)
+# 🗑 an offsite box torrent's copy on the Pi (🗑 Offsite box + Pi)
 # =============================================================
-def _seedbox_dest_roots() -> set[str]:
-    """The Pi folders the seedbox sync copies into: SEEDBOX_DEST (+ SEEDBOX_DEFAULT_DEST) from
-    seedbox.env, read by the sync's own Config so the bot and the sync agree."""
+def _offsite_dest_roots() -> set[str]:
+    """The Pi folders the offsite box sync copies into: OFFSITE_DEST (+ OFFSITE_DEFAULT_DEST) from
+    offsite.env, read by the sync's own Config so the bot and the sync agree."""
     try:
-        import seedbox_view
-        cfg = seedbox_view._sync_module().Config(seedbox_view.SEEDBOX_ENV)
+        import offsite_view
+        cfg = offsite_view._sync_module().Config(offsite_view.OFFSITE_ENV)
     except Exception as e:  # noqa: BLE001 — no roots known: nothing on the Pi gets deleted
-        print(f"[downloads] seedbox destinations unknown: {e!r}")
+        print(f"[downloads] offsite box destinations unknown: {e!r}")
         return set()
     roots = list((getattr(cfg, "dest", None) or {}).values()) + [getattr(cfg, "default_dest", "") or ""]
     return {os.path.realpath(r.rstrip("/")) for r in roots if r and os.path.isabs(r) and r.rstrip("/")}
 
 
 def pi_copy_check(t: dict) -> tuple[str, str]:
-    """(path, "") when the copy the seedbox sync made of this torrent on the Pi may be deleted,
+    """(path, "") when the copy the offsite box sync made of this torrent on the Pi may be deleted,
     else ("", why not). Only the sync's own copy, straight inside one of its destination folders,
     and never one another torrent's copy also points at. Sonarr/Radarr's imported file in the
     library is theirs and stays."""
@@ -865,19 +865,19 @@ def pi_copy_check(t: dict) -> tuple[str, str]:
     if os.path.islink(path):
         return "", "it's a link, left alone"
     real = os.path.realpath(path)
-    roots = _seedbox_dest_roots()
+    roots = _offsite_dest_roots()
     if os.path.dirname(real) not in roots or real in roots:
-        return "", "it isn't in one of the seedbox sync's folders (SEEDBOX_DEST)"
+        return "", "it isn't in one of the offsite box sync's folders (OFFSITE_DEST)"
     me = (t.get("hash") or "").lower()
     for h, rec in torrent._synced().items():
         p = (rec.get("path") or "").rstrip("/")
-        if h != me and p and not rec.get("deleted_on_seedbox") and os.path.realpath(p) == real:
-            return "", "another seedbox torrent's copy is the same folder"
+        if h != me and p and not rec.get("deleted_on_offsite") and os.path.realpath(p) == real:
+            return "", "another offsite box torrent's copy is the same folder"
     return path, ""
 
 
 def delete_pi_copy(t: dict) -> tuple[bool, str]:
-    """Delete the seedbox sync's copy of this torrent on the Pi. (deleted, path or why not)."""
+    """Delete the offsite box sync's copy of this torrent on the Pi. (deleted, path or why not)."""
     path, why = pi_copy_check(t)
     if not path:
         return False, why
@@ -889,9 +889,9 @@ def delete_pi_copy(t: dict) -> tuple[bool, str]:
             os.remove(path)
     except OSError as e:
         return False, f"{path}: {e.strerror or e}"
-    print(f"[downloads] deleted the seedbox copy on the Pi: {path}")
-    # in the library itself (pt-movies → /storage/movies): Plex / Jellyfin drop it now, not at their
-    # next scheduled scan. A hidden folder (.seedbox-tv-sonarr) isn't in their libraries.
+    print(f"[downloads] deleted the offsite box copy on the Pi: {path}")
+    # in the library itself (px-movies → /storage/movies): Plex / Jellyfin drop it now, not at their
+    # next scheduled scan. A hidden folder (.offsite-tv-sonarr) isn't in their libraries.
     if not any(part.startswith(".") for part in path.split("/")):
         try:
             import brokenfiles
@@ -1031,7 +1031,7 @@ def render_replace(items: list[dict], page: int) -> tuple[str, list[dict], int, 
         eta = int(t.get("eta") if t.get("eta") is not None else -1)
         seeds = t.get("num_seeds", 0)
         speed = f"⬇️ {_hb(dl)}/s · ⏳ {_dur(eta)}" if dl > 0 else "⛔ not moving"
-        where = " · ☁️ seedbox" if t.get("_where") == "seedbox" else ""
+        where = " · ☁️ offsite box" if t.get("_where") == "offsite" else ""
         lines.append(f"\n<b>{n}.</b> {html.escape(_shown(t.get('name') or '?')[:65])}\n"
                      f"     {pct:.0f}% · {speed} · 🌱 {seeds}{where}")
     return "\n".join(lines), chunk, page, total_pages
@@ -1089,7 +1089,7 @@ async def confirm_replace(query, context, h16: str) -> None:
             f"I'll search for: <code>{html.escape(q)}</code> ({'TV' if kind == 'show' else 'movie'})\n"
             "Pick the new one as usual (🧠 AI pick works too). When it's sent, this one is "
             "<b>deleted with its partial files</b>"
-            + (" on the seedbox" if t.get("_where") == "seedbox" else "")
+            + (" on the offsite box" if t.get("_where") == "offsite" else "")
             + ". If you don't send anything, nothing changes.")
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("🔍 Search for a better one", callback_data=f"dv:RPL:{h16}")],
@@ -1137,7 +1137,7 @@ async def _after_replace_sent(context, entry: dict, trk: dict) -> None:
     if any((it.get("hash") or "").lower() == old["hash"].lower() for it in new):
         return                                            # same torrent re-added: keep it
     try:
-        if old.get("where") == "seedbox":   # the seedbox deletes its own files; nothing on the Pi yet
+        if old.get("where") == "offsite":   # the offsite box deletes its own files; nothing on the Pi yet
             qb = torrent.qbit_routed()
             await asyncio.to_thread(qb.delete, [old["hash"]], True)
             await asyncio.sleep(1)
@@ -1237,13 +1237,13 @@ async def show_delete(query, context, page: int = 0, note: str = "") -> None:
     await _edit(context.bot, msg.chat_id, msg.message_id, text, delete_keyboard(chunk, page, total_pages))
 
 
-def _private_tracker(t: dict) -> str:
-    """"PrivTracker" / "BookTracker" for a torrent from those trackers, else ""."""
-    if torrent.is_privtracker(t):
-        return "PrivTracker"
+def _private_indexer(t: dict) -> str:
+    """"PrivIndex" / "BookIndex" for a torrent from those trackers, else ""."""
+    if torrent.is_privindex(t):
+        return "PrivIndex"
     tr = ((t.get("tracker") or "") + " " + (t.get("magnet_uri") or "") + " "
           + (t.get("category") or "")).lower()
-    return "BookTracker" if ("booktracker" in tr or "bkt" in tr.split()) else ""
+    return "BookIndex" if ("bookindex" in tr or "bkx" in tr.split()) else ""
 
 
 def _is_seeding(t: dict) -> bool:
@@ -1263,27 +1263,27 @@ async def confirm_delete_one(query, context, h16: str) -> None:
     text = (f"🗑 <b>Delete this download?</b>\n\n<b>{html.escape(_shown(t.get('name') or '?')[:90])}</b>\n"
             f"{pct:.0f}% · 💾 {_hb(size)} on disk"
             + (f"\n📁 <code>{html.escape(path[:90])}</code>" if path else ""))
-    seedbox = t.get("_where") == "seedbox"
+    offsite = t.get("_where") == "offsite"
     both = False
-    if seedbox:
+    if offsite:
         local = t.get("_local_path") or ""
         pi_path, why = (await asyncio.to_thread(pi_copy_check, t)) if local else ("", "")
         both = bool(pi_path)
-        text += "\n☁️ <b>On the seedbox</b>\n\n• <b>Remove only</b> — gone from the seedbox's qBittorrent, files stay on the seedbox"
+        text += "\n☁️ <b>On the offsite box</b>\n\n• <b>Remove only</b> — gone from the offsite box's qBittorrent, files stay on the offsite box"
         if both:
-            text += ("\n• <b>Seedbox only</b> — the seedbox's files are deleted, the copy on the Pi stays"
-                     "\n• <b>Seedbox + Pi</b> — the seedbox's files and the copy on the Pi are deleted "
+            text += ("\n• <b>Offsite box only</b> — the offsite box's files are deleted, the copy on the Pi stays"
+                     "\n• <b>Offsite box + Pi</b> — the offsite box's files and the copy on the Pi are deleted "
                      "(asks once more)"
                      f"\n\n📂 On the Pi: <code>{html.escape(pi_path[:90])}</code>")
             if _imported_by_arr(t, pi_path):
                 text += ("\n<i>Sonarr/Radarr's imported file in your library isn't touched: delete that "
                          "in Sonarr/Radarr.</i>")
         else:
-            text += ("\n• <b>Delete + files</b> — the seedbox's files are deleted too (can't be undone)"
+            text += ("\n• <b>Delete + files</b> — the offsite box's files are deleted too (can't be undone)"
                      + (f"\n\n📂 The copy on the Pi stays either way: <code>{html.escape(local[:90])}</code>"
                         + (f"\n<i>({html.escape(why)})</i>" if why and why != "nothing of it is on the Pi" else "")
                         if local else "\n\n<i>Nothing of it is on the Pi yet.</i>"))
-        tracker = _private_tracker(t)
+        tracker = _private_indexer(t)
         if tracker and _is_seeding(t):
             text += (f"\n\n⚠️ <b>{tracker}</b> counts a torrent removed before its seeding time as a "
                      "hit-and-run.")
@@ -1292,8 +1292,8 @@ async def confirm_delete_one(query, context, h16: str) -> None:
                  "\n• <b>Delete + files</b> — files are deleted from disk too (can't be undone)")
     if both:
         rows = [[InlineKeyboardButton("➖ Remove only", callback_data=f"dv:DEL:{h16}:k")],
-                [InlineKeyboardButton("☁️ Seedbox only", callback_data=f"dv:DEL:{h16}:f"),
-                 InlineKeyboardButton("🗑 Seedbox + Pi", callback_data=f"dv:DELB:{h16}")]]
+                [InlineKeyboardButton("☁️ Offsite box only", callback_data=f"dv:DEL:{h16}:f"),
+                 InlineKeyboardButton("🗑 Offsite box + Pi", callback_data=f"dv:DELB:{h16}")]]
     else:
         rows = [[InlineKeyboardButton("➖ Remove only", callback_data=f"dv:DEL:{h16}:k"),
                  InlineKeyboardButton("🗑 Delete + files", callback_data=f"dv:DEL:{h16}:f")]]
@@ -1309,23 +1309,23 @@ def _imported_by_arr(t: dict, pi_path: str) -> bool:
 
 
 async def confirm_delete_both(query, context, h16: str) -> None:
-    """🗑 Seedbox + Pi asks once more: the Pi's copy can't be brought back without copying it again."""
+    """🗑 Offsite box + Pi asks once more: the Pi's copy can't be brought back without copying it again."""
     t = (context.chat_data.get("dv_del") or {}).get(h16)
     page = context.chat_data.get("dv_del_page", 0)
-    if not t or t.get("_where") != "seedbox":
+    if not t or t.get("_where") != "offsite":
         await show_delete(query, context, page, note="⚠️ That list was out of date — refreshed.")
         return
     pi_path, why = await asyncio.to_thread(pi_copy_check, t)
     if not pi_path:
         await confirm_delete_one(query, context, h16)
         return
-    text = (f"🗑 <b>Delete from the seedbox AND the Pi?</b>\n\n"
+    text = (f"🗑 <b>Delete from the offsite box AND the Pi?</b>\n\n"
             f"<b>{html.escape(_shown(t.get('name') or '?')[:90])}</b>\n"
-            f"☁️ the seedbox's torrent and files\n📂 <code>{html.escape(pi_path[:90])}</code>\n\n"
+            f"☁️ the offsite box's torrent and files\n📂 <code>{html.escape(pi_path[:90])}</code>\n\n"
             "<b>This can't be undone.</b>")
     if _imported_by_arr(t, pi_path):
         text += "\n<i>Sonarr/Radarr's imported file in your library stays.</i>"
-    tracker = _private_tracker(t)
+    tracker = _private_indexer(t)
     if tracker and _is_seeding(t):
         text += f"\n\n⚠️ <b>{tracker}</b> counts a torrent removed before its seeding time as a hit-and-run."
     kb = InlineKeyboardMarkup([
@@ -1337,23 +1337,23 @@ async def confirm_delete_both(query, context, h16: str) -> None:
 async def delete_one(query, context, h16: str, mode: str) -> None:
     t = (context.chat_data.get("dv_del") or {}).get(h16)
     page = context.chat_data.get("dv_del_page", 0)
-    seedbox = bool(t) and t.get("_where") == "seedbox"
-    if not t or mode not in ("k", "f", "b") or (mode == "b" and not seedbox):
+    offsite = bool(t) and t.get("_where") == "offsite"
+    if not t or mode not in ("k", "f", "b") or (mode == "b" and not offsite):
         await show_delete(query, context, page, note="⚠️ That list was out of date — refreshed.")
         return
     files = mode in ("f", "b")
     name = (t.get("name") or "?")[:70]
     try:
         rep = {}
-        if files and not seedbox:   # leftover clean-up is for the Pi's own disk only
+        if files and not offsite:   # leftover clean-up is for the Pi's own disk only
             rep = await asyncio.to_thread(delete_completely, [t["hash"]])
             left = rep["left"]
         else:
             qb = torrent.qbit_routed()
             await asyncio.to_thread(qb.delete, [t["hash"]], files)
             await asyncio.sleep(1)
-            # a row marked _sb_offline is the bot's memory of it (the seedbox didn't answer the check),
-            # not the seedbox saying it's still there: its delete call already went through
+            # a row marked _sb_offline is the bot's memory of it (the offsite box didn't answer the check),
+            # not the offsite box saying it's still there: its delete call already went through
             left = [x["hash"] for x in await asyncio.to_thread(qb.info, [t["hash"]]) if not x.get("_sb_offline")]
     except Exception as e:
         await show_delete(query, context, page, note=f"❌ Delete failed: <code>{html.escape(str(e)[:150])}</code>")
@@ -1362,18 +1362,18 @@ async def delete_one(query, context, h16: str, mode: str) -> None:
     if left:
         note = f"⚠️ <b>{html.escape(name)}</b> is still in qBittorrent — try again."
     else:
-        where = "the seedbox" if seedbox else "qBittorrent"
+        where = "the offsite box" if offsite else "qBittorrent"
         note = (f"🗑 Deleted <b>{html.escape(name)}</b> + its files"
-                + (" from the seedbox." if seedbox else ".") if files
+                + (" from the offsite box." if offsite else ".") if files
                 else f"➖ Removed <b>{html.escape(name)}</b> from {where} (files kept).")
-        if files and not seedbox:
+        if files and not offsite:
             extra = len(rep.get("cleaned") or [])
             if extra:
                 note += " Leftovers qBittorrent skipped were removed too."
             note += _cleanup_note(rep)
-        if mode == "b":   # the seedbox's copy is gone: now the Pi's (never before, so nothing is lost twice)
+        if mode == "b":   # the offsite box's copy is gone: now the Pi's (never before, so nothing is lost twice)
             ok, what = await asyncio.to_thread(delete_pi_copy, t)
-            note = (f"🗑 Deleted <b>{html.escape(name)}</b> from the seedbox and the Pi "
+            note = (f"🗑 Deleted <b>{html.escape(name)}</b> from the offsite box and the Pi "
                     f"(<code>{html.escape(what[:90])}</code>)." if ok else
                     note + f"\n⚠️ The copy on the Pi stayed: {html.escape(what)}.")
     print(f"[downloads] {'deleted+files' if files else 'removed'}{' +pi' if mode == 'b' else ''}: {name!r}")
@@ -1409,7 +1409,7 @@ async def show_move(query, context, note: str = "") -> None:
         return
     # Sonarr and Radarr place and import their own downloads: moving one would break that.
     items = [t for t in running + past if dfilter.source_of(t) not in ("sonarr", "radarr")
-             and t.get("_where") != "seedbox"]   # the seedbox's category decides where it lands
+             and t.get("_where") != "offsite"]   # the offsite box's category decides where it lands
     items = sorted(items, key=lambda t: -int(t.get("added_on") or 0))[:12]
     context.chat_data["dv_move"] = {t["hash"][:16]: t for t in items}
     lines = ["📂 <b>Move between Movies and Shows</b>",
@@ -1703,10 +1703,10 @@ async def handle_callback(query, context, data: str) -> None:
         return
     if action == "vs":
         await show_sources(query, context, parts)
-    elif action == "tlv":   # one tap: only PrivTracker downloads / back to the default sources
+    elif action == "tlv":   # one tap: only PrivIndex downloads / back to the default sources
         if _fixed_category() is None:
             dfilter.set_view_sources(context, query.message.chat_id,
-                                     ["pt"] if parts[2:3] == ["o"] else dfilter.DEFAULT_VIEW_SOURCES)
+                                     ["px"] if parts[2:3] == ["o"] else dfilter.DEFAULT_VIEW_SOURCES)
         if parts[-1] == "p":
             await show_past(query, context, 0)
         else:
@@ -1760,9 +1760,9 @@ async def handle_callback(query, context, data: str) -> None:
         except ValueError:
             page = 0
         await show_past(query, context, page)
-    elif action in ("speed", "spct", "sadj", "stest", "sunlim") and torrent.seedbox_only():
-        # a button on an older message: these limits were never the seedbox's
-        await query.answer("Speed control isn't for the seedbox: it downloads at its own speed.", show_alert=True)
+    elif action in ("speed", "spct", "sadj", "stest", "sunlim") and torrent.offsite_only():
+        # a button on an older message: these limits were never the offsite box's
+        await query.answer("Speed control isn't for the offsite box: it downloads at its own speed.", show_alert=True)
     elif action == "speed":
         await show_speed(query, context)
     elif action == "spct" and len(parts) > 2:
