@@ -32,7 +32,7 @@
 #    (logs older than 7 days are deleted)
 #  - one job at a time, 1 GB memory cap, 15 min max
 #  - first in line for the CPU: the runner and the Pi-hole test run in their own top-level slice
-#    (pitests.slice, CPUWeight=400; the seedbox copies' pidownloads.slice has 200, everything else
+#    (pitests.slice, CPUWeight=400; the offsite box copies' pidownloads.slice has 200, everything else
 #    the default 100). On 2026-12-23 the bot tests timed out at a load of 17 while Jellyfin pulled
 #    images out of new episodes; the owner's order is tests first, downloads second, the rest after.
 #    The name has no dash on purpose: "pi-tests.slice" would sit inside "pi.slice" and only
@@ -323,7 +323,7 @@ c = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
 sys.exit(0 if c.recv(2) == b"ok" else 1)' "$ci_port" 2>/dev/null; then
   echo "✔ $RUSER's tests can run their own server on 127.0.0.1 (checked on port $ci_port)"
 else
-  echo "⚠ a test server on 127.0.0.1:$ci_port didn't answer $RUSER; the webhook and seedbox tests will time out"
+  echo "⚠ a test server on 127.0.0.1:$ci_port didn't answer $RUSER; the webhook and offsite box tests will time out"
 fi
 probe_as github.com 443 && echo "✔ $RUSER still reaches github.com" \
   || echo "⚠ $RUSER can't reach github.com:443 (DNS or internet?); the runner needs it"

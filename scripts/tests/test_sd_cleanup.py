@@ -137,9 +137,9 @@ class Caches(unittest.TestCase):
         patches = [mock.patch.object(sd, "PIP_CACHES", (str(self.tmp / "root/.cache/pip"),
                                                         str(self.tmp / "home/*/.cache/pip"))),
                    mock.patch.object(sd, "CRASH_DIR", str(self.tmp / "crash"))]
-        for pt in patches:
-            pt.start()
-            self.addCleanup(pt.stop)
+        for px in patches:
+            px.start()
+            self.addCleanup(px.stop)
 
     def test_pip_caches(self):
         make(self.tmp / "root/.cache/pip/http/a", 5, "x" * 3000)

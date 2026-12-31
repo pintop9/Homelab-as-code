@@ -17,7 +17,7 @@ flowchart TB
 
     subgraph HOME["🏠 Home LAN (behind CGNAT)"]
         subgraph PI["🍓 Raspberry Pi 4 · always on<br/>Raspberry Pi OS Trixie (Debian 13) · ARM64"]
-            pi_sys["systemd<br/>gsbot · deploy webhook · seedbox-sync<br/>pc-remote · Samba · GitHub runners"]
+            pi_sys["systemd<br/>gsbot · deploy webhook · offsite-sync<br/>pc-remote · Samba · GitHub runners"]
             pi_dock["Docker Compose<br/>Plex · Jellyfin · *arr · qBittorrent<br/>Gluetun · Pi-hole · kagent-db"]
             pi_disk[("USB drives<br/>mergerfs /storage")]
         end
@@ -29,7 +29,7 @@ flowchart TB
         end
 
         subgraph PAD["💻 NpuLaptop laptop<br/>Windows + WSL 2"]
-            npu["NPU agent (standby Hermes)<br/>Phi-4-mini on OVMS"]
+            pad_ci["WSL 2<br/>CI runners pad-ci"]
         end
 
         mini["🖥️ Mini PC · planned<br/>Debian 13 · i5 Quick Sync<br/>media-server + downloader roles"]
@@ -37,7 +37,7 @@ flowchart TB
 
     subgraph CLOUD["☁️ Outside"]
         gh[("🐙 GitHub<br/>repo · Actions · Codex · PR-Agent")]
-        sb[("📦 seedbox<br/>qBittorrent")]
+        sb[("📦 offsite box<br/>qBittorrent")]
         cf[("Cloudflare Tunnel")]
         vpnp[("VPN provider<br/>WireGuard")]
         ai[("Anthropic · Claude")]
@@ -64,10 +64,10 @@ flowchart TB
 |---|---|---|---|
 | 🍓 Raspberry Pi | Pi 4, SD card + USB drives | Raspberry Pi OS Trixie (Debian 13), ARM64 | always on: media stack, DNS, bot, deploys, CI |
 | 💻 GamingPC | Gaming laptop, RTX 4060 (8 GB) | Windows (WSL 2 Debian) and Omarchy, dual boot | GPU: Ollama, Hermes, game streaming, CI |
-| 💻 NpuLaptop | laptop with an NPU | Windows + WSL 2 | standby Hermes when GamingPC is off |
+| 💻 NpuLaptop | laptop with an NPU | Windows + WSL 2 | CI: the `scripts` check while it's online |
 | 🖥️ Mini PC *(planned)* | i5 with Quick Sync, 2-bay enclosure | Debian 13 server | media apps and drives, once moved off the Pi |
 | 🎮 Handheld | Anbernic RG40XX H *(model not in the repo)* | *(not in the repo)* | Moonlight client, pc-remote jobs, game save backups to the Pi |
-| ☁️ Seedbox | a managed seedbox | managed | downloads and seeds private-tracker torrents |
+| ☁️ Offsite box | a managed offsite box | managed | downloads and seeds private-indexer torrents |
 
 ## 🍓 Raspberry Pi
 
@@ -90,7 +90,7 @@ flowchart TB
         bot["gsbot<br/>Telegram bot · /claude · /codex"]
         hook["github_webhook.py<br/>→ pi-deploy.sh · deploy_health.py"]
         upd["auto-update timer<br/>5-min backup check"]
-        seed["seedbox-sync timer<br/>every 2 min"]
+        seed["offsite-sync timer<br/>every 2 min"]
         remote["pc_remote.py<br/>handheld job page"]
         smb["Samba<br/>drives + Movies / Shows"]
         maint["weekly maintenance · safe-update<br/>Pi-hole backup"]
@@ -126,8 +126,8 @@ flowchart TB
 
 | Layer | What |
 |---|---|
-| Containers | Gluetun, qBittorrent, Jackett, FlareSolverr, Sonarr, Radarr, Bazarr, Plex, Jellyfin, Kometa, watchsync, cloudflared, Pi-hole, kagent-db, and with the monitoring role Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter, status-page |
-| Host services | gsbot, deploy webhook + auto-update, seedbox-sync, backup line (phone hotspot), pc-remote, Samba, weekly maintenance, Pi-hole backup, Pi-hole list check, picc |
+| Containers | Gluetun, qBittorrent, Jackett, FlareSolverr, Sonarr, Radarr, Bazarr, Plex, Jellyfin, Kometa, watchsync, cloudflared, Pi-hole, kagent-db, and with the monitoring role Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, offsite-exporter, uplink-exporter, status-page |
+| Host services | gsbot, deploy webhook + auto-update, offsite-sync, backup line (phone hotspot), pc-remote, Samba, weekly maintenance, Pi-hole backup, Pi-hole list check, picc |
 | CI | two self-hosted runners: `pi` (tests on the Pi) and `pi-gate` (AI review and merge gate) |
 | Storage | OS on the SD card; data on USB drives, shows and movies on mergerfs pools under `/storage` |
 | Also as code | the same stack as a Helm chart in `helm/pi-stack/` (kept in sync by CI) |
@@ -189,7 +189,7 @@ flowchart TB
 
 ## 💻 NpuLaptop (the NPU laptop)
 
-A small standby Hermes for when GamingPC is off.
+Runs the `scripts` check while it's online, so the Pi doesn't have to.
 
 <details>
 <summary><b>▸ Details</b></summary>
@@ -197,10 +197,8 @@ A small standby Hermes for when GamingPC is off.
 | Layer | What |
 |---|---|
 | Hardware | laptop with an NPU |
-| OS | Windows + WSL 2 (Debian), set up by `hermes\wsl\install.ps1 -NpuAgent` |
-| Apps | OVMS serving Phi-4-mini (int4) on the NPU; minikube + kagent with one agent, `npu-agent` (10 tools), controller at 0 replicas until needed |
-| Reach | local only (A2A on WSL's localhost); OVMS :8765 also from the Pi, for the bot's daily backup check |
-| CI | optional `pad-ci` runners (`hermes/ci/install-ci-runner.sh --pad`) for the `scripts` check while online |
+| OS | Windows + WSL 2 (Debian) |
+| CI | `pad-ci` runners (`hermes/ci/install-ci-runner.sh --pad`) for the `scripts` check while online |
 
 </details>
 
@@ -214,9 +212,9 @@ flowchart LR
     req["/dl in Telegram<br/>or Sonarr / Radarr"] --> jk["Jackett + FlareSolverr<br/>(through the VPN)"]
     jk --> pick{"where does the<br/>torrent go?"}
     pick -- "the Pi" --> qb["qBittorrent on the Pi"] --> vpn["Gluetun VPN"] --> net(("Internet"))
-    pick -- "seedbox" --> sb["seedbox<br/>downloads + seeds"]
-    hand["BookTracker · PrivTracker<br/>added by hand"] --> sb
-    sb -- "seedbox-sync, SFTP every 2 min" --> stage["hidden staging folder<br/>on /storage"]
+    pick -- "offsite" --> sb["offsite<br/>downloads + seeds"]
+    hand["BookIndex · PrivIndex<br/>added by hand"] --> sb
+    sb -- "offsite-sync, SFTP every 2 min" --> stage["hidden staging folder<br/>on /storage"]
     qb --> lib[("/storage/shows · /storage/movies")]
     stage -- "Sonarr / Radarr import (rename)" --> lib
     lib --> scan["Plex + Jellyfin rescan<br/>Telegram message"]
@@ -270,7 +268,6 @@ flowchart LR
     her -- "SSH tools, ✅ before changes" --> pi["the Pi"]
     her -- "issues" --> gh["GitHub"]
     her --- db[("kagent-db on the Pi<br/>shared memory")]
-    npu["NPU agent on NpuLaptop"] -. "standby, same memory" .- db
 ```
 
 </details>

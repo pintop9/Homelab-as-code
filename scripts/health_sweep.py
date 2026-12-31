@@ -38,10 +38,10 @@ from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IGNORE_FILE = os.path.join(HERE, "health-sweep.ignore")
-KEY_SERVICES = ["gsbot", "docker", "ssh", "fail2ban", "ufw", "pi-github-webhook", "seedbox-watch",
-                "seedbox-sync.timer", "pi-ci-switch.timer", "pi-steps.socket"]
+KEY_SERVICES = ["gsbot", "docker", "ssh", "fail2ban", "ufw", "pi-github-webhook", "offsite-watch",
+                "offsite-sync.timer", "pi-ci-switch.timer", "pi-steps.socket"]
 # may be switched off on purpose (disabled): no finding then. Not the firewall, Docker, SSH or the bot.
-OPTIONAL_SERVICES = {"pi-github-webhook", "seedbox-watch", "seedbox-sync.timer", "pi-ci-switch.timer", "pi-steps.socket"}
+OPTIONAL_SERVICES = {"pi-github-webhook", "offsite-watch", "offsite-sync.timer", "pi-ci-switch.timer", "pi-steps.socket"}
 POOLS = ["/storage/shows", "/storage/movies"]
 UPLINK_STATUS_URL = os.environ.get("UPLINK_STATUS_URL", "http://127.0.0.1:9104/status")
 UPLINK_STATE_FILE = os.environ.get("UPLINK_STATE_FILE", os.path.join(HERE, "gsbot", "uplink_state.json"))
@@ -280,7 +280,7 @@ def check_services(hours: float, ignores) -> list[dict]:
     for s in KEY_SERVICES:
         _, load = sh(["systemctl", "show", "-p", "LoadState", "--value", s])
         if load.strip() in ("not-found", ""):
-            continue                                  # not installed here (e.g. no seedbox)
+            continue                                  # not installed here (e.g. no offsite box)
         code, out = sh(["systemctl", "is-active", s])
         state = out.strip()
         if state == "inactive" and s in OPTIONAL_SERVICES:

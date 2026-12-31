@@ -285,7 +285,7 @@ scripts/github_webhook.py scripts/deploy_health.py scripts/ci_switch.py scripts/
 scripts/roles.sh scripts/safe-update.sh scripts/pi-weekly-maintenance.sh scripts/sd_cleanup.py
 scripts/pi-recovery-setup.sh scripts/drive-onboard.sh scripts/pihole-allowlist.sh scripts/pihole-adlists.sh
 scripts/pihole-backup.sh scripts/pihole_list_health.py scripts/healthchecks-ping.sh scripts/post-merge/pi.sh
-scripts/post-merge/windows.ps1 config/kometa/apply-config.sh kagentdb/backup.sh scripts/seedbox/seedbox_sync.py
+scripts/post-merge/windows.ps1 config/kometa/apply-config.sh kagentdb/backup.sh scripts/offsite/offsite_sync.py
 scripts/ci/refresh-runner.sh scripts/ci/pihole-test.sh scripts/ci/pi-bot-test.sh scripts/ci/smoke.sh
 scripts/ci/sandbox-test.sh scripts/ci/compose.ci.yml scripts/ci/affected.py scripts/ci/scripts_check_scope.py
 install.sh hermes/install.sh hermes/wsl/install.ps1 pc/install-linux.sh pc/install-auto-update.ps1

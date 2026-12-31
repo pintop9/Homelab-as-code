@@ -60,7 +60,7 @@ flowchart LR
     end
 
     internet(("🌍 Internet"))
-    sb["☁️ Seedbox (qBittorrent)<br/>downloads + seeds private trackers"]
+    sb["☁️ Offsite box (qBittorrent)<br/>downloads + seeds private indexers"]
 
     you <--> bot
     gh -- "git fetch" --> timer
@@ -69,8 +69,8 @@ flowchart LR
     bot -- "/ai, /hermes" --> PC
     dl --> vpn --> internet
     arr -- "send torrents" --> dl
-    arr & bot -- "or to the seedbox" --> sb
-    sb -- "scripts/seedbox: copy home over SFTP" --> drives
+    arr & bot -- "or to the offsite box" --> sb
+    sb -- "scripts/offsite: copy home over SFTP" --> drives
     arr & dl & media --> drives
     cf -- "Jellyfin from outside" --> internet
     hermes -- "SSH, read-only by default" --> PI
@@ -97,7 +97,7 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `docker-compose.yml` | Every container, grouped network / media / misc, with CPU and RAM limits and log caps |
 | `install.sh`, `scripts/roles.sh` | Pick this machine's roles; writes `PI_ROLES` and `COMPOSE_PROFILES` to `.env` |
 | `scripts/pi-deploy.sh` | The auto-update: fast-forward to `main`, apply what changed, report on Telegram |
-| `scripts/install-auto-update.sh` | Installs `pi-github-webhook.service`, which runs `pi-deploy.sh` on each merge (with a 5-minute fallback check) |
+| `scripts/install-auto-update.sh` | Installs `pi-github-webhook.service`, which runs `pi-deploy.sh` on each merge (with a 5-minute fallback check); without the `agent` role, only the check |
 | `scripts/install-ci-switch.sh` | Installs `pi-ci-switch.timer`, which runs `ci_switch.py` every 10 minutes: moves GitHub-runner checks to the PC, and Codex review to the Pi, while they're out; the scripts check to NpuLaptop while it's online, else to the PC (with the `secrets` and `lists` checks) |
 | `scripts/install-healthchecks-ping.sh` | Installs `healthchecks-ping.timer`, which runs `healthchecks-ping.sh` every 5 minutes: pings your Healthchecks.io check, so you hear when the Pi itself is down (URL from `scripts/gsbot/.env`); when Jellyfin hasn't answered on the Pi or from outside for 3 runs, it reports a failure instead |
 | `scripts/install-inotify-limits.sh` | Raises the inotify limits (`/etc/sysctl.d/90-media-inotify.conf`) so Jellyfin and Plex can watch every media folder. Restarts Jellyfin only when it started before the limits were raised, and not while it records or plays (the next run does it). Also a `/steps` row. |
@@ -112,12 +112,12 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `scripts/pi-recovery-setup.sh` | Rebuild a Pi from a fresh SD card; installs the weekly maintenance job from `scripts/` |
 | `scripts/drive-onboard.sh` | Finds every drive except the OS drive and checks it against fstab, the pools and `docker-compose.yml`; `--setup` adds new ones after asking |
 | `scripts/gsbot/` | The Telegram bot. Entry point `gsbot2.py`, one module per feature, tests in `tests/` |
-| `scripts/seedbox/` | Sync from a remote seedbox |
+| `scripts/offsite/` | Sync from a remote offsite box |
 | `scripts/ci/` | CI helpers: which services a change touches, the compose smoke test, the arm64 sandbox test (`sandbox-test.sh`), Pi test runner |
 | `qbittorrent/` | `vpn.env` (git-ignored), its template, gluetun's server cache, the start-up script qBittorrent, Sonarr, Radarr and Bazarr share |
 | `config/kometa/` | Kometa's collections (`libraries.yml`) and the script that applies them to the live config |
 | `cloudflared/` | Template for the Cloudflare Tunnel token (Jellyfin from anywhere) |
-| `media/` | Extra compose file for Intel Quick Sync on a media PC |
+| `media/` | The media PC's extra compose file: Intel Quick Sync and bigger memory caps. `install.sh` puts it in place |
 | `helm/pi-stack/` | The same stack as a Helm chart; CI keeps it in sync with the compose file |
 | `hermes/` | The Hermes IT agent for the LAN PC (kagent manifests, SSH tool server, installers) |
 | `kagentdb/` | Postgres + pgvector setup for Hermes's memory |
@@ -157,7 +157,7 @@ auto-update) starts exactly this machine's containers.
 | `vpn` | `vpn` | gluetun |
 | `dns` | `dns` | Pi-hole |
 | `ai-memory` | `hermes` | kagent-db (Postgres + pgvector) |
-| `monitoring` | `monitoring` | Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter, status-page (README → "Monitoring") |
+| `monitoring` | `monitoring` | Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, offsite-exporter, uplink-exporter, status-page (README → "Monitoring") |
 
 `resolve_roles` adds what a role needs (downloader brings vpn). A machine set up before roles
 existed gets its roles recorded once by `pi-deploy.sh` from what is actually running, so nothing
@@ -203,7 +203,7 @@ cap and a CPU weight (Plex is never capped and gets the highest weight), and log
 | `docker-stats` | monitoring | bridge | 127.0.0.1:9101 | Each container's CPU, memory, health and restarts |
 | `socket-proxy-ro` | monitoring | none | none | docker-stats' read-only way to Docker (container list, details and stats only), over a socket file no other container has |
 | `ci-runners` | monitoring | bridge | 127.0.0.1:9102 | The repo's CI runners and jobs from GitHub's API ("CI runners" dashboard) |
-| `seedbox-exporter` | monitoring | bridge | 127.0.0.1:9103 | The seedbox sync's state file as numbers ("Seedbox" dashboard) |
+| `offsite-exporter` | monitoring | bridge | 127.0.0.1:9103 | The offsite box sync's state file as numbers ("Offsite box" dashboard) |
 | `uplink-exporter` | monitoring | host | 127.0.0.1:9104 | Probes the router, the internet, DNS, the tunnel and Jellyfin's public address every 30 s; `/metrics` for the "Uplink" dashboard, `/status` (JSON) for tools |
 | `status-page` | monitoring | host | 127.0.0.1:9105 | The public status page: the Pi, disks, network, apps and build runners, figures only, from VictoriaMetrics through a fixed list of queries. Reaches the internet only through a Cloudflare Tunnel rule (README → "Public status page") |
 
@@ -220,7 +220,7 @@ compose does. Update it with `docker compose pull gluetun && docker compose up -
 
 ### Who gets the CPU first
 
-When the Pi is busy: CI tests first, everything else next, seedbox copies last.
+When the Pi is busy: CI tests first, everything else next, offsite box copies last.
 
 <details>
 <summary><b>Details</b></summary>
@@ -232,9 +232,9 @@ When the Pi is busy, systemd shares the CPU by weight between top-level groups (
 | `pitests.slice` | 400 | The CI test runner and the Pi-hole test (`scripts/ci/install-pi-runner.sh`) |
 | `pigate.slice` | 400 | The two gate runners: AI review and merge gate (`scripts/ci/install-pi-gate-runner.sh`) |
 | everything else | 100 | The containers (Plex, Jellyfin, Pi-hole…), the bots, your own shells |
-| `pidownloads.slice` | 50 | Copies from the seedbox: `seedbox-sync`, `seedbox-watch` (`scripts/seedbox/install.sh`) |
+| `pidownloads.slice` | 50 | Copies from the offsite box: `offsite-sync`, `offsite-watch` (`scripts/offsite/install.sh`) |
 
-Tests come first because a busy Pi made them time out (2026-12-23); copies from the seedbox come last,
+Tests come first because a busy Pi made them time out (2026-12-23); copies from the offsite box come last,
 since a copy ahead of the containers left the Pi barely usable (2026-12-28).
 A weight only matters while the CPU is contended: an idle Pi gives anyone all four cores. The slice
 names have no dash on purpose, since `pi-tests.slice` would sit inside `pi.slice` and only outweigh its
@@ -309,7 +309,7 @@ flowchart LR
   stop the Pi from booting (`install-service.sh` checks this).
 
 <details>
-<summary><b>The boot race, hidden folders, seedbox, broken videos, new drives</b></summary>
+<summary><b>The boot race, hidden folders, offsite box, broken videos, new drives</b></summary>
 
 - **The boot race.** A Docker bind mount is a snapshot of what was mounted when the container
   started. If Plex or Jellyfin starts before the pool is mounted, or mergerfs restarts while it runs, it
@@ -318,17 +318,17 @@ flowchart LR
   a start-up script (`qbittorrent/custom-cont-init.d/10-pool-links.sh`) recreates the old paths as
   links inside qBittorrent, Sonarr, Radarr and Bazarr (`/shows`, `/shows_downloads`, …; `POOL_LINKS`).
 - **Working folders stay hidden inside the pools.** Sonarr's and Radarr's downloads
-  (`/storage/shows/.tv-sonarr`, `/storage/movies/.radarr`), the seedbox sync's copies in progress
-  (`<library>/.seedbox-incoming`) and its copies of Sonarr's and Radarr's grabs
-  (`/storage/shows/.seedbox-tv-sonarr`, `/storage/movies/.seedbox-radarr`) sit on the pools' big drives, in folders whose names start with a
+  (`/storage/shows/.tv-sonarr`, `/storage/movies/.radarr`), the offsite box sync's copies in progress
+  (`<library>/.offsite-incoming`) and its copies of Sonarr's and Radarr's grabs
+  (`/storage/shows/.offsite-tv-sonarr`, `/storage/movies/.offsite-radarr`) sit on the pools' big drives, in folders whose names start with a
   dot, which Plex and Jellyfin skip. `/storage` itself is a plain folder on the SD card here, so
   nothing is saved there directly; `scripts/move-hidden-folders.py` (move them one level up) refuses
   unless `/storage` is the big drive. If a pool isn't mounted, writes to it fall through to the SD
   card (see the boot race above and `mediamounts.py`).
-- **The seedbox.** Home is behind CGNAT and can't seed, so private-tracker downloads (PrivTracker,
-  BookTracker) happen on a seedbox. `scripts/seedbox/seedbox_sync.py` (the `seedbox-watch`
+- **The offsite box.** Home is behind CGNAT and can't seed, so private-indexer downloads (PrivIndex,
+  BookIndex) happen on an offsite box. `scripts/offsite/offsite_sync.py` (the `offsite-watch`
   service, within ~15 s of a download finishing; a timer every 15 min as the fallback) copies finished ones home and asks Sonarr/Radarr to import them (a rename: their grabs land in a
-  hidden folder inside their library, never on the SD card). Root README → "Seedbox sync".
+  hidden folder inside their library, never on the SD card). Root README → "Offsite box sync".
 - **Downloads from outside the bot.** The bot saves into `/storage/movies` and `/storage/shows`.
   qBittorrent's default folder (`/downloads` = `/mnt/HDD/downloads`) isn't mounted in Plex or
   Jellyfin, so `library_sort.py` (`/librarysort`, every 600 s) moves torrents with a video from
@@ -369,7 +369,7 @@ The AI side (local LLM, Hermes, Claude) is explained in
    `torrent2`, `magnet`, `watchlist`, `fixer`, `deploynews`, `updates_view`, `media_profile`,
    `trackers`, `renamer`, `mediamounts`, `vpn`, `streamguard`, `claude_chat`, `codex_chat`,
    `ai_usage`, `api_log`, `keys_view`, `alerts_view`, `autodiag`, `ai_mode`, `local_ai`,
-   `hermes`, `backup_check`, `pcpower`, `ghrunners`, `uplink`, `features`, `ai_torrents`, `discover`, `trending`, `tonight`, `arr_watchlist`, `av_interview`.
+   `hermes`, `pcpower`, `ghrunners`, `uplink`, `features`, `ai_torrents`, `discover`, `trending`, `tonight`, `arr_watchlist`, `av_interview`.
 4. Adds the core commands that live in `gsbot2.py` itself: `/start`, `/menu`, `/help`,
    `/status`, `/services`, `/top`, `/temps`, `/downloads`, `/recent`, `/mounts`, `/alerts`,
    `/snooze`, then the generic button handler and the text handler.
@@ -575,7 +575,7 @@ ask before changing anything.
 | **pi-deploy.sh** | Bad merges and half-applied updates | Compile check and rollback, health check after the update with rollback to the commit before, retry of unfinished applies, VPN reattach, clearing old containers that hold gluetun's ports |
 | **safe-update.sh** | A broken new image | Updates one container at a time, checks running, health, ports, DNS through Pi-hole, VPN IP ≠ home IP, the tunnel; a broken one goes back to its old image and the run stops |
 | **Weekly maintenance** | Drift | `pi-weekly-maintenance.sh` (cron, Sunday 03:00): apt upgrade, container updates one at a time via safe-update (`SAFE_UPDATE=no` for all at once), prune (old images, build cache), remount fstab drives, SD card clean-up (old logs and runner logs into `/opt/logs/archive`, apt and pip caches, old crash reports, journal capped), rotate logs |
-| **Backup line** | The home line going down | `pi-backup-uplink` joins the phone's hotspot after about a minute without the home line, pauses the seedbox copies, cloudflared and Kometa, and starts them again when the line is back (README → "Backup line") |
+| **Backup line** | The home line going down | `pi-backup-uplink` joins the phone's hotspot after about a minute without the home line, pauses the offsite box copies, cloudflared and Kometa, and starts them again when the line is back (README → "Backup line") |
 | **Bot watchers** | Problems nobody saw | `autodiag`, `vpn_guard`, `plexcheck`, `slow_alert_job`, `fast_plex_job`, `hermes_watch` (section 7) work out the likely cause and send it with buttons: 🔌 Mount, 🔄 Restart, 📜 Logs, 🔵 Explain |
 | **Hermes** | Anything else | Investigates with read-only tools on its own; any change, or a request outside the home network, needs your ✅ |
 | **`/fix`** | The bot's own bugs | Records each unhandled exception, one alert per distinct error, live log, update, retry the deploy, restart, rollback |
@@ -602,7 +602,7 @@ values. **Never commit the real files, and never print them.**
 | `qbittorrent/vpn.env` | `qbittorrent/vpn.env.example` | VPN provider, type, WireGuard key and address, countries/cities, LAN subnet |
 | `cloudflared/tunnel.env` | `cloudflared/tunnel.env.example` | Cloudflare Tunnel token |
 | `config/kometa/config.yml` (live copy in `/mnt/HDD/appdata/kometa/`) | `config/kometa/config.yml.template` | Plex, TMDb and other keys for Kometa |
-| `scripts/seedbox/seedbox.env` | `scripts/seedbox/seedbox.env.example` | Seedbox login and SSH |
+| `scripts/offsite/offsite.env` | `scripts/offsite/offsite.env.example` | Offsite box login and SSH |
 | `watchsync/watchsync.env` | `watchsync/watchsync.env.example` | Plex and Jellyfin tokens for watch sync |
 | `kagentdb/db.env` | `kagentdb/db.env.example` | Hermes memory database passwords |
 | `scripts/gsbot/*.json` | none | Bot state: subscribers, alerts, sessions, usage |

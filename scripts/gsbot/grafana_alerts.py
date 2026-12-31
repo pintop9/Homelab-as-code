@@ -10,7 +10,7 @@ while Grafana handles them:
   hermes.py   the minute health watch's CPU load, RAM, temperature and disk-use checks
 
 Everything with buttons or that Grafana can't see stays in the bot: 🩺 auto-diagnose (missing
-drives, stopped containers), 🚦 service down / back (seedbox, internet, PC, apps, with log and
+drives, stopped containers), 🚦 service down / back (offsite box, internet, PC, apps, with log and
 restart buttons), the freeze watch, Plex up/down, new videos, mounts that disappear, Hermes's
 crash / OOM / under-voltage checks.
 

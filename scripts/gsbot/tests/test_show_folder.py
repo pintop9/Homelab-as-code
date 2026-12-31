@@ -1,5 +1,5 @@
 """A season pack goes to Shows even when the bot took the search for a movie, and "Wrong folder" works
-for downloads on the seedbox too."""
+for downloads on the offsite box too."""
 import unittest
 from unittest import mock
 
@@ -48,16 +48,16 @@ class PackFolder(unittest.TestCase):
 class WrongFolder(unittest.TestCase):
     def switch(self, home=(), items=None, fail=None):
         e = entry(S1, S2)
-        e["tracking"] = {"items": items or [{"status": "ok", "hash": "a" * 40, "client": "seedbox"},
-                                            {"status": "ok", "hash": "b" * 40, "client": "seedbox"}]}
+        e["tracking"] = {"items": items or [{"status": "ok", "hash": "a" * 40, "client": "offsite"},
+                                            {"status": "ok", "hash": "b" * 40, "client": "offsite"}]}
         qb = mock.Mock()
         qb._call.side_effect = fail
-        with mock.patch.object(t, "_get_seedbox_qbit", return_value=qb), \
-                mock.patch.object(t, "_seedbox_changed"), \
-                mock.patch.object(t, "seedbox_local_path", side_effect=lambda h: "/x" if h in home else ""):
+        with mock.patch.object(t, "_get_offsite_qbit", return_value=qb), \
+                mock.patch.object(t, "_offsite_changed"), \
+                mock.patch.object(t, "offsite_local_path", side_effect=lambda h: "/x" if h in home else ""):
             return t.switch_media_type(e), qb._call.call_args_list
 
-    def test_seedbox_downloads_get_the_shows_category(self):
+    def test_offsite_downloads_get_the_shows_category(self):
         (new, moved, err), calls = self.switch()
         self.assertEqual((new, moved, err), ("show", 2, ""))
         self.assertEqual(calls[-1], mock.call("/api/v2/torrents/setCategory",
@@ -68,12 +68,12 @@ class WrongFolder(unittest.TestCase):
         self.assertEqual((moved, calls), (0, []))
         self.assertIn("2 already copied to the Pi", err)
 
-    def test_copied_and_cleaned_off_the_seedbox(self):
+    def test_copied_and_cleaned_off_the_offsite(self):
         (_, moved, err), _ = self.switch(home=("a" * 40,), items=[{"status": "removed", "hash": "a" * 40}])
         self.assertEqual(moved, 0)
         self.assertIn("1 already copied to the Pi", err)
 
-    def test_seedbox_down_is_said(self):
+    def test_offsite_down_is_said(self):
         (_, moved, err), _ = self.switch(fail=t.QbitError("can't reach it"))
         self.assertEqual((moved, err), (0, "can't reach it"))
 

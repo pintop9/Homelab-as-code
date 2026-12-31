@@ -106,7 +106,7 @@ class DemoSource:
             Service("ssh.service", "loaded", "active", "running", "OpenBSD Secure Shell server"),
             Service("cron.service", "loaded", "active", "running", "Regular background program processing daemon"),
             Service("NetworkManager.service", "loaded", "active", "running", "Network Manager"),
-            Service("seedbox-sync.service", "loaded", "failed", "failed", "Seedbox sync", custom=True),
+            Service("offsite-sync.service", "loaded", "failed", "failed", "Offsite box sync", custom=True),
             Service("pi-github-webhook.service", "loaded", "active", "running",
                     "Authenticated GitHub push webhook receiver for Pi deployment", custom=True),
             Service("mergerfs-storage.service", "loaded", "active", "exited", "mergerfs pools under /storage", custom=True),
@@ -117,8 +117,8 @@ class DemoSource:
             Service("systemd-timesyncd.service", "loaded", "active", "running", "Network Time Synchronization"),
         ]
         jobs = [
-            Job("timer", "seedbox-sync", "every 10min, 5min after boot", "in 7min", "3min ago",
-                "seedbox-sync.service", "/etc/systemd/system/seedbox-sync.timer", "root", failed=True),
+            Job("timer", "offsite-sync", "every 10min, 5min after boot", "in 7min", "3min ago",
+                "offsite-sync.service", "/etc/systemd/system/offsite-sync.timer", "root", failed=True),
             Job("cron", "pi-weekly-maintenance.sh", "every Sunday at 03:00", command=
                 "/bin/bash /home/pi/Drive/scripts/pi-weekly-maintenance.sh >> /opt/logs/weekly-maintenance.log 2>&1",
                 source="crontab of root", user="root", raw="0 3 * * 0",

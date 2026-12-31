@@ -66,7 +66,7 @@ UNIT=gsbot-ci-gate-runner.service
 NG_UNIT=gsbot-ci-netguard.service   # written by install-pi-runner.sh, shared with ghrunner
 SSHD_DROPIN=/etc/ssh/sshd_config.d/50-gsbot-ci-gate-runner.conf
 # Both gate runners: one shared memory cap and one CPU share. A top-level name on purpose (no dashes):
-# "gsbot-ci-gate.slice" lived inside gsbot.slice, whose default share (100) is below the seedbox
+# "gsbot-ci-gate.slice" lived inside gsbot.slice, whose default share (100) is below the offsite box
 # copies' (pidownloads.slice, 200). On 2026-12-23 an 82 GB copy starved a review job until GitHub
 # gave up on the runner ("lost communication").
 SLICE=pigate.slice

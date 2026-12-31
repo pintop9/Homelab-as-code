@@ -28,8 +28,8 @@ A Raspberry Pi home media server kept as code:
   which node-exporter's textfile collector reads; recording never stops a deploy (always `|| true`).
   `ci-runners/exporter.py` feeds `dashboards/ci-runners.json` (GitHub runners and jobs, read-only, the bot's `/ghr`
   token from `scripts/gsbot/.env`, never printed); its `pi_ci_*` metrics are checked by `scripts/tests/test_ci_runners.py`.
-  `seedbox/exporter.py` (container seedbox-exporter, :9103) reads the seedbox sync's `state.json` for `dashboards/seedbox.json`;
-  every `pi_seedbox_*` the dashboard uses must be in its `METRICS` (`scripts/tests/test_monitoring.py`).
+  `offsite/exporter.py` (container offsite-exporter, :9103) reads the offsite box sync's `state.json` for `dashboards/offsite.json`;
+  every `pi_offsite_*` the dashboard uses must be in its `METRICS` (`scripts/tests/test_monitoring.py`).
   `status/server.py` (container status-page, host network, 127.0.0.1:9105) is the public status page: figures only, through the fixed
   `QUERIES` list, nothing a visitor sends is read (its Refresh button only loads `/` again; the CSP allows its one script by hash); never add addresses, machine names, paths or library contents to it.
   `uplink/exporter.py` (container uplink-exporter, host network, 127.0.0.1:9104) probes the router, the internet, DNS, the tunnel and
@@ -74,8 +74,8 @@ and never print their contents:
 - `config/kometa/config.yml`
 - `qbittorrent/vpn.env` (VPN private key / password; template `qbittorrent/vpn.env.example`)
 - `cloudflared/tunnel.env` (Cloudflare Tunnel token for Jellyfin from anywhere; template `cloudflared/tunnel.env.example`)
-- `watchsync/watchsync.env` (Plex token + Jellyfin API key for watch sync; written by `watchsync/setup.sh`, template `watchsync/watchsync.env.example`)
-- `scripts/seedbox/seedbox.env` (seedbox qBittorrent password + SSH details; template `seedbox.env.example`)
+- `watchsync/watchsync.env` (Plex token + Jellyfin API key, or a token of the synced user after `watchsync/setup.sh --user-token`; written by `watchsync/setup.sh`, template `watchsync/watchsync.env.example`)
+- `scripts/offsite/offsite.env` (offsite box qBittorrent password + SSH details; template `offsite.env.example`)
 - bot state: `scripts/gsbot/*.json` (subscribers, alerts, snapshots, `claude_sessions.json`, `codex_sessions.json`, `ai_usage.json`, `alert_history.json`)
 - Plex/Kometa cache under `config/`
 

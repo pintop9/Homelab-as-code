@@ -1,35 +1,35 @@
 """
-📊 ratio.py — your ratio on private trackers  (/ratio)
+📊 ratio.py — your ratio on private indexers  (/ratio)
 =================================================================
-/ratio (📊 Tracker ratio in ⬇️ Get media) shows, per private tracker (PrivTracker, BookTracker):
+/ratio (📊 Tracker ratio in ⬇️ Get media) shows, per private indexer (PrivIndex, BookIndex):
   • Account: the ratio the tracker itself counts (uploaded ÷ downloaded on your account),
     read from the tracker's site. This is the number that matters for hit-and-run and invites.
-      - PrivTracker has no API: the bot reads your profile page with your browser's PrivTracker
-        cookie (PT_COOKIE, the "tluid=…; tlpass=…" Cookie header) and PT_USERNAME. The cookie runs
+      - PrivIndex has no API: the bot reads your profile page with your browser's PrivIndex
+        cookie (PX_COOKIE, the "uid=…; pass=…" Cookie header) and PX_USERNAME. The cookie runs
         out now and then; the screen says so, and you copy a fresh one.
-      - BookTracker: its JSON page (jsonLoad.php) with a bkt_id (BKT_ID). A bkt_id only works
+      - BookIndex: its JSON page (account.json) with a bkx_id (BKX_ID). A bkx_id only works
         from the IP (or ASN) it was made for: make one for the Pi's home IP, not the VPN's.
-  • Seedbox: what the seedbox's qBittorrent uploaded and downloaded for that tracker's torrents
+  • Offsite box: what the offsite box's qBittorrent uploaded and downloaded for that tracker's torrents
     that are still on it, with freeleech downloads left out the way the tracker leaves them out.
     qBittorrent doesn't know freeleech, so it's taken from what was true when the torrent was
     grabbed (freeleech can end later):
       - the bot's own grabs (/dl, /freeleech, 🏹 Hunt) get a qBittorrent tag from Jackett's download
         factor: freeleech / halfleech / not-freeleech (torrent2.ratio_tag)
       - Sonarr's and Radarr's grabs: their history's indexer flags (Freeleech, Halfleech, …) by infohash
-      - 🏹 Hunt's category (pt-hunt) lists freeleech only
+      - 🏹 Hunt's category (px-hunt) lists freeleech only
     A torrent with none of these (grabbed before the tags, or outside the bot and Sonarr/Radarr) is
     counted in full, and the screen says how many. Still only this client's share of the account,
     so it's shown apart, never as the account ratio.
-A tracker shows up when Jackett has it as a private indexer, or it has a cookie/bkt_id set, or the
-seedbox holds its torrents. Account numbers are kept RATIO_CACHE_MIN (15) minutes; 🔄 Refresh reads
-them again. 🏹 /hunt shows the PrivTracker account ratio in its notes when it's known.
+A tracker shows up when Jackett has it as a private indexer, or it has a cookie/bkx_id set, or the
+offsite box holds its torrents. Account numbers are kept RATIO_CACHE_MIN (15) minutes; 🔄 Refresh reads
+them again. 🏹 /hunt shows the PrivIndex account ratio in its notes when it's known.
 
-Read-only on the trackers. The cookie and bkt_id come from the bot's .env and are added to /fix's log
-redaction when this module loads. BookTracker can replace your bkt_id with a new one in its answer:
+Read-only on the trackers. The cookie and bkx_id come from the bot's .env and are added to /fix's log
+redaction when this module loads. BookIndex can replace your bkx_id with a new one in its answer:
 that one is kept in ratio_state.json (git-ignored, readable by the bot's user only) and used from then
-on, until you put a different BKT_ID in .env.
+on, until you put a different BKX_ID in .env.
 
-Env: PT_COOKIE, PT_USERNAME, PT_PROFILE_URL (default the profile page), BKT_ID, RATIO_CACHE_MIN.
+Env: PX_COOKIE, PX_USERNAME, PX_PROFILE_URL (default the profile page), BKX_ID, RATIO_CACHE_MIN.
 Callback prefix "rto:".
 """
 from __future__ import annotations
@@ -63,30 +63,30 @@ def _env(name: str, default: str = "") -> str:
 
 
 OWNER_ID = int(_env("TELEGRAM_ALLOWED_USER_ID", "0") or "0")
-PT_COOKIE = _env("PT_COOKIE")
-PT_USERNAME = _env("PT_USERNAME")
-PT_PROFILE_URL = _env("PT_PROFILE_URL", "https://www.privtracker.example/profile/{user}/view")
-BKT_ID = _env("BKT_ID")
-BKT_URL = "https://www.booktracker.example/jsonLoad.php?snatch_summary"
-# BookTracker can hand back a new bkt_id (Set-Cookie) that replaces the old one. The newest is kept
-# here (git-ignored, owner-only), tied to the .env value it came from: a new BKT_ID in .env wins.
+PX_COOKIE = _env("PX_COOKIE")
+PX_USERNAME = _env("PX_USERNAME")
+PX_PROFILE_URL = _env("PX_PROFILE_URL", "https://www.privindex.example/profile/{user}/view")
+BKX_ID = _env("BKX_ID")
+BKX_URL = "https://www.bookindex.example/account.json?snatch_summary"
+# BookIndex can hand back a new bkx_id (Set-Cookie) that replaces the old one. The newest is kept
+# here (git-ignored, owner-only), tied to the .env value it came from: a new BKX_ID in .env wins.
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ratio_state.json")
 try:
     CACHE_S = max(1.0, float(_env("RATIO_CACHE_MIN", "15"))) * 60
 except ValueError:
     CACHE_S = 15 * 60
 TIMEOUT = 20
-# PrivTracker sits behind Cloudflare, which turns away a script's User-Agent
+# PrivIndex sits behind Cloudflare, which turns away a script's User-Agent
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/131.0 Safari/537.36")
 
 TRACKERS = {
-    "privtracker": {"name": "PrivTracker", "icon": "🎬"},
-    "booktracker": {"name": "BookTracker", "icon": "🎧"},
+    "privindex": {"name": "PrivIndex", "icon": "🎬"},
+    "bookindex": {"name": "BookIndex", "icon": "🎧"},
 }
 
 if fixer is not None:   # never let a cookie reach a log
-    for _v in (PT_COOKIE, BKT_ID):
+    for _v in (PX_COOKIE, BKX_ID):
         if _v:
             fixer.add_secret(_v)
             for _part in re.findall(r"=([^;\s]{6,})", _v):
@@ -127,7 +127,7 @@ def fmt_ratio(r: float | None) -> str:
 
 
 # =============================================================
-# 🎬 PrivTracker: profile page with your cookie
+# 🎬 PrivIndex: profile page with your cookie
 # =============================================================
 _SIZE = r"(\d[\d,]*(?:\.\d+)?)\s*((?:[KMGTPE]i?B)|bytes?|B)\b"
 # Labels are often icons: their title/alt text is put back in as words before the tags go.
@@ -143,21 +143,21 @@ def page_text(page: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(page)).strip()
 
 
-def parse_tl_page(page: str) -> dict:
-    """{"up", "down", "ratio"} from a PrivTracker page (profile, or any page with the stats bar).
+def parse_px_page(page: str) -> dict:
+    """{"up", "down", "ratio"} from a PrivIndex page (profile, or any page with the stats bar).
     Raises ValueError with what to do when the page isn't one."""
     low = page.lower()
     if "just a moment" in low and ("cloudflare" in low or "cf-chl" in low or "challenge" in low):
-        raise ValueError("Cloudflare stopped the bot before PrivTracker's page (try again later).")
+        raise ValueError("Cloudflare stopped the bot before PrivIndex's page (try again later).")
     text = page_text(page)
     up = re.search(r"\bUpload(?:ed)?\b" + _GAP + _SIZE, text, re.I)
     down = re.search(r"\bDownload(?:ed)?\b" + _GAP + _SIZE, text, re.I)
     rat = re.search(r"\bRatio\b" + _GAP + r"(∞|Inf(?:inity)?|\d[\d,]*(?:\.\d+)?)", text, re.I)
     if not (up and down):
         if re.search(r"""name=["']password["']""", page, re.I) or "/user/account/login" in low:
-            raise ValueError("PrivTracker asked for a login: PT_COOKIE has run out. "
+            raise ValueError("PrivIndex asked for a login: PX_COOKIE has run out. "
                              "Copy a fresh Cookie header from your browser into the bot's .env.")
-        raise ValueError("PrivTracker's page has no uploaded/downloaded numbers the bot can read.")
+        raise ValueError("PrivIndex's page has no uploaded/downloaded numbers the bot can read.")
     u, d = parse_size(*up.groups()), parse_size(*down.groups())
     r = ratio_of(u, d)
     if rat:
@@ -182,46 +182,46 @@ def _http_get(url: str, cookie: str, accept: str = "text/html") -> tuple[int, st
         return e.code, getattr(e, "url", "") or url, body, (e.headers.get_all("Set-Cookie") if e.headers else None) or []
 
 
-def pt_url() -> str:
-    if "{user}" in PT_PROFILE_URL:
-        if not PT_USERNAME:
-            return "https://www.privtracker.example/"
-        return PT_PROFILE_URL.replace("{user}", urllib.parse.quote(PT_USERNAME))
-    return PT_PROFILE_URL
+def px_url() -> str:
+    if "{user}" in PX_PROFILE_URL:
+        if not PX_USERNAME:
+            return "https://www.privindex.example/"
+        return PX_PROFILE_URL.replace("{user}", urllib.parse.quote(PX_USERNAME))
+    return PX_PROFILE_URL
 
 
-def fetch_tl() -> dict:
+def fetch_px() -> dict:
     """Blocking. The account's numbers, or {"error"} / {"missing"}."""
-    if not PT_COOKIE:
-        return {"missing": "Add PT_COOKIE (and PT_USERNAME) to the bot's .env to see your account ratio."}
+    if not PX_COOKIE:
+        return {"missing": "Add PX_COOKIE (and PX_USERNAME) to the bot's .env to see your account ratio."}
     try:
-        status, final, body, _cookies = _http_get(pt_url(), PT_COOKIE)
+        status, final, body, _cookies = _http_get(px_url(), PX_COOKIE)
     except Exception as e:  # noqa: BLE001
-        return {"error": f"can't reach PrivTracker ({type(e).__name__})"}
+        return {"error": f"can't reach PrivIndex ({type(e).__name__})"}
     if "/user/account/login" in (final or "").lower():
-        return {"error": "PrivTracker asked for a login: PT_COOKIE has run out. "
+        return {"error": "PrivIndex asked for a login: PX_COOKIE has run out. "
                          "Copy a fresh Cookie header from your browser into the bot's .env."}
     try:
-        got = parse_tl_page(body)
+        got = parse_px_page(body)
     except ValueError as e:
         msg = str(e)
         if status >= 400 and "Cloudflare" not in msg:
-            msg = f"PrivTracker answered HTTP {status}. " + msg
+            msg = f"PrivIndex answered HTTP {status}. " + msg
         return {"error": msg}
     return got
 
 
 # =============================================================
-# 🎧 BookTracker: jsonLoad.php with a bkt_id
+# 🎧 BookIndex: account.json with a bkx_id
 # =============================================================
-def parse_bkt(body: str) -> dict:
+def parse_bkx(body: str) -> dict:
     try:
         data = json.loads(body)
     except ValueError:
-        raise ValueError("BookTracker didn't take BKT_ID. A bkt_id only works from the IP (or ASN) it "
+        raise ValueError("BookIndex didn't take BKX_ID. A bkx_id only works from the IP (or ASN) it "
                          "was made for: make one for the Pi's home IP (Preferences → Security).") from None
     if not isinstance(data, dict) or not data.get("username"):
-        raise ValueError("BookTracker didn't take BKT_ID (no account in its answer).")
+        raise ValueError("BookIndex didn't take BKX_ID (no account in its answer).")
     up = int(data.get("uploaded_bytes") or 0)
     down = int(data.get("downloaded_bytes") or 0)
     out = {"up": up, "down": down, "ratio": ratio_of(up, down)}
@@ -244,31 +244,31 @@ def _secret(value: str) -> None:
         fixer.add_secret(value)
 
 
-def bkt_cookie() -> str:
-    """The bkt_id to send: the newest BookTracker handed back for the BKT_ID now in .env, else BKT_ID."""
+def bkx_cookie() -> str:
+    """The bkx_id to send: the newest BookIndex handed back for the BKX_ID now in .env, else BKX_ID."""
     try:
         with open(STATE_FILE, encoding="utf-8") as fh:
-            st = json.load(fh).get("bkt") or {}
+            st = json.load(fh).get("bkx") or {}
     except (OSError, ValueError, AttributeError):
         st = {}
-    if st.get("from") == _env_tag(BKT_ID) and st.get("bkt_id"):
-        _secret(st["bkt_id"])
-        return str(st["bkt_id"])
-    return BKT_ID
+    if st.get("from") == _env_tag(BKX_ID) and st.get("bkx_id"):
+        _secret(st["bkx_id"])
+        return str(st["bkx_id"])
+    return BKX_ID
 
 
-def new_bkt_id(set_cookies: list[str]) -> str:
+def new_bkx_id(set_cookies: list[str]) -> str:
     for header in set_cookies:
-        m = re.match(r"\s*bkt_id=([^;\s]+)", header)
+        m = re.match(r"\s*bkx_id=([^;\s]+)", header)
         if m and m.group(1) not in ("deleted", '""'):
             return m.group(1)
     return ""
 
 
-def save_bkt_id(value: str) -> None:
-    """Keep a rotated bkt_id (owner-only file, never in git, redacted from logs)."""
+def save_bkx_id(value: str) -> None:
+    """Keep a rotated bkx_id (owner-only file, never in git, redacted from logs)."""
     _secret(value)
-    data = {"bkt": {"from": _env_tag(BKT_ID), "bkt_id": value, "at": int(time.time())}}
+    data = {"bkx": {"from": _env_tag(BKX_ID), "bkx_id": value, "at": int(time.time())}}
     tmp = STATE_FILE + ".tmp"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -276,31 +276,31 @@ def save_bkt_id(value: str) -> None:
             json.dump(data, fh)
         os.replace(tmp, STATE_FILE)
     except OSError as e:
-        print(f"[ratio] couldn't keep the new bkt_id: {type(e).__name__}")
+        print(f"[ratio] couldn't keep the new bkx_id: {type(e).__name__}")
 
 
-def fetch_bkt() -> dict:
-    if not BKT_ID:
-        return {"missing": "Add BKT_ID to the bot's .env to see your account ratio."}
-    sent = bkt_cookie()
+def fetch_bkx() -> dict:
+    if not BKX_ID:
+        return {"missing": "Add BKX_ID to the bot's .env to see your account ratio."}
+    sent = bkx_cookie()
     try:
-        status, _final, body, cookies = _http_get(BKT_URL, f"bkt_id={sent}", accept="application/json")
+        status, _final, body, cookies = _http_get(BKX_URL, f"bkx_id={sent}", accept="application/json")
     except Exception as e:  # noqa: BLE001
-        return {"error": f"can't reach BookTracker ({type(e).__name__})"}
-    fresh = new_bkt_id(cookies)
+        return {"error": f"can't reach BookIndex ({type(e).__name__})"}
+    fresh = new_bkx_id(cookies)
     if fresh and fresh != sent:
-        save_bkt_id(fresh)
+        save_bkx_id(fresh)
     try:
-        return parse_bkt(body)
+        return parse_bkx(body)
     except ValueError as e:
         return {"error": (f"HTTP {status}. " if status >= 400 else "") + str(e)}
 
 
-FETCHERS = {"privtracker": fetch_tl, "booktracker": fetch_bkt}
+FETCHERS = {"privindex": fetch_px, "bookindex": fetch_bkx}
 
 
 def has_login(tid: str) -> bool:
-    return bool(PT_COOKIE if tid == "privtracker" else BKT_ID if tid == "booktracker" else "")
+    return bool(PX_COOKIE if tid == "privindex" else BKX_ID if tid == "bookindex" else "")
 
 
 def account(tid: str, force: bool = False) -> dict:
@@ -317,21 +317,21 @@ def account(tid: str, force: bool = False) -> dict:
 
 
 # =============================================================
-# ☁️ the seedbox's share, from its qBittorrent
+# ☁️ the offsite box's share, from its qBittorrent
 # =============================================================
 def tracker_of(row: dict) -> str:
-    """"privtracker" / "booktracker" for a qBittorrent torrent of those trackers, else ""."""
-    if t.is_privtracker(row):
-        return "privtracker"
+    """"privindex" / "bookindex" for a qBittorrent torrent of those trackers, else ""."""
+    if t.is_privindex(row):
+        return "privindex"
     tr = " ".join(str(row.get(k) or "") for k in ("tracker", "magnet_uri", "category")).lower()
-    return "booktracker" if ("booktracker" in tr or "bkt" in tr.split()) else ""
+    return "bookindex" if ("bookindex" in tr or "bkx" in tr.split()) else ""
 
 
 # How much of a download the tracker counts, by the tag the bot gives its grabs (torrent2.ratio_tag)
 TAG_FACTORS = {"freeleech": 0.0, "halfleech": 0.5, "not-freeleech": 1.0}
 # Indexer flag names (Sonarr/Radarr, from Jackett's download factor) → how much counts
 FLAG_FACTORS = {"freeleech": 0.0, "freeleech75": 0.25, "halfleech": 0.5, "freeleech25": 0.75}
-HUNT_CATEGORY = _env("HUNT_CATEGORY", "pt-hunt")   # 🏹 Hunt lists freeleech only
+HUNT_CATEGORY = _env("HUNT_CATEGORY", "px-hunt")   # 🏹 Hunt lists freeleech only
 _arr_cache: dict = {"at": 0.0, "factors": {}}
 
 
@@ -433,7 +433,7 @@ def counted_share(row: dict, arr: dict[str, float]) -> tuple[float | None, str]:
     return None, ""
 
 
-def seedbox_totals(rows: list[dict], arr: dict[str, float] | None = None) -> dict[str, dict]:
+def offsite_totals(rows: list[dict], arr: dict[str, float] | None = None) -> dict[str, dict]:
     """Per tracker: up, down (all qBittorrent downloaded), counted (down without the freeleech part;
     no record = counted in full, as the tracker would unless it was freeleech), free (left out),
     unknown (torrents with no record), n."""
@@ -456,12 +456,12 @@ def seedbox_totals(rows: list[dict], arr: dict[str, float] | None = None) -> dic
     return out
 
 
-def seedbox_rows() -> tuple[list[dict] | None, bool]:
-    """(the seedbox's torrents, offline). None when the seedbox isn't set up."""
+def offsite_rows() -> tuple[list[dict] | None, bool]:
+    """(the offsite box's torrents, offline). None when the offsite box isn't set up."""
     try:
-        if not t.seedbox_listing_on():
+        if not t.offsite_listing_on():
             return None, False
-        rows = t.seedbox_downloads()
+        rows = t.offsite_downloads()
     except Exception:  # noqa: BLE001
         return None, False
     return rows, any(r.get("_sb_offline") for r in rows)
@@ -470,9 +470,9 @@ def seedbox_rows() -> tuple[list[dict] | None, bool]:
 # =============================================================
 # 🖼 the screen
 # =============================================================
-def trackers_to_show(seedbox: dict[str, dict]) -> list[str]:
+def trackers_to_show(offsite: dict[str, dict]) -> list[str]:
     private = set(getattr(t, "_configured_cache", {}).get("private") or ())
-    return [tid for tid in TRACKERS if tid in private or has_login(tid) or tid in seedbox]
+    return [tid for tid in TRACKERS if tid in private or has_login(tid) or tid in offsite]
 
 
 def snapshot(force: bool = False) -> dict:
@@ -481,12 +481,12 @@ def snapshot(force: bool = False) -> dict:
         t.refresh_configured_indexers()
     except Exception:  # noqa: BLE001 — Jackett down: still show what's known
         pass
-    rows, offline = seedbox_rows()
-    sb = seedbox_totals(rows or [], arr_factors(force) if rows else {})
+    rows, offline = offsite_rows()
+    sb = offsite_totals(rows or [], arr_factors(force) if rows else {})
     shown = trackers_to_show(sb)
     return {"at": time.time(), "trackers": shown,
             "accounts": {tid: account(tid, force) for tid in shown},
-            "seedbox": sb, "seedbox_on": rows is not None, "seedbox_offline": offline}
+            "offsite": sb, "offsite_on": rows is not None, "offsite_offline": offline}
 
 
 def _ago(at: float, now: float) -> str:
@@ -513,34 +513,34 @@ def account_line(acc: dict, now: float | None = None) -> str:
 
 def render(snap: dict) -> tuple[str, InlineKeyboardMarkup]:
     now = time.time()
-    lines = ["📊 <b>Private tracker ratio</b>", ""]
+    lines = ["📊 <b>Private indexer ratio</b>", ""]
     if not snap["trackers"]:
-        lines.append("No private tracker set up yet. Log in to one with /trackers, then add its "
+        lines.append("No private indexer set up yet. Log in to one with /trackers, then add its "
                      "cookie for the account ratio (see the bot's README).")
     for tid in snap["trackers"]:
         meta = TRACKERS[tid]
         lines.append(f"{meta['icon']} <b>{meta['name']}</b>")
         lines.append("🔐 Account: " + account_line(snap["accounts"][tid], now))
-        sb = snap["seedbox"].get(tid)
+        sb = snap["offsite"].get(tid)
         if sb:
-            lines.append(seedbox_line(sb))
-        elif snap["seedbox_on"]:
-            lines.append("☁️ Seedbox: none of its torrents there now")
+            lines.append(offsite_line(sb))
+        elif snap["offsite_on"]:
+            lines.append("☁️ Offsite box: none of its torrents there now")
         lines.append("")
-    if any(snap["seedbox"].get(tid) for tid in snap["trackers"]):
-        lines.append("<i>Account is what the tracker counts. Seedbox is only what its qBittorrent did for "
+    if any(snap["offsite"].get(tid) for tid in snap["trackers"]):
+        lines.append("<i>Account is what the tracker counts. Offsite box is only what its qBittorrent did for "
                      "torrents still on it, with freeleech downloads left out as they were when grabbed "
                      "(the bot's tag, or Sonarr/Radarr's freeleech flag). A torrent with neither is counted "
                      "in full.</i>")
-    if snap.get("seedbox_offline"):
-        lines.append("<i>The seedbox isn't answering: its numbers are from the last time it did.</i>")
+    if snap.get("offsite_offline"):
+        lines.append("<i>The offsite box isn't answering: its numbers are from the last time it did.</i>")
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="rto:ref")]])
     return "\n".join(lines).rstrip(), kb
 
 
-def seedbox_line(sb: dict) -> str:
+def offsite_line(sb: dict) -> str:
     n = sb["n"]
-    line = (f"☁️ Seedbox: {fmt_ratio(ratio_of(sb['up'], sb.get('counted', sb['down'])))}  "
+    line = (f"☁️ Offsite box: {fmt_ratio(ratio_of(sb['up'], sb.get('counted', sb['down'])))}  "
             f"⬆️ {human(sb['up'])} · ⬇️ {human(sb.get('counted', sb['down']))}")
     if sb.get("free"):
         line += f" (+{human(sb['free'])} freeleech, not counted)"
@@ -552,12 +552,12 @@ def seedbox_line(sb: dict) -> str:
 
 def hunt_line() -> str:
     """Blocking. One line for 🏹 Hunt's notes ("" when the account ratio isn't known)."""
-    if not PT_COOKIE:
+    if not PX_COOKIE:
         return ""
-    acc = account("privtracker")
+    acc = account("privindex")
     if acc.get("error") or acc.get("missing"):
         return ""
-    return (f"Your PrivTracker ratio: {fmt_ratio(acc['ratio'])} "
+    return (f"Your PrivIndex ratio: {fmt_ratio(acc['ratio'])} "
             f"(⬆️ {human(acc['up'])} · ⬇️ {human(acc['down'])}).")
 
 
@@ -572,7 +572,7 @@ def _is_owner(update: Update) -> bool:
 async def ratio_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_owner(update):
         return
-    msg = await update.effective_message.reply_text("📊 <b>Private tracker ratio</b>\n<i>Reading…</i>",
+    msg = await update.effective_message.reply_text("📊 <b>Private indexer ratio</b>\n<i>Reading…</i>",
                                                     parse_mode="HTML")
     try:
         snap = await asyncio.to_thread(snapshot)
@@ -609,5 +609,5 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 def register(app) -> None:
     app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^rto:"))
     app.add_handler(CommandHandler(["ratio", "trackerratio"], ratio_cmd))
-    print(f"✅ /ratio registered  (PrivTracker account: {'cookie set' if PT_COOKIE else 'no PT_COOKIE'}, "
-          f"BookTracker account: {'BKT_ID set' if BKT_ID else 'no BKT_ID'})")
+    print(f"✅ /ratio registered  (PrivIndex account: {'cookie set' if PX_COOKIE else 'no PX_COOKIE'}, "
+          f"BookIndex account: {'BKX_ID set' if BKX_ID else 'no BKX_ID'})")

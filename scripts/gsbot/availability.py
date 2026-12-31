@@ -11,9 +11,9 @@ timeout (AVAIL_TIMEOUT seconds, default 4):
                  machine doesn't run, or an app only on the media PC, never shows as down.
   🖥 PC          Hermes, Hermes status and Ollama (when set in .env); the media PC over SSH
                  (when MEDIA_HOST is set)
-  📦 Seedbox     its SSH port (the greeting, no login) and its qBittorrent web page
-                 (from scripts/seedbox/seedbox.env)
-  🌍 Internet    Telegram, GitHub, TVmaze, PrivTracker's site, and TMDb / Anthropic when
+  📦 Offsite box     its SSH port (the greeting, no login) and its qBittorrent web page
+                 (from scripts/offsite/offsite.env)
+  🌍 Internet    Telegram, GitHub, TVmaze, PrivIndex's site, and TMDb / Anthropic when
                  their keys are set
 
 Left out on purpose: Kometa and every container in CONTAINER_SCHEDULE (they run on a
@@ -46,7 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 ICON = {"up": "🟢", "paused": "⏸", "warn": "🟠", "down": "🔴"}
 GROUPS = [("docker", "🐳 Docker"), ("pi", "🏠 On the Pi"), ("pc", "🖥 PC"),
-          ("seedbox", "📦 Seedbox"), ("internet", "🌍 Internet")]
+          ("offsite", "📦 Offsite box"), ("internet", "🌍 Internet")]
 ALWAYS_SKIP = {"kometa"}
 
 # app → (label, container, URL env var, default URL)
@@ -75,11 +75,11 @@ def timeout_s() -> float:
 # what to leave out
 # =============================================================
 def _retired() -> set[str]:
-    """Seedbox only: the Pi's qBittorrent (container and app), which nothing uses any more. It is
+    """Offsite box only: the Pi's qBittorrent (container and app), which nothing uses any more. It is
     not checked, and not named among what was left out either."""
     try:
         import torrent2
-        if torrent2.seedbox_only():
+        if torrent2.offsite_only():
             return {"qbittorrent", _env("QBIT_CONTAINER", "qbittorrent").lower()}
     except Exception:  # noqa: BLE001 — outside the bot: check everything, as before
         pass
@@ -246,13 +246,13 @@ def _short_error(e: Exception) -> str:
 # =============================================================
 # which probes, from the settings
 # =============================================================
-def seedbox_settings(path: str = "") -> dict:
-    """SEEDBOX_SSH_HOST / _PORT and SEEDBOX_QBIT_URL from seedbox.env (no secret is read).
-    {} when the seedbox is switched off in 🎛 Features (and no path is given)."""
-    if not path and not features.on("seedbox"):
+def offsite_settings(path: str = "") -> dict:
+    """OFFSITE_SSH_HOST / _PORT and OFFSITE_QBIT_URL from offsite.env (no secret is read).
+    {} when the offsite box is switched off in 🎛 Features (and no path is given)."""
+    if not path and not features.on("offsite"):
         return {}
-    path = path or _env("SEEDBOX_ENV", os.path.join(HERE, "..", "seedbox", "seedbox.env"))
-    want = ("SEEDBOX_SSH_HOST", "SEEDBOX_SSH_PORT", "SEEDBOX_QBIT_URL")
+    path = path or _env("OFFSITE_ENV", os.path.join(HERE, "..", "offsite", "offsite.env"))
+    want = ("OFFSITE_SSH_HOST", "OFFSITE_SSH_PORT", "OFFSITE_QBIT_URL")
     out = {}
     try:
         with open(path, encoding="utf-8") as fh:
@@ -277,7 +277,7 @@ def _with_port(url: str, port: int) -> str:
     return re.sub(r"(//[^/:]+)(:\d+)?(/.*)?$", rf"\g<1>:{port}", url) if url else ""
 
 
-def build_probes(container_names: set[str], skip: set[str], seedbox: dict | None = None) -> list[dict]:
+def build_probes(container_names: set[str], skip: set[str], offsite: dict | None = None) -> list[dict]:
     """[{group, name, kind, target}] for everything set up on this machine."""
     names = {n.lower() for n in container_names}
     probes: list[dict] = []
@@ -306,21 +306,21 @@ def build_probes(container_names: set[str], skip: set[str], seedbox: dict | None
     if _env("MEDIA_HOST"):
         add("pc", "Media PC (SSH)", "ssh_alias", _env("MEDIA_HOST"))
 
-    sb = seedbox_settings() if seedbox is None else seedbox
-    if sb.get("SEEDBOX_SSH_HOST"):
+    sb = offsite_settings() if offsite is None else offsite
+    if sb.get("OFFSITE_SSH_HOST"):
         try:
-            port = int(sb.get("SEEDBOX_SSH_PORT") or 22)
+            port = int(sb.get("OFFSITE_SSH_PORT") or 22)
         except ValueError:
             port = 22
-        add("seedbox", "Seedbox (SSH)", "ssh_port", (sb["SEEDBOX_SSH_HOST"], port))
-    if sb.get("SEEDBOX_QBIT_URL"):
-        add("seedbox", "Seedbox qBittorrent", "http", sb["SEEDBOX_QBIT_URL"].rstrip("/"))
+        add("offsite", "Offsite box (SSH)", "ssh_port", (sb["OFFSITE_SSH_HOST"], port))
+    if sb.get("OFFSITE_QBIT_URL"):
+        add("offsite", "Offsite box qBittorrent", "http", sb["OFFSITE_QBIT_URL"].rstrip("/"))
 
     add("internet", "Telegram", "http", "https://api.telegram.org")
     add("internet", "GitHub", "http", "https://api.github.com")
     add("internet", "TVmaze", "http", _env("TVMAZE_URL", "https://api.tvmaze.com").rstrip("/"))
     if _env("JACKETT_API_KEY") or "jackett" in names:
-        add("internet", "PrivTracker (site)", "http", "https://www.privtracker.example")
+        add("internet", "PrivIndex (site)", "http", "https://www.privindex.example")
     if _env("TMDB_API_KEY"):
         add("internet", "TMDb", "http", "https://api.themoviedb.org")
     if _env("ANTHROPIC_API_KEY"):

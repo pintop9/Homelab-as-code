@@ -772,7 +772,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(pi_container_memory_bytes{name=~\"victoriametrics|grafana|node-exporter|docker-stats|socket-proxy-ro|ci-runners|seedbox-exporter|uplink-exporter|status-page\"})",
+          "expr": "sum(pi_container_memory_bytes{name=~\"victoriametrics|grafana|node-exporter|docker-stats|socket-proxy-ro|ci-runners|offsite-exporter|uplink-exporter|status-page\"})",
           "legendFormat": "",
           "datasource": {
             "type": "prometheus",
@@ -822,7 +822,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * sum(rate(pi_container_cpu_seconds_total{name=~\"victoriametrics|grafana|node-exporter|docker-stats|socket-proxy-ro|ci-runners|seedbox-exporter|uplink-exporter|status-page\"}[5m]))",
+          "expr": "100 * sum(rate(pi_container_cpu_seconds_total{name=~\"victoriametrics|grafana|node-exporter|docker-stats|socket-proxy-ro|ci-runners|offsite-exporter|uplink-exporter|status-page\"}[5m]))",
           "legendFormat": "",
           "datasource": {
             "type": "prometheus",
@@ -940,7 +940,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "pi_container_memory_bytes{name=~\"victoriametrics|grafana|node-exporter|docker-stats|socket-proxy-ro|ci-runners|seedbox-exporter|uplink-exporter|status-page\"}",
+          "expr": "pi_container_memory_bytes{name=~\"victoriametrics|grafana|node-exporter|docker-stats|socket-proxy-ro|ci-runners|offsite-exporter|uplink-exporter|status-page\"}",
           "legendFormat": "{{name}}",
           "datasource": {
             "type": "prometheus",
@@ -1313,7 +1313,7 @@
   "links": [
     {"title": "CI Runners", "type": "link", "url": "/d/pi-ci-runners", "icon": "dashboard"},
     {"title": "Runner Performance", "type": "link", "url": "/d/pi-runner-perf", "icon": "dashboard"},
-    {"title": "Seedbox", "type": "link", "url": "/d/pi-seedbox", "icon": "dashboard"},
+    {"title": "Offsite box", "type": "link", "url": "/d/pi-offsite", "icon": "dashboard"},
     {"title": "Uplink", "type": "link", "url": "/d/pi-uplink", "icon": "dashboard"}
   ]
 }

@@ -36,7 +36,7 @@ flowchart LR
         db[("kagent-db<br/>Hermes memory")]
     end
 
-    sb["☁️ Seedbox<br/>downloads + seeds"]
+    sb["☁️ Offsite box<br/>downloads + seeds"]
 
     subgraph PC["💻 LAN PC (GPU)"]
         hermes["Hermes agent<br/>kagent + Ollama"]
@@ -75,7 +75,7 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | `vpn` | Gluetun, kill switch built in | with the downloader |
 | `dns` | Pi-hole for the house | Pi |
 | `ai-memory` | kagent-db (Postgres + pgvector) | Pi |
-| `monitoring` | Grafana + VictoriaMetrics + node-exporter + container stats, CI runners, seedbox and uplink exporters | Pi |
+| `monitoring` | Grafana + VictoriaMetrics + node-exporter + container stats, CI runners, offsite box and uplink exporters | Pi |
 
 ## 🐳 Services
 
@@ -109,7 +109,7 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | VictoriaMetrics, node-exporter, docker-stats | monitoring | 127.0.0.1 only | keep 90 days of numbers: the Pi's, and each container's |
 | socket-proxy-ro | monitoring | — (no network) | docker-stats' read-only way to Docker |
 | ci-runners | monitoring | 127.0.0.1 only | the repo's CI runners and jobs, read from GitHub every minute ("CI runners" dashboard) |
-| seedbox-exporter | monitoring | 127.0.0.1 only | the seedbox sync's copies, disk use and errors ("Seedbox" dashboard) |
+| offsite-exporter | monitoring | 127.0.0.1 only | the offsite box sync's copies, disk use and errors ("Offsite box" dashboard) |
 | uplink-exporter | monitoring | 127.0.0.1 only | the Pi's way out, probed every 30 s: router, internet, DNS, the Cloudflare tunnel, Jellyfin from outside, re-sent packets ("Uplink" dashboard) |
 | status-page | monitoring | 127.0.0.1 only | the public status page, figures only ([section](#-public-status-page)) |
 
@@ -130,7 +130,6 @@ used when no compose file exists yet.
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Deploy, verify and recover the Pi |
 | [scripts/gsbot/README.md](scripts/gsbot/README.md) | The Telegram bot: every command |
 | [hermes/README.md](hermes/README.md) | Hermes, the IT agent |
-| [hermes/npu-agent/README.md](hermes/npu-agent/README.md) | Hermes's small standby on the laptop NPU |
 | [picc/README.md](picc/README.md) | picc, the terminal dashboard |
 | [whatsapp-bot/README.md](whatsapp-bot/README.md) | The WhatsApp translator bot (English ↔ another language) |
 | [helm/pi-stack/README.md](helm/pi-stack/README.md) | The stack on Kubernetes |
@@ -159,8 +158,8 @@ cp scripts/gsbot/.env.example      scripts/gsbot/.env         # the Telegram bot
 cp kagentdb/db.env.example         kagentdb/db.env            # only for the Hermes memory DB
 cp cloudflared/tunnel.env.example  cloudflared/tunnel.env     # only for Jellyfin from anywhere
                                                               # watchsync/watchsync.env: watchsync/setup.sh writes it
-cp scripts/seedbox/seedbox.env.example scripts/seedbox/seedbox.env   # only with a seedbox
-chmod 600 qbittorrent/vpn.env scripts/gsbot/.env kagentdb/db.env cloudflared/tunnel.env scripts/seedbox/seedbox.env
+cp scripts/offsite/offsite.env.example scripts/offsite/offsite.env   # only with an offsite box
+chmod 600 qbittorrent/vpn.env scripts/gsbot/.env kagentdb/db.env cloudflared/tunnel.env scripts/offsite/offsite.env
 ```
 
 To see them all later (set or missing, fingerprint, age, rotate/expiry, never the values), send
@@ -203,7 +202,7 @@ Only `TELEGRAM_BOT_TOKEN` is needed to start. Each other key turns on the featur
 | `JACKETT_ADMIN_PASSWORD` | `/trackers` logins | only if you gave Jackett an admin password |
 | `LOCAL_AI_URL`, `HERMES_URL` | `/ai`, `/hermes` | not keys: the address of your PC (`scripts/gsbot/README.md` → 10 and 13) |
 
-`/codex` signs in with `bash scripts/gsbot/install-codex.sh` (no key in `.env`). The seedbox
+`/codex` signs in with `bash scripts/gsbot/install-codex.sh` (no key in `.env`). The offsite box
 sync reuses the Telegram, Plex and Jellyfin keys from this file. After changing `.env`, use
 `/fix` → Restart in Telegram (or `sudo systemctl restart gsbot` over SSH).
 
@@ -220,10 +219,10 @@ bash config/kometa/apply-config.sh            # adds this repo's libraries/setti
 Use the same Plex token and TMDb key as above. The other keys in the template (OMDb,
 MDBList, Trakt…) are optional.
 
-#### Seedbox (`scripts/seedbox/seedbox.env`)
+#### Offsite box (`scripts/offsite/offsite.env`)
 
-`SEEDBOX_QBIT_URL`, `SEEDBOX_QBIT_USER`, `SEEDBOX_QBIT_PASS` and the SSH details come from
-the seedbox's control panel. See [Seedbox sync](#set-it-up-once-the-seedbox-is-ordered).
+`OFFSITE_QBIT_URL`, `OFFSITE_QBIT_USER`, `OFFSITE_QBIT_PASS` and the SSH details come from
+the offsite box's control panel. See [Offsite box sync](#set-it-up-once-the-offsite-box-is-ordered).
 
 #### WhatsApp translator bot (`whatsapp-bot/.env`)
 
@@ -319,24 +318,34 @@ and the new-video scan look at the mini PC).
 | Pi | `agent`, `dns`, `ai-memory`, `monitoring` |
 
 1. **Mini PC:** Debian 13 (server, no desktop), a fixed address in the router (e.g. `192.168.1.4`),
-   `sudo apt install git openssh-server mergerfs`.
-2. **Drives:** stop the media containers on the Pi (`docker compose stop`), put the drives in the
-   2-bay enclosure on the mini PC. Nothing is formatted or copied: copy the drive lines of the Pi's
-   `/etc/fstab` (the UUIDs and the mergerfs pools) to the mini PC's `/etc/fstab`, create the same
-   mount folders, `sudo mount -a`. Check: `ls /storage/shows /storage/movies /mnt/HDD/appdata`.
-3. **Repo + roles on the mini PC:**
+   `sudo apt install git mergerfs`. In Debian's installer leave root's password empty, so your user gets `sudo`,
+   and tick "SSH server" and "standard system utilities".
+2. **Drives:** only after Debian is installed on the mini PC's own drive. Stop the media containers on the Pi
+   (`docker compose stop`), unmount the drives, then put an NVMe stick into each free M.2 slot of the mini PC and every
+   other drive on its USB. Nothing is formatted or copied: copy the drive lines of the Pi's `/etc/fstab` (the UUIDs and the
+   mergerfs pools) to the mini PC's `/etc/fstab`, create the same mount folders, `sudo mount -a`. Check: `ls /storage/shows /storage/movies /mnt/HDD/appdata`.
+3. **Repo + roles on the mini PC.** The repo is private, so give the PC its own read-only key first:
    ```bash
-   git clone https://github.com/your-github-user/homelab-as-code.git ~/homelab-as-code && cd ~/homelab-as-code
-   ./install.sh --roles media-server,downloader     # asks for the VPN key, starts everything
-   sudo usermod -aG docker $USER                    # then log out and in
+   ssh-keygen -t ed25519 -N '' -f ~/.ssh/github_deploy
+   printf 'Host github.com\n  IdentityFile ~/.ssh/github_deploy\n' >> ~/.ssh/config
+   cat ~/.ssh/github_deploy.pub     # GitHub → the repo → Settings → Deploy keys → Add (no write access)
+   git clone git@github.com:your-github-user/homelab-as-code.git ~/homelab-as-code && cd ~/homelab-as-code
+   ./install.sh --roles media-server,downloader     # installs Docker, then asks you to log out and in
+   ./install.sh --roles media-server,downloader     # again after that: asks for the VPN key, starts everything
    ```
    Copy `cloudflared/tunnel.env` and `config/kometa/config.yml` from the Pi if you use them.
-4. **Hardware transcoding** (the i5's Quick Sync), on the mini PC: get the host's render group id
-   with `getent group render | cut -d: -f3`, then run:
-   `cp media/docker-compose.quicksync.yml docker-compose.override.yml && RENDER_GID=$(getent group render | cut -d: -f3) docker compose up -d plex jellyfin`.
-   The override adds that group to both containers so their PUID/PGID can open `/dev/dri/renderD128`;
-   then switch Quick Sync on in Jellyfin / Plex (steps in that file).
-5. **The Pi lets go of the media roles:** `./install.sh` on the Pi, untick media-server, downloader
+   The installer also makes the shared folders (`/storage/shows`, `/mnt/HDD/downloads`, …) for user 1000 when
+   they're missing: Docker would make them as root, and Sonarr, Radarr and qBittorrent couldn't write there.
+   The downloader role starts qBittorrent too. If the offsite box does all the downloading, keep it off: add `qbittorrent:`
+   with `scale: 0` under `services:` in the mini PC's `docker-compose.override.yml`, then `docker compose up -d`.
+4. **Hardware transcoding** (the i5's Quick Sync): `./install.sh` sets it up when it finds an Intel GPU. It copies
+   `media/docker-compose.quicksync.yml` to `docker-compose.override.yml` (which also raises the Pi-sized memory caps) and writes
+   `RENDER_GID`, the group that may open `/dev/dri/renderD128`, into `.env`. Leave that line there: every later
+   `docker compose` command needs it. Then switch Quick Sync on in Jellyfin / Plex (steps in that file).
+5. **Updates on the mini PC:** `sudo bash scripts/install-auto-update.sh`, once. It checks GitHub every 5 minutes and
+   deploys a merge like the Pi does; no webhook or tunnel needed there. It has no bot, so it sends no Telegram
+   messages: `journalctl -u pi-github-webhook -n 50` shows what it did.
+   Then **the Pi lets go of the media roles:** `./install.sh` on the Pi, untick media-server, downloader
    and vpn (their containers are removed; settings were on the drives, which moved).
 6. **Link the bot**, on the Pi: `bash scripts/link-media-pc.sh 192.168.1.4 <user>` (asks the mini
    PC's password once, shows its host key for you to confirm, points the bot's Plex / qBittorrent /
@@ -621,6 +630,11 @@ The first pass can take a few minutes on a big library; after that it only copie
   tells you what changed.
 - **More often or less often:** `echo WATCHSYNC_EVERY=900 >> .env && docker compose up -d watchsync`
   (seconds; 900 = every 15 minutes, uses a bit more CPU).
+- **Without the admin key:** `watchsync/setup.sh --user-token` gives `watchsync` a Jellyfin token of the synced user
+  instead of the API key, which can do everything. No password: the bot's key approves it through Quick Connect, and
+  the file changes only after the token has been tried. For one synced user who isn't a Jellyfin admin
+  (same name on Plex and Jellyfin: add it, `--user-token NAME`; other people then stop syncing). To revoke it:
+  Jellyfin → Dashboard → Devices → `watchsync`. Back to the key: `watchsync/setup.sh --admin-key`.
 - **New token / other user:** `watchsync/setup.sh --reset`.
 - **Ran `./install.sh` again?** Watch sync stays on as long as the media-server role does.
   If it ever isn't running, `watchsync/setup.sh` turns it back on and keeps your tokens.
@@ -658,8 +672,8 @@ By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/
 - **TV guide:** the setup also adds what's on now and next, about three days ahead, from a public guide feed
   (`FEED_URL` in `livetv/guide.py`). The feed's picture links don't load, so `guide.py` keeps our channels'
   programmes, gives each one a picture of its channel's logo and writes `guide.xml` into Jellyfin's config; the bot
-  rewrites it twice a day. A recording without a picture gets one from the video. Each channel's `tvg-id` in
-  `livetv/germany.m3u` is that feed's id for the channel, which is how Jellyfin matches them: a channel with
+  rewrites it twice a day and has Jellyfin read it right away. A recording without a picture gets one from the
+  video. Each channel's `tvg-id` in `livetv/germany.m3u` is that feed's id for the channel, which is how Jellyfin matches them: a channel with
   the wrong id shows no programmes. `LIVETV_GUIDE_URL=none` in `.env` leaves the guide out. By hand: Dashboard →
   **Live TV** → **+** next to TV Guide Data Providers → **XMLTV** → the feed's address.
 - **Recordings:** go to `/mnt/Giant/Recordings` (inside Jellyfin: `/recordings`), the one folder besides its
@@ -667,6 +681,11 @@ By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/
   (`LIVETV_RECORDINGS=none` leaves the setting alone). To record, your Jellyfin user needs "Allow Live TV
   recording management" (Dashboard → Users → the user). Recording copies the stream as it is, so it costs the
   Pi little; an hour is roughly 1–2 GB.
+  - **Reruns:** a series recording takes new episodes only. The guide marks a rerun in its title; `guide.py` turns
+    that into the mark Jellyfin understands. To record a show's reruns too, turn off "Record only new episodes" in that series'
+    settings in Jellyfin (Survivor needs that: Channel 13 blocks its first airing on the internet).
+  - **Deleting:** an admin can delete a recording in Jellyfin (⋮ → Delete media). For another user: Dashboard → Users → the user →
+    "Allow media deletion from" → only **Recordings**. The bot removes the English subtitles it made for it.
 - **Which channels work right now:** `python3 livetv/setup.py --check` (changes nothing).
 - **A channel stopped, or you want another one:** change its address in `livetv/germany.m3u` (look in iptv-org's
   list), merge, and run `python3 livetv/setup.py` again. A merge alone doesn't update Jellyfin's copy.
@@ -708,8 +727,8 @@ and the bot's `/mediacheck` alerts you when a container falls out of sync with i
 |---|---|
 | `/storage/shows/.tv-sonarr` | qBittorrent's `tv-sonarr` category: Sonarr's downloads, until Sonarr imports them |
 | `/storage/movies/.radarr` | qBittorrent's `radarr` category: Radarr's downloads, until Radarr imports them |
-| `/storage/shows/.seedbox-tv-sonarr`, `/storage/movies/.seedbox-radarr` | the seedbox sync's copies of Sonarr's and Radarr's grabs, until they import them (a rename) |
-| `<library>/.seedbox-incoming` | the seedbox sync's copies in progress; the finished copy is renamed in at once (`SEEDBOX_INCOMING` moves it, only ever to the big drive) |
+| `/storage/shows/.offsite-tv-sonarr`, `/storage/movies/.offsite-radarr` | the offsite box sync's copies of Sonarr's and Radarr's grabs, until they import them (a rename) |
+| `<library>/.offsite-incoming` | the offsite box sync's copies in progress; the finished copy is renamed in at once (`OFFSITE_INCOMING` moves it, only ever to the big drive) |
 | `<library>/.hermes-trash-YYYYMMDD-<name>` | Hermes's 14-day trash; restoring renames it straight back |
 
 On this Pi `/storage` itself is a plain folder on the SD card (`/storage/shows` and
@@ -726,225 +745,225 @@ python3 scripts/move-hidden-folders.py --apply   # does it (as your user, not su
 
 It points qBittorrent's categories and incomplete-torrents folder at the new places, moves each
 torrent with qBittorrent's own "set location" (so seeding continues), moves the leftovers, and
-removes the emptied hidden folder. It holds the seedbox sync's lock while it runs and leaves
-the seedbox sync's `.seedbox-*` folders and Hermes's trash where they are. Sonarr and Radarr see `/storage` too
+removes the emptied hidden folder. It holds the offsite box sync's lock while it runs and leaves
+the offsite box sync's `.offsite-*` folders and Hermes's trash where they are. Sonarr and Radarr see `/storage` too
 (`docker-compose.yml`), so they can follow.
 
-### 📦 Seedbox sync (BookTracker + PrivTracker)
+### 📦 Offsite box sync (BookIndex + PrivIndex)
 
-A seedbox downloads and seeds; Sonarr, Radarr, Jackett and the bot stay on the Pi and send to it. The Pi starts pulling a copy over SFTP within seconds of a download finishing, has Sonarr/Radarr import it with a rename (no second copy), and cleans up PrivTracker torrents once they're safe to delete.
+An offsite box downloads and seeds; Sonarr, Radarr, Jackett and the bot stay on the Pi and send to it. The Pi starts pulling a copy over SFTP within seconds of a download finishing, has Sonarr/Radarr import it with a rename (no second copy), and cleans up PrivIndex torrents once they're safe to delete.
 
 <details>
 <summary><b>How it works and setup</b></summary>
 
-Home is behind CGNAT, so nothing at home can seed (0 KB uploaded in 3 days). Private trackers
-(BookTracker, PrivTracker) need seeding, so a **seedbox** downloads and seeds, and the Pi keeps a
+Home is behind CGNAT, so nothing at home can seed (0 KB uploaded in 3 days). Private indexers
+(BookIndex, PrivIndex) need seeding, so an **offsite box** downloads and seeds, and the Pi keeps a
 copy for Plex/Jellyfin. Pick one with enough monthly upload (often
-SFTP on port 22 doesn't count against it, so keep `SEEDBOX_TRANSFER=rclone`).
+SFTP on port 22 doesn't count against it, so keep `OFFSITE_TRANSFER=rclone`).
 
 ```
-Sonarr / Radarr / the bot (via Jackett, on the Pi) → .torrent uploaded to the seedbox's qBittorrent
-BKT / PT by hand → .torrent in the seedbox's qBittorrent → it downloads + seeds (fast, connectable)
+Sonarr / Radarr / the bot (via Jackett, on the Pi) → .torrent uploaded to the offsite box's qBittorrent
+BKX / PX by hand → .torrent in the offsite box's qBittorrent → it downloads + seeds (fast, connectable)
         → the Pi notices within ~15 s and pulls a copy over SSH (outbound: CGNAT doesn't matter)
         → /storage/movies, /storage/shows, audiobooks → Plex + Jellyfin rescan
         → Sonarr / Radarr grabs: hidden folder inside their library → the app imports it with a rename
 ```
 
-`scripts/seedbox/seedbox_sync.py`, run by the `seedbox-sync` systemd timer and the `seedbox-watch` service:
+`scripts/offsite/offsite_sync.py`, run by the `offsite-sync` systemd timer and the `offsite-watch` service:
 
 - **What it copies:** finished torrents (`progress = 1`) that aren't synced yet. It goes by the
-  seedbox's qBittorrent **category**, or by the tracker if there's none:
+  offsite box's qBittorrent **category**, or by the tracker if there's none:
 
   | category | goes to |
   |---|---|
-  | `bkt` | `/mnt/HDD/downloads/audiobooks` (where `/ab` saves too) |
-  | `pt-movies` | `/storage/movies` |
-  | `pt-shows` | `/storage/shows` (inside the show's own folder, `SEEDBOX_SHOW_FOLDERS`; one whole season lands as `<Show>/Season N`, not under its release name) |
-  | `pt` | `/mnt/HDD/downloads/seedbox` (sort by hand) |
-  | `tv-sonarr` / `radarr` | `/storage/shows/.seedbox-tv-sonarr` / `/storage/movies/.seedbox-radarr`, then Sonarr/Radarr import it |
-  | `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other` | sent by the bot with `QBIT_SEEDBOX=on`: the library folders, or `/mnt/HDD/downloads/seedbox` |
-  | `pt-hunt` / `seed` | **never copied**: seed-only (`SEEDBOX_SEED_ONLY`). 🏹 Hunt grabs use `pt-hunt`, the bot's 🌱 Seed only answer uses `seed` |
+  | `bkx` | `/mnt/HDD/downloads/audiobooks` (where `/ab` saves too) |
+  | `px-movies` | `/storage/movies` |
+  | `px-shows` | `/storage/shows` (inside the show's own folder, `OFFSITE_SHOW_FOLDERS`; one whole season lands as `<Show>/Season N`, not under its release name) |
+  | `px` | `/mnt/HDD/downloads/offsite` (sort by hand) |
+  | `tv-sonarr` / `radarr` | `/storage/shows/.offsite-tv-sonarr` / `/storage/movies/.offsite-radarr`, then Sonarr/Radarr import it |
+  | `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other` | sent by the bot with `QBIT_OFFSITE=on`: the library folders, or `/mnt/HDD/downloads/offsite` |
+  | `px-hunt` / `seed` | **never copied**: seed-only (`OFFSITE_SEED_ONLY`). 🏹 Hunt grabs use `px-hunt`, the bot's 🌱 Seed only answer uses `seed` |
 - **Only video comes home.** A movie, show or audiobook torrent that holds a program (`.exe`, `.scr`, `.msi`, …) is refused whole:
-  stopped on the seedbox, never copied, and Telegram tells you. When Sonarr or Radarr grabbed it, the sync marks it as failed there
+  stopped on the offsite box, never copied, and Telegram tells you. When Sonarr or Radarr grabbed it, the sync marks it as failed there
   (blocklisted, as Activity → Remove → Blocklist does), so they search for another release by themselves; the torrent stays on the
-  seedbox (`SEEDBOX_ARR_FAIL_FAKES=off` in seedbox.env turns this off). Programs you download yourself are fine in `sb-other` and `pt`
-  (`SEEDBOX_PROGRAMS_OK`); to get a refused one anyway, set its category to `sb-other` in qBittorrent; the sync then starts it seeding again. For movies and shows (`SEEDBOX_VIDEO_ONLY`) only video, subtitles and archives (zip, rar)
-  are copied; `.nfo`, pictures, samples and the rest stay on the seedbox. The bot's watch list also ignores releases uploaded more
+  offsite box (`OFFSITE_ARR_FAIL_FAKES=off` in offsite.env turns this off). Programs you download yourself are fine in `sb-other` and `px`
+  (`OFFSITE_PROGRAMS_OK`); to get a refused one anyway, set its category to `sb-other` in qBittorrent; the sync then starts it seeding again. For movies and shows (`OFFSITE_VIDEO_ONLY`) only video, subtitles and archives (zip, rar)
+  are copied; `.nfo`, pictures, samples and the rest stay on the offsite box. The bot's watch list also ignores releases uploaded more
   than a day before the episode aired (`WATCH_EARLY_HOURS`): those are fakes.
 
-  Other categories stay on the seedbox. Change the table with `SEEDBOX_DEST`.
+  Other categories stay on the offsite box. Change the table with `OFFSITE_DEST`.
 - **Why Sonarr/Radarr grabs land inside the library:** Sonarr and Radarr import into `/shows` and
   `/movies` (`/storage/shows`, `/storage/movies`). A file in another folder (another drive, or just
   another container mount such as `/downloads`) is imported by copying it again on the Pi: minutes for
   a big file on the USB drives, with two copies on disk meanwhile.
-  From the hidden `.seedbox-tv-sonarr` / `.seedbox-radarr` folders, on the same pool and the same
+  From the hidden `.offsite-tv-sonarr` / `.offsite-radarr` folders, on the same pool and the same
   mount, the import is a rename: one copy, nothing left behind.
-- **When it looks:** the `seedbox-watch` service asks the seedbox's qBittorrent every 15 seconds
+- **When it looks:** the `offsite-watch` service asks the offsite box's qBittorrent every 15 seconds
   what changed (`/sync/maindata`: a few hundred bytes while nothing does) and starts the sync as soon
-  as a torrent reaches 100 %. The seedbox can't call the Pi (CGNAT), so the Pi asks. The timer still
-  runs every 15 minutes as the fallback (`SEEDBOX_WATCH_FALLBACK_MIN`). `SEEDBOX_WATCH=off` turns the
-  watcher off and the timer back to every 2 minutes (`SEEDBOX_EVERY_MIN`). After changing these, run
-  `sudo bash scripts/seedbox/install.sh` again (the bot's `/steps` offers it after a merge that changes
-  it). The watcher starts again on its own when a deploy changes `seedbox_sync.py`.
-  Logs: `journalctl -u seedbox-watch -u seedbox-sync -n 50`.
+  as a torrent reaches 100 %. The offsite box can't call the Pi (CGNAT), so the Pi asks. The timer still
+  runs every 15 minutes as the fallback (`OFFSITE_WATCH_FALLBACK_MIN`). `OFFSITE_WATCH=off` turns the
+  watcher off and the timer back to every 2 minutes (`OFFSITE_EVERY_MIN`). After changing these, run
+  `sudo bash scripts/offsite/install.sh` again (the bot's `/steps` offers it after a merge that changes
+  it). The watcher starts again on its own when a deploy changes `offsite_sync.py`.
+  Logs: `journalctl -u offsite-watch -u offsite-sync -n 50`.
 - **How it copies:** **rclone** over SFTP by default. It copies several files, and big files in
   several streams, at once, so all 4 Pi cores share the encryption and the NL→home latency matters
-  less. It also sends bigger SFTP packets (`SEEDBOX_SFTP_CHUNK=255k`, rclone's own is 32k, so far
+  less. It also sends bigger SFTP packets (`OFFSITE_SFTP_CHUNK=255k`, rclone's own is 32k, so far
   fewer round trips) and, on a CPU without AES instructions like the Pi 4's, prefers the ChaCha20
-  cipher, which that CPU encrypts much faster (`SEEDBOX_SFTP_CIPHERS=auto`). An rclone too old for
+  cipher, which that CPU encrypts much faster (`OFFSITE_SFTP_CIPHERS=auto`). An rclone too old for
   these flags just copies without them. If copies fail with "failed to send packet", set
-  `SEEDBOX_SFTP_CHUNK=128k` or `off`. **rsync** (`SEEDBOX_TRANSFER=rsync`) uses one stream, but resumes a half-copied file.
-  A copy still running after 6 hours is stopped and the next run picks it up (`SEEDBOX_COPY_TIMEOUT_MIN=360`).
-  - It copies into a hidden staging folder inside the destination, `<library>/.seedbox-incoming`
-    (same drive; `SEEDBOX_INCOMING` stages elsewhere, but only ever on the big drive), and moves the
+  `OFFSITE_SFTP_CHUNK=128k` or `off`. **rsync** (`OFFSITE_TRANSFER=rsync`) uses one stream, but resumes a half-copied file.
+  A copy still running after 6 hours is stopped and the next run picks it up (`OFFSITE_COPY_TIMEOUT_MIN=360`).
+  - It copies into a hidden staging folder inside the destination, `<library>/.offsite-incoming`
+    (same drive; `OFFSITE_INCOMING` stages elsewhere, but only ever on the big drive), and moves the
     result in when complete, so Plex and Jellyfin never see half a folder.
-  - On a pooled library (mergerfs), `SEEDBOX_DIRECT=/storage/shows:/mnt/Giant/Shows,…` writes new copies
+  - On a pooled library (mergerfs), `OFFSITE_DIRECT=/storage/shows:/mnt/Giant/Shows,…` writes new copies
     straight to that drive, staging included, which saves the pooling's CPU. It goes back to the pool when
     the drive isn't mounted, lacks room, or isn't one of the pool's folders.
   - When the Pi is busy, a copy gives way to the containers (`pidownloads.slice`, weight 50).
-  - Only after a successful copy and a size check does it tag the torrent `synced` on the seedbox.
+  - Only after a successful copy and a size check does it tag the torrent `synced` on the offsite box.
   - It never copies onto the SD card: when a destination's drive or pool isn't mounted, the torrent
-    waits and you get one Telegram message (`SEEDBOX_SD_GUARD=off` allows it).
+    waits and you get one Telegram message (`OFFSITE_SD_GUARD=off` allows it).
   - It's safe to rerun.
 - **After new files:** Plex + Jellyfin rescan, and one Telegram message. Sonarr/Radarr grabs skip
   that rescan: once they're imported, the bot scans just their folder and sends "📺 Ready to watch"
   when Plex/Jellyfin list them.
-- **Clean-up on the seedbox, PrivTracker only.** BookTracker torrents are **never** deleted: they
-  keep seeding for bonus points. A PT torrent and its files are deleted when **all** of these hold:
+- **Clean-up on the offsite box, PrivIndex only.** BookIndex torrents are **never** deleted: they
+  keep seeding for bonus points. A PX torrent and its files are deleted when **all** of these hold:
   - it's synced, and the Pi's copy is there and complete
-  - hit-and-run is done: seeded ≥ 10 days **or** ratio ≥ 1.0. Check PT's current rules and set
-    `SEEDBOX_TL_MIN_SEED_DAYS` / `SEEDBOX_TL_MIN_RATIO`.
-  - it's older than 30 days, **or** the seedbox is ≥ 80% full (measured with `du` over SSH;
+  - hit-and-run is done: seeded ≥ 10 days **or** ratio ≥ 1.0. Check PX's current rules and set
+    `OFFSITE_PX_MIN_SEED_DAYS` / `OFFSITE_PX_MIN_RATIO`.
+  - it's older than 30 days, **or** the offsite box is ≥ 80% full (measured with `du` over SSH;
     qBittorrent's free space is the shared disk)
-  - Seed-only categories (`SEEDBOX_SEED_ONLY`, default `pt-hunt,seed`) have no Pi copy, so they skip
+  - Seed-only categories (`OFFSITE_SEED_ONLY`, default `px-hunt,seed`) have no Pi copy, so they skip
     the "synced" rule. The hit-and-run and age/disk rules still apply. Public seed-only torrents follow
-    the same rules, but only when clearly public. Unclear ones (no tracker yet, a private tracker in the
+    the same rules, but only when clearly public. Unclear ones (no tracker yet, a private indexer in the
     magnet) are kept, like private ones.
-- **Dry run first.** It starts with `SEEDBOX_DELETE_DRY_RUN=true`: it only reports, in Telegram and
-  in `~/.local/state/seedbox-sync/deletions.log`. Set it to `false` once its picks look right.
+- **Dry run first.** It starts with `OFFSITE_DELETE_DRY_RUN=true`: it only reports, in Telegram and
+  in `~/.local/state/offsite-sync/deletions.log`. Set it to `false` once its picks look right.
 - **Public downloads leave once the Pi has them.** A public torrent (bot grabs, Sonarr/Radarr grabs) is
-  deleted from the seedbox with its files, once its copy is complete on the Pi (Sonarr/Radarr: once imported).
+  deleted from the offsite box with its files, once its copy is complete on the Pi (Sonarr/Radarr: once imported).
   A 🌱 Seed only grab isn't copied, so it keeps seeding and isn't stopped or deleted by this.
-  `SEEDBOX_PUBLIC_DELETE=on` (the default), `dry` only reports, `off` keeps them. PrivTracker and
-  BookTracker aren't touched by this.
-- **Nearly-full warning.** At 90% of `SEEDBOX_QUOTA_GB` you get one Telegram message (again every 24 h
+  `OFFSITE_PUBLIC_DELETE=on` (the default), `dry` only reports, `off` keeps them. PrivIndex and
+  BookIndex aren't touched by this.
+- **Nearly-full warning.** At 90% of `OFFSITE_QUOTA_GB` you get one Telegram message (again every 24 h
   while it stays that full), then ✅ once it's 5 points under. It also says what's already on the Pi and
-  which switch would free space. `SEEDBOX_QUOTA_WARN_PCT` changes the 90; `off` turns it off.
+  which switch would free space. `OFFSITE_QUOTA_WARN_PCT` changes the 90; `off` turns it off.
 - **When things go wrong:**
-  - an unreachable seedbox or a failed copy: one Telegram message, then ✅ when it works again
+  - an unreachable offsite box or a failed copy: one Telegram message, then ✅ when it works again
   - a torrent that can't copy yet (no path, drive not mounted): named in that message, the rest still copy
   - two runs at once: a lockfile
   - a torrent you removed by hand: forgotten
-  - a torrent grabbed again after the sync deleted it from the seedbox: copies to the Pi again
+  - a torrent grabbed again after the sync deleted it from the offsite box: copies to the Pi again
 
-#### Set it up (once the seedbox is ordered)
+#### Set it up (once the offsite box is ordered)
 
-1. **Settings.** From the seedbox's control panel, put the qBittorrent URL, user and password, and
+1. **Settings.** From the offsite box's control panel, put the qBittorrent URL, user and password, and
    the SSH host and user in:
    ```bash
-   cd ~/homelab-as-code/scripts/seedbox && cp seedbox.env.example seedbox.env && chmod 600 seedbox.env && nano seedbox.env
+   cd ~/homelab-as-code/scripts/offsite && cp offsite.env.example offsite.env && chmod 600 offsite.env && nano offsite.env
    ```
-2. **SSH key for the seedbox** (asks the seedbox password once):
+2. **SSH key for the offsite box** (asks the offsite box password once):
    ```bash
-   ssh-keygen -t ed25519 -N '' -f ~/.ssh/seedbox_ed25519
-   ssh-copy-id -i ~/.ssh/seedbox_ed25519.pub <user>@<server>.seedbox.example.com
+   ssh-keygen -t ed25519 -N '' -f ~/.ssh/offsite_ed25519
+   ssh-copy-id -i ~/.ssh/offsite_ed25519.pub <user>@<server>.offsite.example.com
    ```
 3. **Install the timer.** It checks the login and SSH first, and installs rclone:
    ```bash
-   sudo bash ~/homelab-as-code/scripts/seedbox/install.sh
+   sudo bash ~/homelab-as-code/scripts/offsite/install.sh
    ```
-4. **Check it:** `/trtest` in Telegram (a new **Seedbox** section), or
-   `python3 scripts/seedbox/seedbox_sync.py --status` for what's synced, waiting, and what clean-up
-   would do. Logs: `journalctl -u seedbox-sync -n 50`.
+4. **Check it:** `/trtest` in Telegram (a new **Offsite box** section), or
+   `python3 scripts/offsite/offsite_sync.py --status` for what's synced, waiting, and what clean-up
+   would do. Logs: `journalctl -u offsite-sync -n 50`.
 
-#### Sonarr, Radarr and the bot → the seedbox
+#### Sonarr, Radarr and the bot → the offsite box
 
 <details>
-<summary>Point them at the seedbox's qBittorrent</summary>
+<summary>Point them at the offsite box's qBittorrent</summary>
 
-Jackett stays on the Pi as it is (PrivTracker indexer included). Sonarr and Radarr fetch the `.torrent`
-through it and upload it to the seedbox, which can't reach Jackett itself.
+Jackett stays on the Pi as it is (PrivIndex indexer included). Sonarr and Radarr fetch the `.torrent`
+through it and upload it to the offsite box, which can't reach Jackett itself.
 
 1. **Sonarr and Radarr → Settings → Download Clients → + → qBittorrent** (Show Advanced on):
-   host `<user>.<server>.seedbox.example.com`, port `443`, Use SSL on, URL Base `/qbittorrent`, your seedbox's
+   host `<user>.<server>.offsite.example.com`, port `443`, Use SSL on, URL Base `/qbittorrent`, your offsite box's
    qBittorrent user and password, category `tv-sonarr` (Sonarr) / `radarr` (Radarr). Give it priority 1
-   and turn the Pi's own qBittorrent client off (or priority 50), so new grabs go to the seedbox.
+   and turn the Pi's own qBittorrent client off (or priority 50), so new grabs go to the offsite box.
 2. **Same apps → Settings → Download Clients → Remote Path Mappings → +:** host the same
-   `<user>.<server>.seedbox.example.com`, remote path = the category's folder in the seedbox qBittorrent's save
+   `<user>.<server>.offsite.example.com`, remote path = the category's folder in the offsite box qBittorrent's save
    folder (qBittorrent → Options → Downloads, e.g. `/home/<user>/downloads/qbittorrent/`), local path =
    the hidden folder the sync copies it to, inside the library:
-   - Sonarr: `/home/<user>/downloads/qbittorrent/tv-sonarr/` → `/shows/.seedbox-tv-sonarr/`
-   - Radarr: `/home/<user>/downloads/qbittorrent/radarr/` → `/movies/.seedbox-radarr/`
+   - Sonarr: `/home/<user>/downloads/qbittorrent/tv-sonarr/` → `/shows/.offsite-tv-sonarr/`
+   - Radarr: `/home/<user>/downloads/qbittorrent/radarr/` → `/movies/.offsite-radarr/`
 
    Use `/shows` and `/movies` (their library mounts), not `/storage/…` or `/downloads/…`: only on the
    same mount is the import a rename instead of a second copy.
-3. **Seeding for PrivTracker:** in Sonarr/Radarr → Indexers → PrivTracker, set Seed Ratio and Seed Time
-   to PrivTracker's current rules. Sonarr passes them to the seedbox's qBittorrent for each grab.
+3. **Seeding for PrivIndex:** in Sonarr/Radarr → Indexers → PrivIndex, set Seed Ratio and Seed Time
+   to PrivIndex's current rules. Sonarr passes them to the offsite box's qBittorrent for each grab.
    Leave *Remove Completed* off unless every indexer has those set.
-   Anything that isn't PrivTracker or BookTracker (public trackers) doesn't seed: the sync stops it
-   once it has finished downloading, keeping its files for the copy (`SEEDBOX_STOP_PUBLIC=off` to keep it seeding).
-   Seed-only categories (🌱 Seed only, `SEEDBOX_SEED_ONLY`) are the exception: they keep seeding.
-   Once the Pi has it, a public torrent is deleted from the seedbox, files included: a bot grab when its
+   Anything that isn't PrivIndex or BookIndex (public trackers) doesn't seed: the sync stops it
+   once it has finished downloading, keeping its files for the copy (`OFFSITE_STOP_PUBLIC=off` to keep it seeding).
+   Seed-only categories (🌱 Seed only, `OFFSITE_SEED_ONLY`) are the exception: they keep seeding.
+   Once the Pi has it, a public torrent is deleted from the offsite box, files included: a bot grab when its
    copy on the Pi is complete, a Sonarr/Radarr grab when their history says they imported it
-   (`SEEDBOX_PUBLIC_DELETE=on`, the default; `dry` only reports, `off` keeps them). PrivTracker and
-   BookTracker never go this way; PrivTracker has its own clean-up (`SEEDBOX_DELETE_DRY_RUN`).
-4. **Public trackers first, PrivTracker as the fallback (Sonarr and Radarr):** the bot sets each Jackett
-   indexer's priority in both: public ones 10, private ones (PrivTracker) 40; lower wins. It checks on start and
+   (`OFFSITE_PUBLIC_DELETE=on`, the default; `dry` only reports, `off` keeps them). PrivIndex and
+   BookIndex never go this way; PrivIndex has its own clean-up (`OFFSITE_DELETE_DRY_RUN`).
+4. **Public trackers first, PrivIndex as the fallback (Sonarr and Radarr):** the bot sets each Jackett
+   indexer's priority in both: public ones 10, private ones (PrivIndex) 40; lower wins. It checks on start and
    every 6 hours and changes only the priority (`ARR_PREFER_PUBLIC=sonarr,radarr`, the default;
    `sonarr` for Sonarr only, `off` to leave them). To do it by hand instead: Sonarr and Radarr → Settings →
-   Indexers → each public indexer → Priority `10`, PrivTracker → Priority `40` (Show Advanced on).
+   Indexers → each public indexer → Priority `10`, PrivIndex → Priority `40` (Show Advanced on).
    What priority does: among releases Sonarr or Radarr rates the same (quality and custom format score), it takes
-   the public one; PrivTracker is used when no public release of that quality turns up, or when
-   PrivTracker's is better. Two limits: an RSS grab takes the first good release it sees and doesn't wait
+   the public one; PrivIndex is used when no public release of that quality turns up, or when
+   PrivIndex's is better. Two limits: an RSS grab takes the first good release it sees and doesn't wait
    for a public one, and a single Jackett "all" indexer can't be split, so add the trackers one by one.
    **Freeleech first on that fallback:** the bot also adds a custom format `Freeleech` (condition: indexer flag
    Freeleech, which the apps read from Jackett) with score 10 in every quality profile. Quality still comes
-   first, so a freeleech PrivTracker release only beats a normal one of the same quality; most public trackers
+   first, so a freeleech PrivIndex release only beats a normal one of the same quality; most public trackers
    carry the same flag in Jackett, so they still win on priority (a public tracker without it can lose to a
-   PrivTracker freeleech copy of the same quality). A profile that upgrades by custom format score is left
+   PrivIndex freeleech copy of the same quality). A profile that upgrades by custom format score is left
    alone so nothing re-downloads, and a score you set yourself is kept (`ARR_PREFER_FREELEECH=off` to skip,
    `ARR_FREELEECH_SCORE` to change 10).
-5. **The bot:** `QBIT_SEEDBOX=on` in `scripts/gsbot/.env`, then `/fix` → Restart. `/dl` and pasted
-   magnets then go to the seedbox (categories `sb-*`). For PrivTracker, `/dl` is better than a pasted
-   magnet: the `.torrent` carries your passkey; a magnet only works if it lists PrivTracker's tracker.
+5. **The bot:** `QBIT_OFFSITE=on` in `scripts/gsbot/.env`, then `/fix` → Restart. `/dl` and pasted
+   magnets then go to the offsite box (categories `sb-*`). For PrivIndex, `/dl` is better than a pasted
+   magnet: the `.torrent` carries your passkey; a magnet only works if it lists PrivIndex's tracker.
 
 **Already running the sync?** Switch Sonarr/Radarr grabs to the libraries (no second copy on import)
 and to the 2-minute timer, once, in the repo folder on the Pi:
 
-1. Check nothing is half-copied: `python3 scripts/seedbox/seedbox_sync.py --status` lists no
+1. Check nothing is half-copied: `python3 scripts/offsite/offsite_sync.py --status` lists no
    `tv-sonarr` / `radarr` torrent waiting, and
-   `ls -A /mnt/HDD/downloads/seedbox/tv-sonarr/.seedbox-incoming /mnt/HDD/downloads/seedbox/radarr/.seedbox-incoming`
+   `ls -A /mnt/HDD/downloads/offsite/tv-sonarr/.offsite-incoming /mnt/HDD/downloads/offsite/radarr/.offsite-incoming`
    shows nothing (or "No such file").
-2. Point the two categories at the libraries in `seedbox.env`:
+2. Point the two categories at the libraries in `offsite.env`:
    ```bash
-   cd scripts/seedbox
-   sed -i 's#tv-sonarr:/mnt/HDD/downloads/seedbox/tv-sonarr#tv-sonarr:/storage/shows/.seedbox-tv-sonarr#; s#radarr:/mnt/HDD/downloads/seedbox/radarr#radarr:/storage/movies/.seedbox-radarr#' seedbox.env
-   grep -o 'tv-sonarr:[^,]*\|radarr:[^,]*' seedbox.env
+   cd scripts/offsite
+   sed -i 's#tv-sonarr:/mnt/HDD/downloads/offsite/tv-sonarr#tv-sonarr:/storage/shows/.offsite-tv-sonarr#; s#radarr:/mnt/HDD/downloads/offsite/radarr#radarr:/storage/movies/.offsite-radarr#' offsite.env
+   grep -o 'tv-sonarr:[^,]*\|radarr:[^,]*' offsite.env
    ```
 3. Change the Remote Path Mapping in Sonarr and in Radarr as in step 2 above.
-4. `sudo bash install.sh` (still in `scripts/seedbox`: puts in the 2-minute timer).
+4. `sudo bash install.sh` (still in `scripts/offsite`: puts in the 2-minute timer).
 
 Grabs already imported stay where Sonarr/Radarr put them; nothing else moves.
 
 Until a copy lands, Sonarr's Activity may warn that the folder isn't there yet; the sync then asks it to
-import (`SEEDBOX_ARR_IMPORT`). The sync never deletes Sonarr/Radarr grabs that aren't PrivTracker. The one exception is a refused fake: it's blocklisted there (see *Only video comes home* above).
+import (`OFFSITE_ARR_IMPORT`). The sync never deletes Sonarr/Radarr grabs that aren't PrivIndex. The one exception is a refused fake: it's blocklisted there (see *Only video comes home* above).
 
 A release packed as RAR volumes (scene releases: `name.rar` plus `.r00`, `.r01`…, with only a sample video)
 is unpacked on the Pi right after the copy, next to its archive, with `7z` or `unrar` at low priority (`sudo apt install 7zip`).
 Sonarr/Radarr would otherwise see only the sample and never import it. The archive stays, so the copy still
 matches the torrent. An unpack that fails (damaged, a password, no room) removes what it wrote and is
-reported on Telegram. `SEEDBOX_UNPACK=off` turns it off; `SEEDBOX_UNPACK_TIMEOUT_MIN` (60) limits one archive.
+reported on Telegram. `OFFSITE_UNPACK=off` turns it off; `OFFSITE_UNPACK_TIMEOUT_MIN` (60) limits one archive.
 
 </details>
 
-**On the seedbox** (not this repo):
+**On the offsite box** (not this repo):
 - In its qBittorrent, turn **off** the ratio/time seeding limits, set Options → Downloads →
   Default Torrent Management Mode to **Automatic** (each category in its own folder), and create the
-  categories `bkt`, `pt-movies`, `pt-shows`, `tv-sonarr`, `radarr` and `sb-movies`, `sb-shows`,
+  categories `bkx`, `px-movies`, `px-shows`, `tv-sonarr`, `radarr` and `sb-movies`, `sb-shows`,
   `sb-audiobooks`, `sb-other`.
-- For BKT, register the seedbox's IP: BKT → Preferences → Security → create a session with
-  "Allow session to set dynamic seedbox" ticked, then run BKT's `dynamic-seedbox` `curl` with
-  that `bkt_id` on the seedbox, and put it on the seedbox's cron.
+- For BKX, register the offsite box's IP: BKX → Preferences → Security → create a session with
+  the option to change its IP ticked, then run BKX's `dynamic-ip` `curl` with
+  that `bkx_id` on the offsite box, and put it on the offsite box's cron.
 
 </details>
 
@@ -975,7 +994,7 @@ for the details instead. Undo: `sudo bash scripts/install-backup-uplink.sh --rem
 
 | What | Why |
 |---|---|
-| `seedbox-watch`, `seedbox-sync.timer`, `seedbox-sync` | no copies from the seedbox on phone data (downloading on the seedbox itself goes on) |
+| `offsite-watch`, `offsite-sync.timer`, `offsite-sync` | no copies from the offsite box on phone data (downloading on the offsite box itself goes on) |
 | cloudflared | no Jellyfin from outside (streams are gigabytes) |
 | Kometa, Watchtower | no artwork or image downloads |
 | the weekly maintenance | skips that week's run (apt and image downloads) |
@@ -1296,7 +1315,7 @@ It never merges by itself when the PR:
   *risky* for Codex; the full list is `OWNER_FILES` and `OWNER_DIRS` in the gate script):
   - containers: `docker-compose.yml`, `media/docker-compose*`, `helm/`, `qbittorrent/custom-cont-init.d/`;
   - what runs on the Pi: the deploy, update, backup and Pi-hole scripts, `scripts/post-merge/`, `scripts/ci/`,
-    the seedbox sync, `whatsapp-bot/index.js`;
+    the offsite box sync, `whatsapp-bot/index.js`;
   - every `install*.sh`/`install*.ps1`, the `setup` scripts, the PC updaters and `pc/firmware.ps1`;
   - leak guards (`.gitleaks.toml`, `.gitleaksignore`, `scripts/public_docs_sync.py`) and Pi-hole's `allowlist.txt`
     and `never-block.txt`;
@@ -1461,8 +1480,8 @@ After each merge that changed docs (docs-sync's last job), the public copy (`hom
 - `.github/workflows/public-docs-sync.yml` runs `scripts/public_docs_sync.py` on the PC runners (`pc-ci`), here
   only: nothing runs on, or registers a runner in, the public repo.
 - Only `.md` files the public copy already has are updated, cleaned with the first copy's rules (home LAN, domain,
-  account and machine names, your name, ISP, time zone) and generic stand-ins for trackers, seedbox provider,
-  country, language, Pi user, repo name and PC model. The WhatsApp bot's README and anything under `.github/` or `.claude/` (workflows, skills) are never copied. New or removed
+  account and machine names, your name, ISP, time zone) and generic stand-ins for other
+  private names. The WhatsApp bot's README and anything under `.github/` or `.claude/` (workflows, skills) are never copied. New or removed
   docs are listed in the PR. Links to docs the public copy hasn't got become plain text there; images aren't copied and are listed.
 - A leak check, then gitleaks on the new commit, run before anything is pushed. A hit stops the sync and
   Telegram tells you the file, line and kind, never the value.
@@ -1659,7 +1678,7 @@ Every app that serves something has a Docker health check, and every container r
 | kagent-db | `pg_isready` |
 | gluetun, Pi-hole | their image's own check |
 | socket-proxy-ro | Docker's `/_ping`, asked with wget |
-| Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter, uplink-exporter, status-page | their own HTTP check (`/api/health`, `/health`, `/`), asked with wget |
+| Grafana, VictoriaMetrics, node-exporter, docker-stats, ci-runners, offsite-exporter, uplink-exporter, status-page | their own HTTP check (`/api/health`, `/health`, `/`), asked with wget |
 | cloudflared | `tunnel ready`: healthy while at least one connection to Cloudflare is up (its image has no shell or curl) |
 | Kometa, watch sync | none: no server to ask |
 
@@ -1707,8 +1726,8 @@ and busy or idle over time, jobs waiting for a runner and for how long, jobs run
 24 hours each runner's jobs, pass rate and wait before a job starts, run time per workflow, failed jobs, and which
 runner ran what. **Runner Performance** (same folder) shows the Pi's CI runner's CPU and memory, job wait and run time
 (p90) and the slowest workflows, for tuning (docs/runner-optimization.md).
-**Seedbox** shows the seedbox sync: torrents copied (and by category), their size on the Pi, the
-seedbox's disk use, how long copies take, and any sync error. `monitoring/seedbox/exporter.py` only reads the
+**Offsite box** shows the offsite box sync: torrents copied (and by category), their size on the Pi, the
+offsite box's disk use, how long copies take, and any sync error. `monitoring/offsite/exporter.py` only reads the
 sync's `state.json`: no network calls.
 **Uplink** shows the Pi's way out: router, internet, DNS, tunnel, Jellyfin's public address and re-sent packets,
 probed every 30 s and named as one state (`router`, `internet`, `dns`, `tunnel`, `public`, `degraded`, `ok`).
@@ -1723,7 +1742,7 @@ and Actions: read-only). Its "GitHub access" tile says what's missing. Optional 
 **Alerts to Telegram.** Grafana also watches a few plain numbers and messages you, once when one crosses its
 line and once when it's back to normal: a disk over 90% (and over 97%), a drive gone read-only, the Pi over 75°C,
 memory over 90%, load over 1.5× its cores, monitoring itself no longer collecting (each scrape job, the CI runners
-and seedbox exporters included), and CI: no runner online for 10 minutes, a job waiting over 30 minutes, or the Pi's
+and offsite box exporters included), and CI: no runner online for 10 minutes, a job waiting over 30 minutes, or the Pi's
 memory over 85% while jobs run. Rules: `monitoring/grafana/provisioning/alerting/rules.yml`. Alerts with buttons
 (service down or a container in a crash loop, with log / restart), the bot's self-fixing jobs and deploy news stay in the bot. Nothing is sent until you add two lines to `.env`,
 then run `docker compose up -d grafana`:
@@ -1766,14 +1785,14 @@ is a separate setting (`scrape.yml`), and the alerts depend on that one.
 | docker-stats (`monitoring/docker-stats/exporter.py`, each container) | cAdvisor: 100+ MB on a Pi | 64 MB |
 | socket-proxy-ro (docker-stats' read-only way to Docker) | the Docker socket itself | 64 MB |
 | ci-runners (`monitoring/ci-runners/exporter.py`, the CI runners dashboard) | — | 64 MB |
-| seedbox-exporter (`monitoring/seedbox/exporter.py`, the Seedbox dashboard) | — | 64 MB |
+| offsite-exporter (`monitoring/offsite/exporter.py`, the Offsite box dashboard) | — | 64 MB |
 | uplink-exporter (`monitoring/uplink/exporter.py`, the Uplink dashboard) | — | 64 MB |
 | status-page (`monitoring/status/server.py`, the public status page) | — | 64 MB |
 
 <details><summary>How it fits together, and how to change it</summary>
 
-Only Grafana is reachable from the LAN. VictoriaMetrics, node-exporter, docker-stats, ci-runners, seedbox-exporter and uplink-exporter
-answer on the Pi's 127.0.0.1 (uplink-exporter on 9104; status-page on 9105; seedbox-exporter on 9103, with the sync's state folder mounted read-only), and docker-stats reads Docker through its own proxy: a socket file only it can open, and only GET for the container list, details and stats (`monitoring/docker-stats/haproxy.cfg`).
+Only Grafana is reachable from the LAN. VictoriaMetrics, node-exporter, docker-stats, ci-runners, offsite-exporter and uplink-exporter
+answer on the Pi's 127.0.0.1 (uplink-exporter on 9104; status-page on 9105; offsite-exporter on 9103, with the sync's state folder mounted read-only), and docker-stats reads Docker through its own proxy: a socket file only it can open, and only GET for the container list, details and stats (`monitoring/docker-stats/haproxy.cfg`).
 ci-runners mounts the bot's folder read-only and uses only the two GitHub token lines of its `.env`; it asks GitHub with
 ETags (an unchanged answer is free) and reads a finished run's jobs once, so it costs a few calls a minute out of
 the token's 5000 an hour (shared with `/ghr`). Runs still queued or running are read however old they are.
@@ -2134,8 +2153,7 @@ Where everything lives in the repo.
 ├── install.sh                ← choose this machine's ROLES (menu) and set them up
 ├── docker-compose.yml        ← the whole stack; each service belongs to a role (compose profile)
 ├── helm/pi-stack/            ← the same stack + roles as a Helm chart (Kubernetes), kept in sync by CI
-├── hermes/                   ← Hermes AI agent: install.sh (Linux), wsl/install.ps1 (Windows), terraform/,
-│                                npu-agent/ (small standby on the laptop's NPU)
+├── hermes/                   ← Hermes AI agent: install.sh (Linux), wsl/install.ps1 (Windows), terraform/
 ├── cloudflared/              ← tunnel.env.example (Cloudflare Tunnel token for Jellyfin from anywhere)
 ├── watchsync/                ← setup.sh + watchsync.env.example: watch progress Jellyfin ⇄ Plex
 ├── livetv/                   ← free German channels for Jellyfin Live TV: germany.m3u + setup.py + guide.py (TV guide with pictures)
@@ -2150,7 +2168,7 @@ Where everything lives in the repo.
 │   ├── sd_cleanup.py         ← weekly SD card clean-up: old logs and runner logs into /opt/logs/archive, apt and pip caches, old crash reports, journal cap, biggest files
 │   ├── perf-snapshot.sh      ← measure CPU/load/temperature before and after a change
 │   ├── move-hidden-folders.py ← one-time move of download folders out of the libraries
-│   ├── seedbox/              ← seedbox sync: copies finished downloads home (systemd timer)
+│   ├── offsite/              ← offsite box sync: copies finished downloads home (systemd timer)
 │   ├── backup-uplink/        ← backup line: the phone's hotspot only while the home line is down
 │   ├── ci/                   ← the Pi's PR test runner and the Pi-hole test
 │   └── gsbot/                ← Telegram bot: downloads, alerts, /fix, /claude (see its README)

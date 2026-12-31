@@ -13,7 +13,7 @@ Jellyfin scan:
 
 What it does, in order (nothing without --apply):
   1. Refuses when /storage is on the same drive as / (the SD card), unless --force.
-  2. Holds the seedbox sync's lock for the whole run, so a sync run in between just skips.
+  2. Holds the offsite box sync's lock for the whole run, so a sync run in between just skips.
   3. qBittorrent (login from scripts/gsbot/.env): every category, the default save path and the
      "incomplete torrents" folder that point into a hidden folder are pointed at the new one, and
      every torrent saved there is moved with qBittorrent's own "set location", so it keeps seeding.
@@ -23,9 +23,9 @@ What it does, in order (nothing without --apply):
   5. An emptied hidden folder is removed.
 
 Never touched: Hermes's trash (.hermes-trash-*: restoring puts a show back where it was, and it
-is emptied after 14 days anyway) and the seedbox sync's .seedbox-* folders (.seedbox-incoming, where it
-stages on the same drive and finishes a half-done copy, and .seedbox-tv-sonarr / .seedbox-radarr, where
-Sonarr/Radarr import from with a rename). Run it as the user that runs the bot and the seedbox sync (not
+is emptied after 14 days anyway) and the offsite box sync's .offsite-* folders (.offsite-incoming, where it
+stages on the same drive and finishes a half-done copy, and .offsite-tv-sonarr / .offsite-radarr, where
+Sonarr/Radarr import from with a rename). Run it as the user that runs the bot and the offsite box sync (not
 root, so the new folders belong to that user and qBittorrent can write into them).
 
   python3 scripts/move-hidden-folders.py            # show the plan, change nothing
@@ -52,8 +52,8 @@ import urllib.request
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BOT_ENV = os.path.join(REPO, "scripts", "gsbot", ".env")
 SYNC_STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
-                          "seedbox-sync")
-SKIP_PREFIXES = (".hermes-trash-", ".seedbox-")   # .seedbox-incoming, .seedbox-tv-sonarr, …
+                          "offsite-sync")
+SKIP_PREFIXES = (".hermes-trash-", ".offsite-")   # .offsite-incoming, .offsite-tv-sonarr, …
 MOVE_WAIT = int(os.environ.get("MOVE_WAIT_MIN", "180")) * 60   # how long to wait for qBittorrent
 
 
@@ -268,7 +268,7 @@ def main() -> int:
 
     os.makedirs(SYNC_STATE, exist_ok=True)
     with open(os.path.join(SYNC_STATE, "lock"), "w") as lock:
-        print("\nWaiting for any seedbox sync run to finish…")
+        print("\nWaiting for any offsite box sync run to finish…")
         fcntl.flock(lock, fcntl.LOCK_EX)   # sync runs that start meanwhile just skip
         for _src, dst in moves:
             os.makedirs(dst, exist_ok=True)

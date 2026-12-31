@@ -5,26 +5,26 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import seedbox_view as sv  # noqa: E402
+import offsite_view as sv  # noqa: E402
 
 
 class ParseTransfer(unittest.TestCase):
     def test_rclone_copyto(self):
-        t = sv.parse_transfer(["rclone", "copyto", ":sftp,host=x:/home/u/done/Show.S01", "/storage/shows/.seedbox-incoming/Show.S01",
+        t = sv.parse_transfer(["rclone", "copyto", ":sftp,host=x:/home/u/done/Show.S01", "/storage/shows/.offsite-incoming/Show.S01",
                                "--transfers=4"])
         self.assertEqual(t["name"], "Show.S01")
-        self.assertEqual(t["local"], "/storage/shows/.seedbox-incoming/Show.S01")
+        self.assertEqual(t["local"], "/storage/shows/.offsite-incoming/Show.S01")
 
     def test_sftp_tuning_flags_dont_change_what_it_reads(self):
-        t = sv.parse_transfer(["rclone", "copyto", ":sftp,host=x:/home/u/done/Movie", "/storage/movies/.seedbox-incoming/Movie",
+        t = sv.parse_transfer(["rclone", "copyto", ":sftp,host=x:/home/u/done/Movie", "/storage/movies/.offsite-incoming/Movie",
                                "--sftp-chunk-size=255k",
                                "--sftp-ciphers=chacha20-poly1305@openssh.com aes128-gcm@openssh.com aes128-ctr"])
-        self.assertEqual((t["name"], t["local"]), ("Movie", "/storage/movies/.seedbox-incoming/Movie"))
+        self.assertEqual((t["name"], t["local"]), ("Movie", "/storage/movies/.offsite-incoming/Movie"))
 
-    def test_colon_in_the_seedbox_path(self):
+    def test_colon_in_the_offsite_path(self):
         remote = (":sftp,host=h,user=u,port=22,key_file='/home/a/.ssh/k',ask_password=false,"
                   "known_hosts_file='/home/a/.ssh/known_hosts':/home/u/done/Title: Subtitle (2024)")
-        t = sv.parse_transfer(["rclone", "copyto", remote, "/storage/movies/.seedbox-incoming/Title: Subtitle (2024)"])
+        t = sv.parse_transfer(["rclone", "copyto", remote, "/storage/movies/.offsite-incoming/Title: Subtitle (2024)"])
         self.assertEqual(t["name"], "Title: Subtitle (2024)")
         self.assertEqual(sv._remote_path("named:/a:b"), "/a:b")
         self.assertEqual(sv._remote_path("/plain"), "/plain")
@@ -35,7 +35,7 @@ class ParseTransfer(unittest.TestCase):
 
 
 class OnlyChanges(unittest.TestCase):
-    """The seedbox's list: one login, then /sync/maindata with the last rid (only what changed)."""
+    """The offsite box's list: one login, then /sync/maindata with the last rid (only what changed)."""
 
     class Q:
         def __init__(self, answers):
@@ -89,7 +89,7 @@ class Waiting(unittest.TestCase):
             {"_name": "Show", "progress": 1, "size": 7, "_synced": False, "_no_copy": False},
             {"_name": "Done", "progress": 1, "size": 9, "_synced": True, "_no_copy": False}], "files": {}}
         with mock.patch.object(sv, "running_transfers", return_value=[]), \
-             mock.patch.object(sv, "seedbox_info", return_value=info):
+             mock.patch.object(sv, "offsite_info", return_value=info):
             snap = sv.snapshot()
         self.assertEqual([w["name"] for w in snap["waiting"]], ["Show"])
 
@@ -102,14 +102,14 @@ class LeftOutFiles(unittest.TestCase):
         import importlib.util
         from unittest import mock
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                            "seedbox", "seedbox_sync.py")
-        spec = importlib.util.spec_from_file_location("seedbox_sync_for_view", path)
+                            "offsite", "offsite_sync.py")
+        spec = importlib.util.spec_from_file_location("offsite_sync_for_view", path)
         sync = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sync)
-        env = os.path.join(tempfile.mkdtemp(), "seedbox.env")
+        env = os.path.join(tempfile.mkdtemp(), "offsite.env")
         with open(env, "w") as fh:
-            fh.write("SEEDBOX_QBIT_URL=x\nSEEDBOX_SSH_HOST=h\nSEEDBOX_SSH_USER=u\n"
-                     "SEEDBOX_DEST=sb-shows:/storage/shows\n")
+            fh.write("OFFSITE_QBIT_URL=x\nOFFSITE_SSH_HOST=h\nOFFSITE_SSH_USER=u\n"
+                     "OFFSITE_DEST=sb-shows:/storage/shows\n")
         cfg = sync.Config(env)
         files = [{"name": "Rel/Rel.mkv", "size": 900}, {"name": "Rel/Rel.nfo", "size": 2},
                  {"name": "Rel/Sample/rel-sample.mkv", "size": 30}]
@@ -120,11 +120,11 @@ class LeftOutFiles(unittest.TestCase):
                 return json.dumps(files)
         rows = [{"hash": "h", "name": "Rel", "category": "sb-shows", "content_path": "/d/Rel", "progress": 1,
                  "size": 932, "tags": ""}]
-        sv._seedbox_cache.update(t=0, torrents=[], files={}, error="")
+        sv._offsite_cache.update(t=0, torrents=[], files={}, error="")
         with mock.patch.object(sv, "_client", return_value=(sync, cfg, Q())), \
              mock.patch.object(sv, "_torrents", return_value=rows), \
              mock.patch.object(sync, "load_state", return_value=state):
-            return sv._seedbox_info(["Rel"])
+            return sv._offsite_info(["Rel"])
 
     def test_only_the_copied_files_are_expected(self):
         info = self.info({"synced": {}})
@@ -217,7 +217,7 @@ class Render(unittest.TestCase):
 
     def test_nothing_running(self):
         text, _ = sv.render({"at": time.time(), "error": "", "transfers": [], "waiting": [], "downloading": []})
-        self.assertIn("Seedbox", text)
+        self.assertIn("Offsite box", text)
 
 
 
@@ -232,14 +232,14 @@ class OneLookAtATime(unittest.TestCase):
             time.sleep(0.05)
             active[0] -= 1
             return {}
-        orig = sv._seedbox_info
-        sv._seedbox_info = slow
+        orig = sv._offsite_info
+        sv._offsite_info = slow
         try:
-            ts = [threading.Thread(target=sv.seedbox_info, args=([],)) for _ in range(4)]
+            ts = [threading.Thread(target=sv.offsite_info, args=([],)) for _ in range(4)]
             [t.start() for t in ts]
             [t.join() for t in ts]
         finally:
-            sv._seedbox_info = orig
+            sv._offsite_info = orig
         self.assertEqual(most[0], 1)
 
 if __name__ == "__main__":

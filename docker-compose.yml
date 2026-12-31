@@ -522,7 +522,7 @@ services:
       - pi.group=downloader
       - pi.network=bridge
       - com.centurylinklabs.watchtower.enable=true
-    mem_limit: 512m
+    mem_limit: 768m
     mem_reservation: 192m
     cpus: 1.0
     cpu_shares: 512
@@ -916,19 +916,19 @@ services:
     logging: *logging
     profiles: ["monitoring"]
     restart: unless-stopped
-  seedbox-exporter:
+  offsite-exporter:
     image: python:3.13.18-alpine3.25
-    container_name: seedbox-exporter
+    container_name: offsite-exporter
     command: ["python", "-u", "/app/exporter.py"]
     user: "1000:1000"
     environment:
-      - STATE_FILE=/run/seedbox/state.json
-      - SEEDBOX_QUOTA_GB=${SEEDBOX_QUOTA_GB:-1000}
+      - STATE_FILE=/run/offsite/state.json
+      - OFFSITE_QUOTA_GB=${OFFSITE_QUOTA_GB:-1000}
       - PYTHONDONTWRITEBYTECODE=1
     volumes:
-      - ./monitoring/seedbox/exporter.py:/app/exporter.py:ro
-      # the sync's state, in the home of whoever runs compose (pi-deploy.sh: the repo's owner); SEEDBOX_USER in .env overrides
-      - ${XDG_STATE_HOME:-/home/${SEEDBOX_USER:-${USER:-pi}}/.local/state}/seedbox-sync:/run/seedbox:ro
+      - ./monitoring/offsite/exporter.py:/app/exporter.py:ro
+      # the sync's state, in the home of whoever runs compose (pi-deploy.sh: the repo's owner); OFFSITE_USER in .env overrides
+      - ${XDG_STATE_HOME:-/home/${OFFSITE_USER:-${USER:-pi}}/.local/state}/offsite-sync:/run/offsite:ro
     ports:
       - 127.0.0.1:9103:9103
     read_only: true

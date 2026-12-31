@@ -17,9 +17,9 @@ your watchlist. This module only wires that up and makes it fast:
 /plexwl shows the state, with 🔄 Sync now and 🛠 Run setup again.
 
 Public trackers first (ARR_PREFER_PUBLIC, default sonarr,radarr): in the listed apps, every Jackett
-indexer gets a priority: public ones ARR_PUBLIC_PRIORITY (10), private ones such as PrivTracker
+indexer gets a priority: public ones ARR_PUBLIC_PRIORITY (10), private ones such as PrivIndex
 ARR_PRIVATE_PRIORITY (40). Lower wins, so between releases Sonarr rates the same (quality, custom
-format score) Sonarr or Radarr takes the public one, and PrivTracker only when no public release is that good.
+format score) Sonarr or Radarr takes the public one, and PrivIndex only when no public release is that good.
 Checked on start and every 6 hours; only the priority changes, and only where it differs. Set
 ARR_PREFER_PUBLIC=sonarr for Sonarr only, or off to leave priorities alone. This runs without
 PLEX_TOKEN too.
@@ -27,7 +27,7 @@ PLEX_TOKEN too.
 Freeleech first (ARR_PREFER_FREELEECH, default on): in the same apps a custom format "Freeleech"
 (indexer flag Freeleech, which Sonarr and Radarr read from Jackett's downloadvolumefactor 0) gets
 ARR_FREELEECH_SCORE (10) in every quality profile. The apps compare quality first, then custom
-format score, then indexer priority, so a freeleech PrivTracker release beats a normal one of the
+format score, then indexer priority, so a freeleech PrivIndex release beats a normal one of the
 same quality and never a better quality. Most public trackers carry factor 0 in Jackett too, so
 they tie with freeleech and still win on priority. A profile that upgrades by custom format score
 (cutoff format score above 0) is left alone, so this never starts re-downloads. A score you set
@@ -85,7 +85,7 @@ PRIORITY_HOURS = 6
 PREFER_FREELEECH = _env("ARR_PREFER_FREELEECH", "on").lower() not in ("0", "off", "false", "no", "none")
 FREELEECH_SCORE = int(_env("ARR_FREELEECH_SCORE", "10") or "10")
 FREELEECH_NAME = "Freeleech"
-KNOWN_PRIVATE = {"privtracker", "booktracker"}
+KNOWN_PRIVATE = {"privindex", "bookindex"}
 _JACKETT_ID_RE = re.compile(r"/api/v2\.0/indexers/([^/?#]+)/results/torznab", re.I)
 
 # Per app: where it is, what it manages, and the field names that differ.
@@ -228,7 +228,7 @@ def _qbit_categories(app_cfgs: list[dict]) -> str:
     two apps and qBittorrent all see the same way. Best-effort."""
     try:
         import torrent2
-        if torrent2.seedbox_only():     # no qBittorrent on the Pi to add categories to
+        if torrent2.offsite_only():     # no qBittorrent on the Pi to add categories to
             return ""
         qb = torrent2._get_qbit()
         qb._ensure_login()
@@ -290,8 +290,8 @@ def setup_app(app: str, indexers: dict[str, str]) -> list[str]:
     # qBittorrent
     clients = call(app, "/api/v3/downloadclient") or []
     import torrent2
-    # (seedbox only: there is none on the Pi to add; the seedbox's client is set in the app itself)
-    if not any(c.get("implementation") == "QBittorrent" for c in clients) and not torrent2.seedbox_only():
+    # (offsite box only: there is none on the Pi to add; the offsite box's client is set in the app itself)
+    if not any(c.get("implementation") == "QBittorrent" for c in clients) and not torrent2.offsite_only():
         host, _, port = QBIT_HOST.partition(":")
         dc = pick_schema(call(app, "/api/v3/downloadclient/schema"), "QBittorrent")
         dc.update(name="qBittorrent", enable=True, priority=1)
@@ -364,7 +364,7 @@ def prefer_public_apps(raw: str | None = None) -> list[str]:
 
 def wanted_priority(ix: dict, private_ids: set[str]) -> int | None:
     """The priority a Jackett indexer should have, or None to leave it alone (not Jackett, or
-    Jackett's "all", which mixes public and private trackers)."""
+    Jackett's "all", which mixes public and private indexers)."""
     base = str(next((f.get("value") for f in ix.get("fields") or [] if f.get("name") == "baseUrl"), "") or "")
     m = _JACKETT_ID_RE.search(base)
     if not m or m.group(1).lower() == "all":
@@ -377,7 +377,7 @@ def prefer_public(app: str) -> list[str]:
     """Blocking. Set the Jackett indexers' priorities in one app. Returns what changed."""
     import torrent2
     if torrent2.refresh_configured_indexers(force=True) is None:
-        raise ArrError("Jackett can't be read, so its private trackers aren't known: priorities left alone")
+        raise ArrError("Jackett can't be read, so its private indexers aren't known: priorities left alone")
     private_ids = {i.lower() for i in torrent2._configured_cache.get("private") or ()}
     changed = []
     for ix in call(app, "/api/v3/indexer") or []:
@@ -490,7 +490,7 @@ async def priority_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     if lines and OWNER_ID:
         try:
             await context.bot.send_message(
-                OWNER_ID, "🌐 <b>Public trackers first, then PrivTracker freeleech</b>\n"
+                OWNER_ID, "🌐 <b>Public trackers first, then PrivIndex freeleech</b>\n"
                 + html.escape("\n".join(lines)), parse_mode="HTML")
         except TelegramError:
             pass

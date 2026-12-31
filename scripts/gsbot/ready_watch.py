@@ -2,7 +2,7 @@
 ready_watch.py: "📺 Ready to watch" only once Plex / Jellyfin really list the new video (no Telegram code here)
 
 Flow, close to real time:
-  1. Sonarr / Radarr import a download (seedbox sync, qBittorrent, by hand). The bot reads their
+  1. Sonarr / Radarr import a download (offsite box sync, qBittorrent, by hand). The bot reads their
      history every READY_ARR_POLL_SECONDS (default 60 s): each "downloadFolderImported" record names the
      file it just put in the library. No webhook to set up, nothing to open in a firewall.
      Videos that show up in the library without Sonarr/Radarr still come from the bot's folder scan

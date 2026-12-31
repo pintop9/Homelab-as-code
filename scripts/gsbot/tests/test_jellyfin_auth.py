@@ -29,7 +29,7 @@ class JellyfinAuth(unittest.TestCase):
         self.assertIsNone(seen["old"])
 
     def test_no_code_uses_the_old_jellyfin_auth(self):
-        old = [str(p.relative_to(ROOT)) for d in ("scripts/gsbot", "scripts/seedbox", "watchsync")
+        old = [str(p.relative_to(ROOT)) for d in ("scripts/gsbot", "scripts/offsite", "watchsync")
                for p in (ROOT / d).glob("*.py") if '"X-Emby-Token"' in p.read_text(errors="ignore")]
         self.assertEqual(old, [])
 

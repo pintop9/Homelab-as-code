@@ -13,7 +13,7 @@ def T(h, state, progress=0.0, category="", tags="", **kw):
 ITEMS = [
     T("a", "downloading", 0.4, "tg_bot", added_on=3, dlspeed=500),
     T("b", "uploading", 1.0, "tg_bot", "tg-bot, hd", added_on=2, upspeed=900, ratio=1.5),
-    T("c", "stalledUP", 1.0, "manual", "seedbox", added_on=1, ratio=0.2),
+    T("c", "stalledUP", 1.0, "manual", "offsite", added_on=1, ratio=0.2),
     T("d", "queuedDL", 0.0, "sonarr", "tg-bot", added_on=4),
     T("e", "stoppedDL", 0.1, "", "", added_on=5),
     T("f", "forcedUP", 1.0, "", "", added_on=6),

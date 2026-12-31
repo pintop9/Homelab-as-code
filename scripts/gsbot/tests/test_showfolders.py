@@ -226,7 +226,7 @@ class RenamerFolder(unittest.TestCase):
 
 
 class SeasonNumber(unittest.TestCase):
-    """One whole season in a release name, so the seedbox sync can name its folder "Season N"."""
+    """One whole season in a release name, so the offsite box sync can name its folder "Season N"."""
 
     def test_one_season(self):
         for name, want in (("Lioness.2023.S03.2160p.ATV.WEB-DL", 3), ("Fauda.S05.1080p.WEB-DL", 5),

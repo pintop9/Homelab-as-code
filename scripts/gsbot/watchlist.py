@@ -8,11 +8,11 @@ The bot keeps its own list of followed shows. Every WATCH_POLL_MINUTES it:
   3. searches Jackett for "<show> SxxEyy" (same parallel search as /dl),
      filtered by the show's quality and WATCH_MIN_SEEDERS,
   4. sends the best match to qBittorrent (shows path) and tells you. Public trackers come first;
-     a private tracker (PrivTracker) only when no public release of that quality is found
-     (WATCH_PREFER_PUBLIC=off: just the best-seeded). On that fallback a freeleech PrivTracker
+     a private indexer (PrivIndex) only when no public release of that quality is found
+     (WATCH_PREFER_PUBLIC=off: just the best-seeded). On that fallback a freeleech PrivIndex
      release (doesn't count against your ratio) beats a normal one of the same quality
-     (WATCH_PREFER_FREELEECH=off to skip). With QBIT_SEEDBOX=on a public grab stops
-     seeding on the seedbox and leaves it once it's on the Pi (scripts/seedbox/seedbox_sync.py).
+     (WATCH_PREFER_FREELEECH=off to skip). With QBIT_OFFSITE=on a public grab stops
+     seeding on the offsite box and leaves it once it's on the Pi (scripts/offsite/offsite_sync.py).
 
 Optional extra source: if EPISODEFEED_RSS_URL is set, RSS items whose title
 matches a followed show are grabbed too (de-duplicated by SxxEyy).
@@ -330,7 +330,7 @@ async def _grab_episode(show: dict, season: int, number: int, airstamp: str = ""
 
 def rank_for_follow(results: list[dict], quality: str) -> list[dict]:
     """Best first: the exact quality asked for (a 1080p follow shouldn't grab a 20 GB 2160p file
-    just because it has more seeders), then public trackers before private ones (PrivTracker is
+    just because it has more seeders), then public trackers before private ones (PrivIndex is
     the fallback when no public release has that quality), then seeders.
 
     When the pick is a normal (not freeleech) private release, freeleech private releases of the
@@ -811,7 +811,7 @@ async def show_list(target=None, query=None) -> None:
     await _warm_cache(shows)
     lines = [f"🔭 <b>Followed shows</b> ({len(shows)})",
              f"<i>Auto-check every {POLL_MINUTES} min · new episodes → "
-             + ("the seedbox" if torrent.seedbox_adds_on() else "qBittorrent")
+             + ("the offsite box" if torrent.offsite_adds_on() else "qBittorrent")
              + (" · + RSS feed" if RSS_FEED_URL else "") + "</i>", ""]
     if not shows:
         lines.append("<i>You're not following any show yet.</i>")

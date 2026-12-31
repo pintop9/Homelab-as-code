@@ -463,10 +463,10 @@ def container_running(name: str) -> bool | None:
 
 
 def _retired() -> set[str]:
-    """Seedbox only: the Pi's qBittorrent container isn't used, so it stopping is no problem."""
+    """Offsite box only: the Pi's qBittorrent container isn't used, so it stopping is no problem."""
     try:
         import torrent2
-        if torrent2.seedbox_only():
+        if torrent2.offsite_only():
             return {_env("QBIT_CONTAINER", "qbittorrent") or "qbittorrent"}
     except Exception:  # noqa: BLE001
         pass

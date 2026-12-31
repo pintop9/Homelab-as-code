@@ -1,4 +1,4 @@
-"""/clean's Remote (seedbox copies) and Local (Pi qBittorrent) site-tag sections, the copy it keeps of a
+"""/clean's Remote (offsite box copies) and Local (Pi qBittorrent) site-tag sections, the copy it keeps of a
 duplicate, and Sonarr/Radarr paths under /storage (cleanup.py, brokenfiles.py)."""
 import os
 import tempfile
@@ -29,17 +29,17 @@ class RemoteLocal(unittest.TestCase):
                               [{"hash": "aa", "save_path": S, "content_path": top}], set())
         self.assertEqual((plan[0]["do"], plan[0]["where"]), ("torrent", "local"))
 
-    def test_seedbox_copy_is_remote(self):
+    def test_offsite_copy_is_remote(self):
         top = f"{M}/www.uindex.com - Film.2020"
         copies = [{"hash": "bb", "path": top}]
         plan = {i["path"]: i for i in cl.tag_renames([[top, 1], [f"{top}/www.uindex.com - Film.2020.mkv", 0]],
                                                       None, set(), copies)}
-        self.assertEqual((plan[top]["do"], plan[top]["where"], plan[top]["copy_top"]), ("seedbox", "remote", True))
+        self.assertEqual((plan[top]["do"], plan[top]["where"], plan[top]["copy_top"]), ("offsite", "remote", True))
         inner = plan[f"{top}/www.uindex.com - Film.2020.mkv"]
-        self.assertEqual((inner["do"], inner["copy_top"]), ("seedbox", False))
+        self.assertEqual((inner["do"], inner["copy_top"]), ("offsite", False))
 
     def test_text_has_sections_and_hides_empty_ones(self):
-        tags = [{"path": f"{M}/www.uindex.com - Film.2020", "new": "Film.2020", "dir": True, "do": "seedbox", "where": "remote"},
+        tags = [{"path": f"{M}/www.uindex.com - Film.2020", "new": "Film.2020", "dir": True, "do": "offsite", "where": "remote"},
                 {"path": f"{S}/A/www.uindex.com - " + "A.Knight.of.the.Seven.Kingdoms.S01E02.1080p.HEVC.x265-MeGust.mkv",
                  "new": "A.Knight.of.the.Seven.Kingdoms.S01E02.1080p.HEVC.x265-MeGust.mkv", "dir": False,
                  "do": "file", "where": "library"}]
@@ -71,23 +71,23 @@ class SyncRecord(unittest.TestCase):
     def test_busy_sync_lock_leaves_every_copy_alone(self):
         top = f"{M}/www.uindex.com - Film.2020"
         items = [{"path": f"{top}/www.uindex.com - Film.2020.mkv", "new": "Film.2020.mkv", "dir": False,
-                  "do": "seedbox", "copy_hash": "bb", "copy_top": False},
-                 {"path": top, "new": "Film.2020", "dir": True, "do": "seedbox", "copy_hash": "bb", "copy_top": True}]
+                  "do": "offsite", "copy_hash": "bb", "copy_top": False},
+                 {"path": top, "new": "Film.2020", "dir": True, "do": "offsite", "copy_hash": "bb", "copy_top": True}]
         with patch.object(cl, "_sync_lock", return_value=None), patch.object(cl, "_media") as media:
             res = cl.rename_tagged(items)
         media.assert_not_called()
         self.assertEqual(res["done"], [])
         self.assertEqual(len(res["failed"]), 2)
-        self.assertIn("seedbox sync", res["failed"][0][1])
+        self.assertIn("offsite box sync", res["failed"][0][1])
 
     def test_missing_state_folder_is_no_crash(self):
         import torrent2
-        with patch.object(torrent2, "SEEDBOX_SYNC_STATE", "/nonexistent/dir/state.json"):
+        with patch.object(torrent2, "OFFSITE_SYNC_STATE", "/nonexistent/dir/state.json"):
             self.assertIsNone(cl._sync_lock())
 
     def test_rename_then_record_moved_under_the_lock(self):
         item = {"path": f"{M}/www.uindex.com - Film.2020", "new": "Film.2020", "dir": True,
-                "do": "seedbox", "copy_hash": "bb", "copy_top": True}
+                "do": "offsite", "copy_hash": "bb", "copy_top": True}
         lock = tempfile.TemporaryFile()
         new = f"{M}/Film.2020"
         with patch.object(cl, "_sync_lock", return_value=lock), \
