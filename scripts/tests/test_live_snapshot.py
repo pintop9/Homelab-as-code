@@ -57,6 +57,18 @@ class BuildTests(unittest.TestCase):
     def test_generated_is_rounded_to_ten_minutes(self):
         self.assertEqual(ls.build([], [], None, NOW, 7)["generated"], "2026-12-18T22:30Z")
 
+    def test_generated_rounds_down_across_the_hour(self):
+        for minute, want in ((0, "22:00"), (9, "22:00"), (10, "22:10"), (59, "22:50")):
+            at = NOW.replace(minute=minute, second=59)
+            self.assertEqual(ls.build([], [], None, at, 7)["generated"], f"2026-12-18T{want}Z")
+
+    def test_a_merge_at_midnight_counts_for_the_new_day(self):
+        midnight = NOW.replace(hour=0, minute=0, second=0)
+        p = {"merged_at": midnight.strftime("%Y-%m-%dT%H:%M:%SZ"), "created_at": ts(1),
+             "updated_at": midnight.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        s = ls.check(ls.build([], [p], None, NOW, 3))
+        self.assertEqual(s["deploys"], [0, 0, 1])
+
     def test_empty_inputs_give_nulls_not_errors(self):
         s = ls.check(ls.build([], [], None, NOW, 14))
         self.assertIsNone(s["lead_minutes_median"])
