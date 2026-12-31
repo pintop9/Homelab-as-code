@@ -65,7 +65,6 @@ This folder contains the Raspberry Pi Telegram bot:
 - `statefile.py` (no command: the background checks save their small `*.json` state files only when something changed, so a quiet round writes nothing to the SD card; still a temp file swapped in, so a power cut never leaves a half-written one)
 - `local_ai.py` (`/ai`: free local AI on a LAN PC with Claude fallback, section 10)
 - `hermes.py` (`/hermes`: Hermes IT agent on the PC investigates the Pi, ✅/❌ before any fix, section 13)
-- `backup_check.py` (no command: daily tool-call test of the backup Hermes model on NpuLaptop, one message only when it fails; off until `HERMES_BACKUP_URL`; section 13)
 - `hermes_quick.py` (no command: which Hermes asks are quick status checks, so qwen3 skips its thinking step on them; section 13)
 - `ai_mode.py` (sticky `/ai` / `/hermes` chat: plain messages keep going to that AI until `/exit`, section 10)
 - `speedtest.py` (`/speedtest`: internet speed straight and through the VPN, `/speedtest device`: speed between your phone/TV and the Pi; on demand only, section 19)
@@ -1634,7 +1633,7 @@ Commands:
   PC has loaded (with how much is on the GPU). On top, a verdict ("✅ Hermes is up" or "⚠️ not fully
   up") from hermes-status on the PC (port 8084, `HERMES_STATUS_URL`): minikube, each agent's Ready,
   pods ready per namespace (with the broken ones), and Argo CD's sync, health and revision (flagged
-  when it isn't the commit the Pi is on). A 🧯 line shows the backup model's last daily check (section 13).
+  when it isn't the commit the Pi is on).
   Tap an agent's button to send your messages (and
   `/hermes ...`) to it; the bot remembers it in `hermes_agent_state.json` (git-ignored). A switch
   starts a new conversation and isn't allowed while an agent is still answering. Automatic alerts
@@ -1796,27 +1795,6 @@ before the plain alert goes out instead, default 180), `HERMES_JOB_MAX_MIN` / `H
 `HERMES_JOB_RESUME_MIN` / `HERMES_JOBS_DIR` / `HERMES_JOBS_KEEP` (jobs, see above). If Hermes is still busy with another alert,
 the new one goes out as a plain alert right away instead of waiting in line.
 
-### Daily check of the backup Hermes (`backup_check.py`)
-
-A second home PC (NpuLaptop, Intel NPU) runs a small Phi model as a backup for Hermes. So a broken backup
-never stays hidden, the bot tests it once a day: at `HERMES_BACKUP_CHECK_AT` (Pi local time, default
-`08:00`) it asks the backup model one short question that needs a tool call ("how full is /storage?",
-with one `disk_usage` tool). It passes when the model answers within `HERMES_BACKUP_TIMEOUT` seconds
-(default 120) with a `disk_usage` call and valid JSON arguments. Nothing is sent when it passes. When it
-fails (no answer, too slow, a server error, words instead of a tool call, the wrong tool), the bot tries
-again 10 minutes later; after `HERMES_BACKUP_TRIES` failed tries in one day (default 2) you get one
-message with the reason, and nothing more until the next day (a retry that falls after midnight still
-belongs to that day's check). Failures show in 🔔 `/alerts` → 📜 History, the check is listed under
-🛰 Automatic watchers, and `/hermes status` shows the last result. Main Hermes isn't touched.
-
-It's **off until `HERMES_BACKUP_URL` is set**: the OpenAI-style base URL of the backup model, e.g.
-`http://<NPULAPTOP_IP>:8765/v3` for OVMS (the bot adds `/chat/completions`). `HERMES_BACKUP_MODEL` is the
-name the server knows the model by (default `phi4`). On NpuLaptop, the firewall rule "NPU agent OVMS (Pi)"
-lets the Pi in (`hermes\wsl\install.ps1 -NpuAgent`, step 4; `hermes/npu-agent/ovms/README.md`). Before
-filling it in, check from the Pi:
-`python3 scripts/gsbot/backup_check.py` runs the test once and prints PASS or FAIL with the reason
-(it reads `.env`). Then `/fix` → Restart.
-
 </details>
 
 ## 14) OpenAI Codex (`/codex`, `/co`) and AI usage (`/usage`)
@@ -1878,7 +1856,7 @@ One screen for every alert the bot can send (also 🔔 in `/menu`):
   (from `.env`), when they last fired, and the command for details: 🩺 auto-diagnose (`/diag`),
   🛡 VPN guard (`/vpn`), 🧱 Pi-hole guard (`/dns`), 🎬 streams (`/stream`), 📡 download monitor (`/downloads`),
   🧩 Plex ↔ pools (`/mediacheck`), 🔭 followed shows (`/watchlist`), ✏️ auto-rename (`/rename`),
-  🧯 backup Hermes (`/hermes status`), 🔑 key expiry (`/keys check`), 🐞 bot errors (`/fix`).
+  🔑 key expiry (`/keys check`), 🐞 bot errors (`/fix`).
 - **📜 History:** the last 20 alerts from all of them, newest first, filterable by source.
   `alert_log.py` keeps 14 days in `alert_history.json` (git-ignored). The history starts when this
   version runs: older alerts weren't recorded.
@@ -2500,7 +2478,7 @@ another list path.
 
 No commands. `creditscan.py` runs Intro Skipper's scan for movies' end credits between 01:00 and 07:00
 (`CREDITS_SCAN_HOURS`) while nobody watches: unwatched movies first, then the rest; `CREDITS_SCAN=off` stops it.
-`tvguide.py` rewrites Jellyfin's TV guide file twice a day (`livetv/guide.py`).
+`tvguide.py` rewrites Jellyfin's TV guide file twice a day (`livetv/guide.py`) and has Jellyfin read it right away.
 
 ## English subtitles for new recordings
 
@@ -2512,11 +2490,20 @@ When Jellyfin finishes recording a show that is on, `recsubs.py` sends the file 
 reads the German off the picture and translates it. The `.en.ass` lands next to the recording and you get one message.
 The recording itself isn't touched. An episode takes an hour or two and uses the PC's Claude sign-in (a few hundred
 requests). When the PC is off or Claude is at its limit it waits and goes on later. Left alone: what was recorded before
-the show was switched on, pieces under 20 minutes, and reruns of an episode that has subtitles. `RECSUBS=off` stops it. `RECSUBS_HOST` (the PC's name in `~/.ssh/config`, default `omarchy`), `RECSUBS_DIR` (default `/mnt/Giant/Recordings`) and `RECSUBS_MIN_MINUTES` (default `20`) are in `.env.example`.
+the show was switched on, pieces under 20 minutes, and reruns of an episode that has subtitles. Delete a recording in Jellyfin and its `.en.ass` goes too, within a few minutes. `RECSUBS=off` stops it. `RECSUBS_HOST` (the PC's name in `~/.ssh/config`, default `omarchy`), `RECSUBS_DIR` (default `/mnt/Giant/Recordings`) and `RECSUBS_MIN_MINUTES` (default `20`) are in `.env.example`.
 
+- **Windows or Omarchy.** The work runs in whichever system the PC is in. Omarchy works by itself; for Windows run
+  `pc\install-subs-windows.ps1` once on the PC ([`pc/README.md`](../../pc/README.md)). There the work runs in WSL. Restart
+  the PC into the other system in the middle and the bot goes on there at its next look: Claude's answers so far are also
+  kept on the Pi, so only what is missing is asked (a switch while the text is still being read off the picture can ask a
+  part again). It never runs in both, and subtitles that are there already are never written over.
 - **Checked by itself.** Every finished file is gone over with plain code: missing lines, German showing beside the
   black box, lines too long for their time, overlaps, lines inside ad breaks. What can be put right is; the rest is one
   short 🔎 line in the message.
+- **Commercials.** The breaks are marked in Jellyfin (segments of the type "Commercial", through the Intro Skipper plugin), so the
+  app can skip them; nothing is cut. This goes for every recording of 10 minutes and up, also one-off ones and shows that are
+  off: for those the PC only looks for the breaks, without a message. In the app, set what to do with commercials (Android TV and
+  the web: Settings → Playback → media segments). `RECSUBS_BREAKS=off` stops the marking.
 - **It learns.** After an episode one request asks what the show's guide should remember: new people, nicknames, terms,
   alliances. The next episode uses it. These notes are in `~/.local/state/recsubs/notes/` on the Pi, not in the repo, each
   with the air time of its episode: an earlier episode never gets a later one's notes. A rerun counts
