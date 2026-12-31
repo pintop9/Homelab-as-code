@@ -100,6 +100,9 @@ never run.
 
 ## Adding a step
 
+A `wsl` step that needs more files than a `# pc-steps-needs:` line may name (8) can write them out itself, each object
+checked against its hash, the way `hermes/wsl/setup_step.py` does: it never runs anything from the checkout either.
+
 Add a row to `steps.tsv` and merge it. The next deploy that changes a file matching its `when` asks
 you. Add the script to PROTECTED in `.github/scripts/ai-review-gate.sh` in the same PR:
 `scripts/tests/test_pi_steps.py` checks every row parses, its command is allowed and its script is

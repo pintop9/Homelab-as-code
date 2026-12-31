@@ -680,7 +680,7 @@ Each flip is a Telegram message. Set a variable by hand and it sticks until some
 | `ci-weekly.yml` | Sundays on the Pi gate runner: one Telegram message on the week's CI: PRs the gate holds, checks failing now or often, PC checks skipped while the PC was off, runners whose jobs got no runner, Codex asks and reviews on the Pi (Run workflow → dry run to preview) |
 | `compose-smoke.yml` | Starts the services a change touches (`scripts/ci/affected.py`) with dummy env files |
 | `pihole-deploy-test.yml` | On GitHub's runners, only when a PR changes the deploy script or the Pi-hole scripts: the real `pi-deploy.sh` against a temp clone with real Docker (`scripts/ci/tests/test-pi-deploy-pihole.sh`): a good Pi-hole change is swapped in, a broken one keeps the live one, DNS failing after the swap rolls back. Skipped while `HOSTED_CI=off`. Not on the Pi: it needs Docker and port 53, which the live Pi-hole holds |
-| `checks.yml` | Helm, Terraform and compose-sync checks, plus the PowerShell 7 parse, on the PC |
+| `checks.yml` | Helm, Terraform and compose-sync checks, plus the PowerShell 7 parse, on the PC. Terraform and its providers are kept on the runner (`scripts/ci/terraform-check.sh`), so HashiCorp's servers being down doesn't fail it |
 | `picc-check.yml` | picc's tests, on the Pi |
 | `whatsapp-bot-test.yml` | The WhatsApp bot's tests (`npm test` in `whatsapp-bot/`), on the PC |
 | `ps1-check.yml` | PowerShell scripts parse |

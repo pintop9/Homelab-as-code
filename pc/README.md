@@ -107,7 +107,7 @@ Tests: `pc/tests/remove-npu-agent.tests.ps1` (CI: ps1-check.yml) and `scripts/te
 - On Windows, `Hermes WSL` starts the configured distro and `Hermes Ollama` starts the Ollama server at system
   startup and user logon, before sign-in. `/pc` shows WSL's state and offers start, restart, and stop
   controls. Keep the PC awake when plugged in if you need the local agent to stay reachable.
-- On Windows, `Whisper for WhatsApp` runs the Whisper server for the WhatsApp bot's voice notes, at startup and logon.
+- On Windows, `Whisper for WhatsApp` runs the Whisper server for the WhatsApp bot's voice notes and its `!teach` voice, at startup and logon.
   Set up and removed with `pc\whisper\install-whisper.ps1` (pc/whisper/).
 - On Omarchy, the same server runs as the user unit `whisper-server` (at boot, at the lowest priority).
   Set up and removed with `bash pc/whisper/install-whisper.sh` (pc/whisper/).
@@ -152,7 +152,7 @@ For model options and a candidate to try before changing the default, see [LLM m
 
 ## Admin steps after your tap (`/steps`)
 
-Some merges need a step on a PC as root in WSL (re-registering the CI runners), as Administrator on
+Some merges need a step on a PC as root in WSL (re-registering the CI runners, finishing Hermes' WSL setup), as Administrator on
 Windows (keep-wsl-running) or as root on Omarchy. The bot asks with one card per PC after the Pi
 deploys; ▶️ Run sends it there. It works on both PCs: the gaming PC (`gaming`) and NpuLaptop (`pad`).
 Set up once per PC. Windows: PowerShell as Administrator in the WSL copy's repo folder:
