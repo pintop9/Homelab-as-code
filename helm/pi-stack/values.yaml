@@ -139,7 +139,7 @@ apps:
       - {hostPath: /mnt/HDD/appdata/bazarr/config, mountPath: /config}
       - {hostPath: /storage, mountPath: /storage, propagation: HostToContainer, type: ""}
     capDrop: *capDrop
-    resources: {requests: {memory: 192Mi}, limits: {memory: 512Mi, cpu: "1"}}
+    resources: {requests: {memory: 192Mi}, limits: {memory: 768Mi, cpu: "1"}}
 
   plex:
     role: mediaServer

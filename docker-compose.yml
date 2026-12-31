@@ -522,7 +522,7 @@ services:
       - pi.group=downloader
       - pi.network=bridge
       - com.centurylinklabs.watchtower.enable=true
-    mem_limit: 512m
+    mem_limit: 768m
     mem_reservation: 192m
     cpus: 1.0
     cpu_shares: 512
