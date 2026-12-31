@@ -410,6 +410,9 @@ powershell -ExecutionPolicy Bypass -File hermes\wsl\install.ps1
     startup and at logon, holds a hidden `wsl.exe` open in it (WSL stops a distro soon after its last `wsl.exe`
     ends, even while systemd services run), and starts it again within 5 minutes if it stops. If WSL won't
     start from a task before sign-in on that PC, the script switches the task to start at logon and says so.
+- `wsl/setup_step.py` runs only the WSL half (`setup.sh`) from the bot: `/steps` → 🐧 WSL, with the gaming PC in Windows. It works once
+  `install.ps1` has run by hand on that PC: it takes the address and limits from that run, never asks anything, never restarts WSL or
+  Windows, and says ✅ only when the Pi gets Hermes's answer on 8083.
 - `wsl/setup.sh` (runs inside WSL, the same steps as on Omarchy):
   - Docker Engine (no Docker Desktop), kubectl, minikube, helm and the kagent CLI, with
     checksums checked;
