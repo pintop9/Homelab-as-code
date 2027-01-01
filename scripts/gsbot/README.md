@@ -2380,6 +2380,7 @@ Runs: systemctl restart pi-github-webhook
 At: abc1234 (main) · first run
 Undo: Nothing to undo: it only restarts the service
 [▶️ Run]  [Not now]
+[✅ I ran it myself]
 ```
 
 ▶️ **Run** runs that one step as root and edits the card to ✅ or ❌ with the last lines of output
@@ -2397,9 +2398,16 @@ Undo: Nothing to undo: it only restarts the service
   card. A step goes on the list before its message is sent, so one whose message couldn't go out
   (Telegram or the line was down) is still there, marked as not told. A step leaves the list by itself once it ran fine after it was asked, when nothing it installs
   changed since it last ran fine, or when the list no longer has it; the screen says once what it took
-  off. Below: one button per machine that opens that machine's steps, numbered, with each one's last
+  off. A PC step asked before any PC was set up waits on each PC once they are. Below: one button per machine that opens that machine's steps, numbered, with each one's last
   run (✅ or ❌ and the date), to run any of them by hand. How to set up a PC that isn't set up for
   steps is said in that PC's menu.
+- **Steps you run yourself:** run a Pi step with sudo (`sudo bash scripts/install-swap.sh`, the card's
+  exact command, from the Pi's checkout) and its card turns ✅ within a minute, or as soon as you open `/steps`. It counts
+  only if it ended with exit code 0 and the step hasn't changed since; a run that failed is said on the
+  card, and the step stays. sudo itself keeps the record (`/var/log/pi-steps-by-hand.log`: your own sudo
+  commands and their exit codes, which only you and root can read), set up by `scripts/install-pi-steps.sh`; the
+  bot only looks whether that file grew. Not seen: the PCs, a root shell (`sudo -i`), and a script that
+  calls sudo itself (`picc/install.sh --smart`). For those, tap **✅ I ran it myself** on the card.
 - **Only these steps:** the list is `scripts/steps/steps.tsv` as committed on main, plus installers
   from the merged commit (never from an open PR). The list, the runner, this module and every
   `install*.sh` are owner-merge only, so a PR can't add a step or change an installer and have it merge
@@ -2480,6 +2488,20 @@ No commands. `creditscan.py` runs Intro Skipper's scan for movies' end credits b
 (`CREDITS_SCAN_HOURS`) while nobody watches: unwatched movies first, then the rest; `CREDITS_SCAN=off` stops it.
 `tvguide.py` rewrites Jellyfin's TV guide file twice a day (`livetv/guide.py`) and has Jellyfin read it right away.
 
+## A TV recording that breaks off
+
+No command. When a channel's stream stops answering for a moment (the internet, DNS, the channel itself), Jellyfin takes
+that for the end of the show and stops recording; a restart of Jellyfin does the same. `recguard.py` looks every 30
+seconds and starts such a recording again, usually within half a minute, and you get one message with the times.
+
+- **Two files.** The first part stays as it is and the rest goes into a second file next to it, ` - 1` at the end of its
+  name (then ` - 1 - 2`, and so on). What was on in between is missing.
+- **Stopped by you** in Jellyfin stays stopped: Jellyfin's own log tells the two apart.
+- **A channel that stays down:** Jellyfin tries once a minute, ten times, and then the bot starts that over. Each round that
+  brings less than 5 minutes waits longer (up to 10 minutes); after six of them it gives up and says so.
+- **Not seen:** a picture that freezes while the stream goes on.
+- **State:** `recguard_state.json` next to the bot (git-ignored). `RECGUARD=off` stops it.
+
 ## English subtitles for new recordings
 
 `/tvsubs` (📺 Watch → 🔤 TV subtitles) lists the shows Jellyfin records as a series; a one-off recording doesn't count.
@@ -2490,7 +2512,8 @@ When Jellyfin finishes recording a show that is on, `recsubs.py` sends the file 
 reads the German off the picture and translates it. The `.en.ass` lands next to the recording and you get one message.
 The recording itself isn't touched. An episode takes an hour or two and uses the PC's Claude sign-in (a few hundred
 requests). When the PC is off or Claude is at its limit it waits and goes on later. Left alone: what was recorded before
-the show was switched on, pieces under 20 minutes, and reruns of an episode that has subtitles. Delete a recording in Jellyfin and its `.en.ass` goes too, within a few minutes. `RECSUBS=off` stops it. `RECSUBS_HOST` (the PC's name in `~/.ssh/config`, default `omarchy`), `RECSUBS_DIR` (default `/mnt/Giant/Recordings`) and `RECSUBS_MIN_MINUTES` (default `20`) are in `.env.example`.
+the show was switched on, pieces under 20 minutes, and reruns of an episode that has subtitles (a show that broke off counts as a piece: each part
+of 20 minutes and up gets its own, and a whole rerun gets them too). Delete a recording in Jellyfin and its `.en.ass` goes too, within a few minutes. `RECSUBS=off` stops it. `RECSUBS_HOST` (the PC's name in `~/.ssh/config`, default `omarchy`), `RECSUBS_DIR` (default `/mnt/Giant/Recordings`) and `RECSUBS_MIN_MINUTES` (default `20`) are in `.env.example`.
 
 - **Windows or Omarchy.** The work runs in whichever system the PC is in. Omarchy works by itself; for Windows run
   `pc\install-subs-windows.ps1` once on the PC ([`pc/README.md`](../../pc/README.md)). There the work runs in WSL. Restart
@@ -2510,5 +2533,7 @@ the show was switched on, pieces under 20 minutes, and reruns of an episode that
   as its first airing when that was recorded too; otherwise it uses and adds none.
 - **An empty recording.** A channel can block a show on the internet and send a "not available" card instead (Channel 13 does
   that with Survivor's first airing at 21:15, not with its daytime reruns). The bot says so once, and the rerun gets the subtitles.
+- **No German on screen.** The English is made from the German subtitles in the picture. Live talk often has none: the bot says so
+  once and doesn't try again; its commercials are still marked. If you do see German subtitles in it, tap it in `/tvsubs`.
 - **A show of its own.** A show that isn't in `shows.json` uses the general guide. To give it a good one, use the
   `add-subtitled-show` skill (`.claude/skills/`).

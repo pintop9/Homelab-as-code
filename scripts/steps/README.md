@@ -52,6 +52,15 @@ Output goes back to the bot with anything secret-looking hidden. The full log is
 `/var/log/pi-steps/<time>-<id>.log` (root only), and every request gets a line in
 `/var/log/pi-steps/audit.log`.
 
+## Steps you run yourself on the Pi
+
+`install-pi-steps.sh` also adds `/etc/sudoers.d/pi-steps-by-hand`: a `Defaults` line for the owner's
+account only, so sudo logs that account's commands with their exit codes to
+`/var/log/pi-steps-by-hand.log` (only the owner and root can read it, rotated monthly). It gives no right to run anything.
+The bot (`note_hand_runs` in `rootsteps.py`) matches those lines to the rows' exact commands and marks
+the step done or failed. The record only changes what a card says: it can't start a step, and a Run
+still goes through every check above.
+
 ## PC steps (host `wsl`, `windows` or `linux`)
 
 Each PC has its own key on the Pi for each OS (`~/.ssh/pc_steps_<pc>_<windows|linux>_ed25519`), its

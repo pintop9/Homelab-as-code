@@ -117,6 +117,7 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `qbittorrent/` | `vpn.env` (git-ignored), its template, gluetun's server cache, the start-up script qBittorrent, Sonarr, Radarr and Bazarr share |
 | `config/kometa/` | Kometa's collections (`libraries.yml`) and the script that applies them to the live config |
 | `cloudflared/` | Template for the Cloudflare Tunnel token (Jellyfin from anywhere) |
+| `scripts/mediapc-setup.sh` | Sets up a fresh Debian media PC step by step, with every command and its output shown, up to a tested `media-server` role; goes on after restarts, waits where a step is yours |
 | `media/` | The media PC's extra compose file: Intel Quick Sync and bigger memory caps. `install.sh` puts it in place |
 | `helm/pi-stack/` | The same stack as a Helm chart; CI keeps it in sync with the compose file |
 | `hermes/` | The Hermes IT agent for the LAN PC (kagent manifests, SSH tool server, installers) |
@@ -416,6 +417,7 @@ Each job reads its interval from the bot's `.env`; `0` turns most of them off.
 | `deploy_news` | `deploynews` | 60 s | Posts "what's new" after an auto-update |
 | `hermes_watch` | `hermes` | 60 s | Load, RAM, heat, disks, crashes → asks Hermes for a cause |
 | `streamguard` | `streamguard` | 30 s | Who's streaming; slows qBittorrent, boosts Plex/Jellyfin and pauses Kometa/Bazarr (`STREAM_PAUSE`) meanwhile |
+| `recguard` | `recguard` | 30 s (`RECGUARD=off` stops it) | A Jellyfin TV recording that broke off is started again, into a second file |
 | `scheduler` | `scheduler` | 300 s (`SCHEDULE_CHECK_SECONDS`) | Part-time containers run only in their window (`CONTAINER_SCHEDULE`, default Kometa 02:50 to 07:00), or only when you start them (`name=manual`) |
 | `rename_auto` | `renamer` | 120 s | Fixes episode names |
 | `vpn_guard` | `vpn` | 300 s | VPN up, qBittorrent behind it, no leak |
