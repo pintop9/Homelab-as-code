@@ -317,6 +317,19 @@ and the new-video scan look at the mini PC).
 | Mini PC | `media-server`, `downloader` (+ `vpn`) |
 | Pi | `agent`, `dns`, `ai-memory`, `monitoring` |
 
+**The guided way** for a fresh Debian: `scripts/mediapc-setup.sh` does steps 1, 3, 4 and 5 below on the mini PC, plus what a
+machine that stays on needs (firewall, own partitions for app data and transcodes, updates, start after a power cut). Every step says why, shows its commands
+and their output, and waits for Enter where something is yours; run it again after a restart and it goes on where it
+stopped. It runs over Wi-Fi and asks for the cable last. The repo is private, so the PC needs its key first:
+```bash
+mkdir -p ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/github_deploy && cat ~/.ssh/github_deploy.pub
+# add that line on GitHub: the repo → Settings → Deploy keys → Add (no write access), then:
+sudo apt install -y git && GIT_SSH_COMMAND='ssh -i ~/.ssh/github_deploy' git clone git@github.com:your-github-user/homelab-as-code.git ~/homelab-as-code
+bash ~/homelab-as-code/scripts/mediapc-setup.sh      # --status, --again <step>, --fast
+```
+It never touches the media drives: it refuses to partition while any drive but Debian's own is connected. Moving the
+drives (step 2), the downloader role and linking the bot (steps 6 and 7) stay by hand.
+
 1. **Mini PC:** Debian 13 (server, no desktop), a fixed address in the router (e.g. `192.168.1.4`),
    `sudo apt install git mergerfs`. In Debian's installer leave root's password empty, so your user gets `sudo`,
    and tick "SSH server" and "standard system utilities".
@@ -351,6 +364,8 @@ and the new-video scan look at the mini PC).
    PC's password once, shows its host key for you to confirm, points the bot's Plex / qBittorrent /
    Jellyfin / Jackett / Sonarr / Radarr addresses at it, backs up `.env` first). Telegram:
    `/fix` → Restart, then `/services` and `/diag`.
+   If `mediapc-setup.sh` turned password logins off there, allow them for this one step, on the mini PC:
+   `sudo mv /etc/ssh/sshd_config.d/10-keys-only.conf ~/ && sudo systemctl reload ssh`, and move the file back after.
 7. **Hermes:** in `hermes/manifests/02-ssh-mcp.yaml` uncomment the `media` host, then on the PC
    that runs Hermes: `ssh-copy-id -i ~/.ssh/hermes_pi_ed25519 <user>@192.168.1.4` and add the mini
    PC's host key to `hermes/ssh-mcp/known_hosts` (`ssh-keyscan -t ed25519 192.168.1.4`).
@@ -684,6 +699,8 @@ By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/
   - **Reruns:** a series recording takes new episodes only. The guide marks a rerun in its title; `guide.py` turns
     that into the mark Jellyfin understands. To record a show's reruns too, turn off "Record only new episodes" in that series'
     settings in Jellyfin (Survivor needs that: Channel 13 blocks its first airing on the internet).
+  - **Breaking off:** Jellyfin ends a recording when the stream drops for a moment. The bot starts it again within about half a
+    minute, into a second file (`scripts/gsbot/recguard.py`).
   - **Deleting:** an admin can delete a recording in Jellyfin (⋮ → Delete media). For another user: Dashboard → Users → the user →
     "Allow media deletion from" → only **Recordings**. The bot removes the English subtitles it made for it.
 - **Which channels work right now:** `python3 livetv/setup.py --check` (changes nothing).
