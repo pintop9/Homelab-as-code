@@ -97,7 +97,7 @@ Fresh SD card? Run the recovery script first (see [Rebuild a Pi from scratch](#-
 | Plex | media-server | host network (32400) | media server |
 | Jellyfin | media-server | host network (8096) | media server |
 | Kometa | media-server | — | collections + overlays (03:00 daily) |
-| cloudflared | media-server (remote) | — | Jellyfin from anywhere |
+| cloudflared | media-server (remote), or any role with `--remote yes` | — | Jellyfin from anywhere |
 | watchsync | media-server (watchsync) | — | watched + resume position Jellyfin ⇄ Plex, every 30 min |
 | Sonarr / Radarr | downloader | 8989 / 7878 | shows / movies |
 | Bazarr | downloader | 6767 | subtitles |
@@ -308,14 +308,18 @@ that must be healthy first (= `depends_on: service_healthy`). Details and instal
 #### Media on a second machine (the mini PC)
 
 The media apps and the media drives move to the mini PC; the Pi keeps the bot, the auto-update,
-Pi-hole and Hermes's memory. The bot on the Pi reaches the mini PC over SSH, so Telegram works as
+Pi-hole, Hermes's memory and the Cloudflare Tunnel. The bot on the Pi reaches the mini PC over SSH, so Telegram works as
 before (`/services` lists both machines, `/diag`, `/mediacheck`, `/vpn`, `/stream`, `/watchsync`, drive alerts
 and the new-video scan look at the mini PC).
 
 | Machine | Roles |
 |---|---|
 | Mini PC | `media-server`, `downloader` (+ `vpn`) |
-| Pi | `agent`, `dns`, `ai-memory`, `monitoring` |
+| Pi | `agent`, `dns`, `ai-memory`, `monitoring`, and the tunnel (`--remote yes`) |
+
+**Why the tunnel stays on the Pi:** it also brings GitHub's deploy messages to the Pi and the public status page to
+visitors, and the Pi's uplink monitor, `/uplink` and the hotspot backup watch it there. Only Jellyfin's route changes.
+The price: Jellyfin from outside needs both machines on, and stops for the minute the Pi restarts.
 
 **The guided way** for a fresh Debian: `scripts/mediapc-setup.sh` does steps 1, 3, 4 and 5 below on the mini PC, plus what a
 machine that stays on needs (firewall, own partitions for app data and transcodes, updates, start after a power cut). Every step says why, shows its commands
@@ -346,11 +350,17 @@ drives (step 2), the downloader role and linking the bot (steps 6 and 7) stay by
    ./install.sh --roles media-server,downloader     # installs Docker, then asks you to log out and in
    ./install.sh --roles media-server,downloader     # again after that: asks for the VPN key, starts everything
    ```
-   Copy `cloudflared/tunnel.env` and `config/kometa/config.yml` from the Pi if you use them.
+   Copy `config/kometa/config.yml` from the Pi if you use it. Not `cloudflared/tunnel.env`: the tunnel stays on the Pi,
+   and with the same token on both Cloudflare would split the visitors between them.
    The installer also makes the shared folders (`/storage/shows`, `/mnt/HDD/downloads`, …) for user 1000 when
    they're missing: Docker would make them as root, and Sonarr, Radarr and qBittorrent couldn't write there.
    The downloader role starts qBittorrent too. If the offsite box does all the downloading, keep it off: add `qbittorrent:`
    with `scale: 0` under `services:` in the mini PC's `docker-compose.override.yml`, then `docker compose up -d`.
+
+   **The tokens and keys**, any day after the repo is there: on the mini PC,
+   `python3 ~/homelab-as-code/scripts/copy-tokens-from-pi.py 192.168.1.3`. It asks for the Pi's password once, copies the VPN, watch sync
+   and offsite box settings, the offsite box's SSH key and four lines of the bot's `.env`, and says for each whether it's the same as on
+   the Pi. It never shows a value and starts nothing. `--check` only compares, `--help` says what stays on the Pi and why.
 4. **Hardware transcoding** (the i5's Quick Sync): `./install.sh` sets it up when it finds an Intel GPU. It copies
    `media/docker-compose.quicksync.yml` to `docker-compose.override.yml` (which also raises the Pi-sized memory caps) and writes
    `RENDER_GID`, the group that may open `/dev/dri/renderD128`, into `.env`. Leave that line there: every later
@@ -358,17 +368,24 @@ drives (step 2), the downloader role and linking the bot (steps 6 and 7) stay by
 5. **Updates on the mini PC:** `sudo bash scripts/install-auto-update.sh`, once. It checks GitHub every 5 minutes and
    deploys a merge like the Pi does; no webhook or tunnel needed there. It has no bot, so it sends no Telegram
    messages: `journalctl -u pi-github-webhook -n 50` shows what it did.
-   Then **the Pi lets go of the media roles:** `./install.sh` on the Pi, untick media-server, downloader
-   and vpn (their containers are removed; settings were on the drives, which moved).
+   Then **the Pi lets go of the media roles** and keeps the tunnel (the media containers are removed; settings were on
+   the drives, which moved): `./install.sh --roles agent,dns,ai-memory,monitoring --remote yes` on the Pi.
+   Two settings point the tunnel at the mini PC:
+   - Cloudflare → Zero Trust → Networks → Tunnels → `pi` → the `jellyfin` hostname: `http://192.168.1.4:8096`
+     instead of `localhost:8096`. The `dashboard` ones stay.
+   - Jellyfin → Dashboard → Networking → **Known proxies:** the Pi's address (`192.168.1.3`) instead of `127.0.0.1`, then
+     restart Jellyfin. Without it every viewer from outside looks like one at home.
 6. **Link the bot**, on the Pi: `bash scripts/link-media-pc.sh 192.168.1.4 <user>` (asks the mini
    PC's password once, shows its host key for you to confirm, points the bot's Plex / qBittorrent /
    Jellyfin / Jackett / Sonarr / Radarr addresses at it, backs up `.env` first). Telegram:
-   `/fix` → Restart, then `/services` and `/diag`.
+   `/fix` → Restart, then `/services` and `/diag`. At its end it also mounts the mini PC's TV recordings on the Pi
+   (`scripts/media-recordings-mount.sh`, asks for `sudo`), so `/tvsubs` keeps making English subtitles.
    If `mediapc-setup.sh` turned password logins off there, allow them for this one step, on the mini PC:
    `sudo mv /etc/ssh/sshd_config.d/10-keys-only.conf ~/ && sudo systemctl reload ssh`, and move the file back after.
-7. **Hermes:** in `hermes/manifests/02-ssh-mcp.yaml` uncomment the `media` host, then on the PC
-   that runs Hermes: `ssh-copy-id -i ~/.ssh/hermes_pi_ed25519 <user>@192.168.1.4` and add the mini
-   PC's host key to `hermes/ssh-mcp/known_hosts` (`ssh-keyscan -t ed25519 192.168.1.4`).
+7. **Hermes:** on the PC that runs Hermes (each of its systems has its own key):
+   `ssh-copy-id -i ~/.ssh/hermes_pi_ed25519 <user>@192.168.1.4`. Then in `hermes/manifests/02-ssh-mcp.yaml` uncomment
+   the `media` host and put in its address and host key. From then on "is jellyfin up?" and the other media
+   questions go to the mini PC by themselves, and the rest to the Pi.
 
 What the bot can do there: the same as on the Pi. Its key (`~/.ssh/gsbot_media_ed25519`) only
 works from the Pi's address, and docker access is root-equivalent there, as it is on the Pi. One
@@ -584,7 +601,7 @@ docker logs cloudflared --tail 20            # "Registered tunnel connection" ×
 Never paste the token in Telegram or a chat: anyone with it can run your tunnel.
 
 #### 3. Jellyfin (you, Dashboard → Networking)
-- **Known proxies:** `127.0.0.1`. Without it, Jellyfin thinks everyone coming through the tunnel is
+- **Known proxies:** `127.0.0.1` (the Pi's address once Jellyfin runs on the mini PC, see "Media on a second machine"). Without it, Jellyfin thinks everyone coming through the tunnel is
   at home, so remote limits and lockouts don't work.
 - **Published server URIs:** already set by `JELLYFIN_PublishedServerUrl` in the compose file
   (`https://jellyfin.example.com`).
@@ -698,7 +715,8 @@ By hand instead: copy `livetv/germany.m3u` to `/mnt/HDD/appdata/jellyfin/livetv/
   Pi little; an hour is roughly 1–2 GB.
   - **Reruns:** a series recording takes new episodes only. The guide marks a rerun in its title; `guide.py` turns
     that into the mark Jellyfin understands. To record a show's reruns too, turn off "Record only new episodes" in that series'
-    settings in Jellyfin (Survivor needs that: Channel 13 blocks its first airing on the internet).
+    settings in Jellyfin. Survivor's first airing (21:15) is blocked on the internet, so the guide gives
+    it a name of its own (`BLOCKED_FIRST` in `livetv/guide.py`) and a series recording takes only its reruns.
   - **Breaking off:** Jellyfin ends a recording when the stream drops for a moment. The bot starts it again within about half a
     minute, into a second file (`scripts/gsbot/recguard.py`).
   - **Deleting:** an admin can delete a recording in Jellyfin (⋮ → Delete media). For another user: Dashboard → Users → the user →
@@ -730,6 +748,31 @@ Then reload Jellyfin; on the iPhone, close the app and open it again. A merge al
   `~/.local/state/jellyfin-theme/before.css`. It uses `JELLYFIN_API_KEY` from the bot's `scripts/gsbot/.env`, or asks for one.
 - **Another colour:** change `--jt-accent` and `--jt-accent-rgb` at the top of `jellyfin/theme.css`, then run it again.
 - **After a big Jellyfin update** look at a film page and the player: it was made for 12.4 and Jellyfin can rename things. Looks broken? `--undo`.
+
+</details>
+
+### ⬇ Search for titles you don't have yet
+
+Search in Jellyfin and Swiftfin also shows missing titles, marked ⬇. Pressing Play sends one to Radarr or Sonarr.
+A German show that is in the TV guide is marked 🔴 instead, and Play records it. Every movie's and show's page gets the app's trailer
+button too, which opens YouTube. A merge alone doesn't install it.
+
+<details>
+<summary><b>Install, check, remove, and how it works</b></summary>
+
+```bash
+cd ~/homelab-as-code
+python3 jellyfin/missing-titles/install.py            # Jellyfin restarts once
+python3 jellyfin/missing-titles/install.py --check    # is it in, does it reach Radarr and Sonarr
+python3 jellyfin/missing-titles/install.py --remove   # take it out again
+```
+
+- **Play downloads, searching doesn't.** Playing the same title twice adds it once; at most 10 new downloads and recordings an hour (`MaxPerHour`).
+- **🔴 shows:** pick the next airing or every new episode. At most 2 recordings at the same time (`MaxRecordingsAtOnce`). They are ordinary Jellyfin
+  recordings: same folder and names, and the bot looks after them as before. Foreign shows on German channels stay downloads.
+- **Only administrators see them** until others are ticked in the plugin's settings. API keys (the bot, scripts) see the library as it is.
+- **Nothing is written to Jellyfin's database**, so clean-up, SmartLists and Kometa never see a missing title.
+- Details, tests and how to rebuild the DLL: `jellyfin/missing-titles/README.md`.
 
 </details>
 
@@ -2174,7 +2217,7 @@ Where everything lives in the repo.
 ├── cloudflared/              ← tunnel.env.example (Cloudflare Tunnel token for Jellyfin from anywhere)
 ├── watchsync/                ← setup.sh + watchsync.env.example: watch progress Jellyfin ⇄ Plex
 ├── livetv/                   ← free German channels for Jellyfin Live TV: germany.m3u + setup.py + guide.py (TV guide with pictures)
-├── jellyfin/                 ← Jellyfin's look: theme.css + apply-theme.py (on, --check, --undo)
+├── jellyfin/                 ← Jellyfin's look: theme.css + apply-theme.py (on, --check, --undo); missing-titles/: search shows titles not in the library, Play downloads or records them, every page has a trailer
 ├── qbittorrent/              ← VPN + qBittorrent files: vpn.env (git-ignored), vpn.env.example, start-up script (also Sonarr, Radarr, Bazarr)
 ├── config/kometa/            ← Kometa config template (real config.yml is not in git)
 ├── scripts/

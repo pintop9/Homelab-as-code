@@ -118,6 +118,7 @@ Where everything lives: `docker-compose.yml` (every container), `scripts/pi-depl
 | `config/kometa/` | Kometa's collections (`libraries.yml`) and the script that applies them to the live config |
 | `cloudflared/` | Template for the Cloudflare Tunnel token (Jellyfin from anywhere) |
 | `scripts/mediapc-setup.sh` | Sets up a fresh Debian media PC step by step, with every command and its output shown, up to a tested `media-server` role; goes on after restarts, waits where a step is yours |
+| `scripts/copy-tokens-from-pi.py` | Run on the media PC: copies the private settings it needs from the Pi over SSH and compares them, without showing a value |
 | `media/` | The media PC's extra compose file: Intel Quick Sync and bigger memory caps. `install.sh` puts it in place |
 | `helm/pi-stack/` | The same stack as a Helm chart; CI keeps it in sync with the compose file |
 | `hermes/` | The Hermes IT agent for the LAN PC (kagent manifests, SSH tool server, installers) |
@@ -153,7 +154,7 @@ auto-update) starts exactly this machine's containers.
 |---|---|---|
 | `agent` | none (systemd) | The Telegram bot and the auto-update timer |
 | `ai-agent` | none (minikube) | Hermes on kagent with Ollama (`hermes/`) |
-| `media-server` | `media` (+ `remote`) | Plex, Jellyfin, Kometa; cloudflared when "from anywhere" is on |
+| `media-server` | `media` (+ `remote`) | Plex, Jellyfin, Kometa; cloudflared when "from anywhere" is on (`--remote yes` also keeps it on a machine without this role) |
 | `downloader` | `downloader` | qBittorrent, Sonarr, Radarr, Bazarr, Jackett, FlareSolverr. Needs `vpn` |
 | `vpn` | `vpn` | gluetun |
 | `dns` | `dns` | Pi-hole |
@@ -168,7 +169,8 @@ changes for it.
 bot stays on the Pi. Set `MEDIA_HOST` in the bot's `.env` to an SSH alias, and
 `scripts/gsbot/media_host.py` routes every docker and drive command there
 (`docker -H ssh://…`, `ssh … -- <cmd>`). Modules that use it: `autodiag`, `discover`,
-`downloads_view`, `gsbot2`, `hermes`, `mediamounts`, `streamguard`, `vpn`.
+`downloads_view`, `gsbot2`, `hermes`, `mediamounts`, `streamguard`, `vpn`. The TV recordings are the exception:
+`scripts/media-recordings-mount.sh` mounts their folder on the Pi, for `recsubs`. The Cloudflare Tunnel stays on the Pi.
 README → "Media on a second machine" has the setup.
 
 </details>

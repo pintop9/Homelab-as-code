@@ -1551,7 +1551,7 @@ so torrents keep seeding.
 **Setup:** `PLEX_TOKEN` (same as `/mediacheck`) and, for Jellyfin, `JELLYFIN_API_KEY`
 (Jellyfin → Dashboard → API Keys → +). `JELLYFIN_URL` defaults to `http://127.0.0.1:8096`.
 Jellyfin's *Known proxies* must include `127.0.0.1` (README → "Jellyfin from anywhere"), or viewers
-coming through the Cloudflare Tunnel look like they're at home.
+coming through the Cloudflare Tunnel look like they're at home. With Jellyfin on the mini PC, it's the Pi's address instead.
 
 Settings (`.env`, all optional): `STREAM_PRIORITY` (slow-down on/off; monitoring always runs),
 `STREAM_CHECK_SECONDS`, `STREAM_RELEASE_MINUTES`, `STREAM_QBIT_DL_KBPS`, `STREAM_QBIT_UL_KBPS`,
@@ -2510,6 +2510,8 @@ take it out of the line). Survivor and Shark Tank start on, any other show off.
 
 When Jellyfin finishes recording a show that is on, `recsubs.py` sends the file to the PC, which finds the ad breaks,
 reads the German off the picture and translates it. The `.en.ass` lands next to the recording and you get one message.
+- **Media on the mini PC.** The recordings are there, so `link-media-pc.sh` shows their folder on the Pi
+  (`scripts/media-recordings-mount.sh`). While it can't be reached, `/tvsubs` waits and nothing counts as deleted.
 The recording itself isn't touched. An episode takes an hour or two and uses the PC's Claude sign-in (a few hundred
 requests). When the PC is off or Claude is at its limit it waits and goes on later. Left alone: what was recorded before
 the show was switched on, pieces under 20 minutes, and reruns of an episode that has subtitles (a show that broke off counts as a piece: each part
@@ -2530,9 +2532,11 @@ of 20 minutes and up gets its own, and a whole rerun gets them too). Delete a re
 - **It learns.** After an episode one request asks what the show's guide should remember: new people, nicknames, terms,
   alliances. The next episode uses it. These notes are in `~/.local/state/recsubs/notes/` on the Pi, not in the repo, each
   with the air time of its episode: an earlier episode never gets a later one's notes. A rerun counts
-  as its first airing when that was recorded too; otherwise it uses and adds none.
+  as its first airing when that was recorded too, or when the TV guide noted its time; otherwise it uses and adds none.
 - **An empty recording.** A channel can block a show on the internet and send a "not available" card instead (Channel 13 does
   that with Survivor's first airing at 21:15, not with its daytime reruns). The bot says so once, and the rerun gets the subtitles.
+  Survivor's first airing isn't recorded any more: the guide gives it a name of its own (`BLOCKED_FIRST` in `livetv/guide.py`), so the
+  series recording in Jellyfin takes the reruns alone.
 - **No German on screen.** The English is made from the German subtitles in the picture. Live talk often has none: the bot says so
   once and doesn't try again; its commercials are still marked. If you do see German subtitles in it, tap it in `/tvsubs`.
 - **A show of its own.** A show that isn't in `shows.json` uses the general guide. To give it a good one, use the
