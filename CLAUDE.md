@@ -50,6 +50,9 @@ A Raspberry Pi home media server kept as code:
   A recording that breaks off (a dropped stream, a Jellyfin restart) is started again by the bot's `recguard.py`, into a second file;
   it tells that from one stopped by hand by Jellyfin's log lines, so check those when Jellyfin gets a new major version.
 - `jellyfin/`: our look for Jellyfin's web client: `theme.css` (loads nothing from other sites), set as its Custom CSS by `apply-theme.py` (`--check`, `--undo`); run it again after `theme.css` changes, a deploy doesn't.
+- `jellyfin/missing-titles/`: our Jellyfin plugin: search shows titles that aren't in the library, Play sends them to Radarr or Sonarr (a German show in the TV guide: to Jellyfin's own recordings), and every page gets a trailer link. The DLL is in git
+  and built from `src/` with `build.sh` (a PC, never the Pi; the test compares a hash), and only the owner installs it, with `install.py`; a deploy doesn't.
+  It writes nothing to Jellyfin's database: keep it that way, so clean-up, watch sync and SmartLists never see a missing title. Try a change with `test/e2e.py`.
 - `picc/`: Pi Command Center, a Textual terminal dashboard (`picc/install.sh`, then `picc`; `picc --demo` anywhere;
   on the PC: `picc/install.sh --pi user@host`, then every read runs over SSH via `remote.py`'s `SSHRunner`).
   Reads go through `source.py`'s Runner as shell strings; parsing lives in `parsers.py` (pure, tested).
