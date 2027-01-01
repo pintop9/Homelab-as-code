@@ -78,7 +78,9 @@ This folder contains the Raspberry Pi Telegram bot:
 - `pcpower.py` (`/pc`: PC and WSL status, start/restart/stop Hermes WSL, also when WSL is stuck; Hermes offline → ▶️ Wake button; switch OS, restart, shut down; a PC that is on but whose OS isn't set up yet (no SSH) is shown as on, with the set-up step; section 16)
 - `ai_torrents.py` (🧠 AI pick on `/dl` results + download monitor, section 11)
 - `hunt.py` (`/hunt`: popular PrivIndex freeleech to seed on the offsite box, most seeders first)
-- `ratio.py` (`/ratio`: private indexer ratio: the account's, read from PrivIndex / BookIndex with `PX_COOKIE` / `BKX_ID`, and the offsite box qBittorrent's share)
+- `localindex.py` (no command: LocalIndex, searched from the home line and not through Jackett's VPN; login in `/trackers`, section 11) and `localindex_rules.py` (its seeding rules, shared with the offsite box sync)
+- `localindex_api.py` (no command: answers Jellyfin's search about LocalIndex, on 127.0.0.1:8767 with a key; section 11)
+- `ratio.py` (`/ratio`: private indexer ratio: the account's, read from PrivIndex / BookIndex with `PX_COOKIE` / `BKX_ID` and from LocalIndex with its `/trackers` login, and the offsite box qBittorrent's share)
 - `discover.py` (`/discover`: genre → new, trending or acclaimed titles you don't have → 🤖 auto-download, section 11)
 - `discover_more.py` (`/discover` extras: Plex history for 🎯 For you and the skips, Trakt titles for 🔥; no command, section 11)
 - `trending.py` (🦄 in `/discover`: popular on the 8 big US streaming services, Sunday 10:00 report, section 11)
@@ -248,6 +250,10 @@ These have defaults but should usually be set explicitly in real deployments:
 | `PX_USERNAME` | empty — your PrivIndex username: `/ratio` reads your profile page |
 | `PX_PROFILE_URL` | `https://www.privindex.example/profile/{user}/view` — the page `/ratio` reads |
 | `BKX_ID` | empty — a BookIndex `bkx_id` made for the Pi's home IP (not the VPN's), for `/ratio` |
+| `LOCALINDEX_COUNTRY` | `DE` — LocalIndex is only contacted while the Pi's own internet address is in this country, so never through a VPN (`off` = don't check) |
+| `LOCALINDEX_ALLOW_DHT` | `off` — `on`: LocalIndex grabs also go to an offsite box qBittorrent with DHT on. Only when LocalIndex' staff said that's fine; its rules forbid DHT |
+| `LOCALINDEX_API` | `127.0.0.1:8767` — where the bot answers Jellyfin's search about LocalIndex (`off` = don't; `0.0.0.0:8767` when Jellyfin runs on another machine at home) |
+| `LOCALINDEX_API_KEY` | empty — the key for it; the bot makes one itself and keeps it in `localindex_api_state.json` |
 | `RATIO_CACHE_MIN` | `15` — `/ratio` reads the trackers' sites at most this often (🔄 Refresh reads now) |
 | `JACKETT_TIMEOUT` | `50` |
 | `DL_MAX_RESULTS` | `8` |
@@ -444,6 +450,28 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   - **PrivIndex:** username + password (+ Alt 2FA token if your account uses 2FA).
   - **BookIndex:** a `bkx_id` (bookindex.example → Preferences → Security → create a
     session for your Pi's IP, or ASN-locked if your IP changes).
+  - **LocalIndex** (German movies and shows) is the one tracker that isn't in Jackett: it forbids browsing and
+    torrenting through a VPN its staff didn't approve, and Jackett is behind one. The bot runs outside the VPN,
+    so it asks LocalIndex itself (`localindex.py`): no second Jackett, and nothing running between searches.
+    - **Login:** its login page has a captcha, so you paste your browser's cookie once. On the PC, with any
+      VPN off: log in at localindex.example with "remember me" ticked → F12 → Network → reload with F5 → click the top
+      line → Headers → Request Headers → copy the whole value right of `Cookie` → `/trackers` → 🔑 Log in to
+      LocalIndex → paste. The bot tries it on the site, keeps it in `localindex_state.json` (git-ignored,
+      owner-only) and deletes your message. When it runs out, search and `/ratio` say so.
+    - **Never the VPN:** requests ignore proxy settings, go only to localindex.example, and only while the Pi's own
+      address is in Germany (`LOCALINDEX_COUNTRY`). Otherwise the search card says why LocalIndex wasn't asked. A
+      LocalIndex that is added to Jackett is left out of `/dl`, Sonarr and Radarr.
+    - **Only your own searches ask it** (`/dl`, `/ab`, 🔁 Replace, and Jellyfin's search): one request each. The
+      watchlist, Sonarr and Radarr don't.
+    - **In Jellyfin's search** (`jellyfin/missing-titles/`) a German title that LocalIndex has gets a ⬇. The plugin asks
+      the bot (`localindex_api.py`), which keeps each answer for 30 minutes, waits 2 seconds between two questions, skips the
+      ones you typed past, and asks at most 60 an hour. Not logged in, login run out, staff not asked yet or DHT on: no ⬇
+      from LocalIndex, and search works as without it. Turn it off with `LOCALINDEX_API=off`.
+    - **Downloads are off until you press ✅ Staff said yes.** The offsite box is in another country, and LocalIndex
+      wants to be asked before an account is used from one. After that, grabs go to the offsite box in LocalIndex' own
+      categories (`li-movies`, `li-shows`, `li-audiobooks`, `li-other`, `li-seed`), never to the qBittorrent at
+      home, which is behind the VPN. 📥 shows first how long it seeds and what it does to your ratio.
+    - **🧪 Test LocalIndex** also shows the offsite box qBittorrent's version, DHT and PeX. Grabs are refused while DHT is on.
   - **➕ Other private indexer:** type its name (typos get suggestions), then its login fields.
   - The login is handed to Jackett's admin API. Jackett checks it with the site immediately,
     and keeps it; the bot never writes it to disk. Each message you type is deleted as soon
@@ -456,7 +484,7 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
     UI (as for Sonarr/Radarr) counts the same; the bot notices it within 10 minutes. Private torrents never
     get the extra public trackers added (that would break private-indexer rules).
   - Public trackers show in the same list. When it mixes PrivIndex with others, **🔐 PrivIndex
-    only (n)** shows just PrivIndex's results, and **🌐 All trackers** brings the rest back. The list
+    only (n)** shows just PrivIndex's results (**🇩🇪 LocalIndex only** works the same), and **🌐 All trackers** brings the rest back. The list
     counts both ("🔐 3 from PrivIndex · 🌐 5 public"). With `QBIT_OFFSITE=on` a public grab stops
     seeding once done and is deleted from the offsite box once its copy is on the Pi (the offsite box sync).
   - **Copy to the Pi, or seed only?** With `QBIT_OFFSITE=on`, tapping 📥 asks one more question:
@@ -507,14 +535,15 @@ place their own. Seeding and Filter show every torrent in qBittorrent (`download
   - Needs `QBIT_OFFSITE=on`: the Pi can't seed from home.
   - With `PX_COOKIE` set, its notes also show your PrivIndex account ratio (from `/ratio`).
 - **📊 Tracker ratio — `/ratio` (or 📊 Tracker ratio in ⬇️ Get media).** Per private indexer
-  (PrivIndex, BookIndex), two lines:
+  (PrivIndex, BookIndex, LocalIndex), two lines:
   - **🔐 Account**: the ratio the tracker counts, read from its own site. PrivIndex has no API, so
     the bot reads your profile page with your browser's cookie: log in at privindex.example, open
     DevTools → Network, click any request to privindex.example, copy its whole `Cookie` request header
     (`uid=…; pass=…`) into `PX_COOKIE`, and your username into `PX_USERNAME`. The cookie runs out
     now and then; `/ratio` says so, and you copy a fresh one. BookIndex: `BKX_ID`, a `bkx_id`
     made for the Pi's home IP (Preferences → Security). The bot runs outside the VPN, so one made for
-    the VPN's IP (what Jackett uses) won't work here. Without these, the line says what to add.
+    the VPN's IP (what Jackett uses) won't work here. LocalIndex: the login from `/trackers`, with the ratio
+    the site asks of you next to yours. Without these, the line says what to add.
   - **☁️ Offsite box**: what the offsite box's qBittorrent uploaded and downloaded for that tracker's torrents
     still on it, with freeleech downloads left out the way the tracker leaves them out. qBittorrent
     doesn't know freeleech, so it's what was true when each torrent was grabbed: the bot's own grabs
@@ -914,6 +943,7 @@ python3 tgsim.py --real /help                                  # the real handle
 | Step | What it does |
 |---|---|
 | `/status`, `hello` | a message from the owner |
+| `reply:old\|text` | send `text` as a reply to the bot's newest message that contains `old` |
 | `tap:Label` | press the newest button whose label is, or contains, `Label` |
 | `cb:data` | press a button by its callback data |
 | `location:32.08,34.78` | share a location |
@@ -1022,6 +1052,16 @@ Auto mode reduces prompts but doesn't guarantee safety. Set
 `/claude` only works for `TELEGRAM_ALLOWED_USER_ID` in their own private chat with
 the bot, never in a group.
 
+### Replies, long jobs and restarts
+
+- **Reply to any message** and the AI gets that message's text too ("why?" under an alert works), in `/claude`,
+  `/btw`, `/codex`, `/ai`, `/hermes` and their chat modes. A reply to one of Claude's own 🟠 messages goes to Claude
+  even with chat mode off.
+- **Background jobs:** when Claude leaves something running, the run stays open ("✅ Answered · ⏳ still running in
+  the background") and Claude reports by itself when it's done. You can keep writing meanwhile.
+- **A restart of the bot** (every deploy of bot code) no longer loses the run: after the start Claude checks what was
+  done and goes on, once.
+
 ### Settings (`.env`)
 
 | Variable | Default | |
@@ -1029,12 +1069,13 @@ the bot, never in a group.
 | `CLAUDE_PERMISSION_MODE` | `auto` | `auto`: Claude Code's safety check decides, ✅/❌ only when it blocks; `ask`: ✅/❌ for everything beyond reading files; `acceptEdits` auto-approves file edits; `bypassPermissions` approves everything (not recommended, the bot usually runs with Docker access) |
 | `CLAUDE_CWD` | the git clone (or `GSBOT_REPO_DIR`, else the bot folder) | folder Claude starts in |
 | `CLAUDE_MODEL` | Claude Code default | model override |
-| `CLAUDE_MAX_TURNS` | `30` | agent steps per message |
+| `CLAUDE_MAX_TURNS` | `200` | agent steps per message |
 | `CLAUDE_MAX_BUDGET_USD` | none | spend cap per message, e.g. `1.00` |
 | `CLAUDE_APPROVAL_TIMEOUT` | `300` | seconds before an unanswered 🔐 is denied |
 | `CLAUDE_CLI_PATH` | found automatically | path to the installed `claude`; `bundled` = the SDK's own copy |
 | `CLAUDE_AUTH` | `login` | `login` uses Claude Code's own sign-in (subscription); `key` uses `ANTHROPIC_API_KEY` |
-| `CLAUDE_TIMEOUT` | `1800` | seconds one message may run before it's stopped (the conversation is kept) |
+| `CLAUDE_TIMEOUT` | `1800` | seconds without any sign of life before a run is stopped (the conversation is kept) |
+| `CLAUDE_BACKGROUND_TIMEOUT` | `14400` | seconds to stay with a background job after the answer |
 | `CLAUDE_BTW_TIMEOUT` | `120` | seconds for a `/btw` answer |
 
 ### Troubleshooting
@@ -2272,13 +2313,15 @@ latest clean-ups, from either way, under **🕘 Recent clean-ups**.
   files left as they are and why. Kept in `clean_state.json` next to the bot (`CLEAN_LOG_FILE`, git-ignored),
   last 100.
 - **☁️ Public on offsite box:** every torrent the offsite box's qBittorrent shows is public (the same check as
-  the offsite box sync: not private, real trackers, none PrivIndex/BookIndex), marked ✅ on the Pi or not.
+  the offsite box sync: not private, real trackers, none PrivIndex/BookIndex/LocalIndex), marked ✅ on the Pi or not.
   Seed-only categories (`OFFSITE_SEED_ONLY`) aren't listed: the sync keeps them seeding.
   Delete all, or only those on the Pi, files included; each is checked again just before. Logged to the
   sync's `deletions.log`. The sync already removes public torrents by itself once the Pi has them
   (`OFFSITE_PUBLIC_DELETE`); this is for the rest.
 - **🔐 PrivIndex:** read-only: each PrivIndex torrent's seeding time (time active while it
   downloads), downloaded and uploaded size, ratio, and totals. Nothing here deletes them.
+- **🇩🇪 LocalIndex seeding rules:** read-only: which LocalIndex torrents are done with the site's rule (72 h, 168 h for a
+  pack, or 1:1) and how long the others still have to go.
 
 **CPU:** the walk runs only when you tap it, at the lowest priority. On import: nothing unless a new file's
 name has a site tag; then one folder listing and the renames.

@@ -214,6 +214,7 @@ flowchart LR
     pick -- "the Pi" --> qb["qBittorrent on the Pi"] --> vpn["Gluetun VPN"] --> net(("Internet"))
     pick -- "offsite" --> sb["offsite<br/>downloads + seeds"]
     hand["BookIndex · PrivIndex<br/>added by hand"] --> sb
+    hb["LocalIndex<br/>searched from home by the bot"] --> sb
     sb -- "offsite-sync, SFTP every 2 min" --> stage["hidden staging folder<br/>on /storage"]
     qb --> lib[("/storage/shows · /storage/movies")]
     stage -- "Sonarr / Radarr import (rename)" --> lib
