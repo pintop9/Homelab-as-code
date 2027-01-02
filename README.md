@@ -887,6 +887,14 @@ BKX / PX by hand → .torrent in the offsite box's qBittorrent → it downloads 
     straight to that drive, staging included, which saves the pooling's CPU. It goes back to the pool when
     the drive isn't mounted, lacks room, or isn't one of the pool's folders.
   - When the Pi is busy, a copy gives way to the containers (`pidownloads.slice`, weight 50).
+  - **Two at once:** two films or episodes copy side by side (`OFFSITE_COPIES=2`, the most: three
+    filled the Pi 4's memory; `1` = one at a time), which helps
+    when one doesn't fill the line by itself (one film alone was measured at 14 and at 50 MB/s on the same day). The second starts only while nobody watches on Plex or Jellyfin, no
+    recording runs or starts within 15 minutes, no speed limit is on (one copy reaches it), and the Pi has memory and
+    CPU to spare. Once started it isn't stopped. A season pack runs alone, two of its big files at a time. Under a limit that
+    starts later, each of the two keeps to half.
+  - Copied files aren't read again to compare checksums: SSH protects the data on its way, and the size is checked.
+    `OFFSITE_CHECKSUM=on` brings that back (minutes per film, with nothing copying meanwhile).
   - Only after a successful copy and a size check does it tag the torrent `synced` on the offsite box.
   - It never copies onto the SD card: when a destination's drive or pool isn't mounted, the torrent
     waits and you get one Telegram message (`OFFSITE_SD_GUARD=off` allows it).
