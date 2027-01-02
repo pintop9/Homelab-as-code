@@ -382,6 +382,8 @@ drives (step 2), the downloader role and linking the bot (steps 6 and 7) stay by
    (`scripts/media-recordings-mount.sh`, asks for `sudo`), so `/tvsubs` keeps making English subtitles.
    If `mediapc-setup.sh` turned password logins off there, allow them for this one step, on the mini PC:
    `sudo mv /etc/ssh/sshd_config.d/10-keys-only.conf ~/ && sudo systemctl reload ssh`, and move the file back after.
+   LocalIndex in Jellyfin's search: the bot stays on the Pi, so tell both sides where the other is (`jellyfin/missing-titles/README.md`, the
+   end of "German titles from LocalIndex"). Without it search works, only without LocalIndex.
 7. **Hermes:** on the PC that runs Hermes (each of its systems has its own key):
    `ssh-copy-id -i ~/.ssh/hermes_pi_ed25519 <user>@192.168.1.4`. Then in `hermes/manifests/02-ssh-mcp.yaml` uncomment
    the `media` host and put in its address and host key. From then on "is jellyfin up?" and the other media
@@ -770,6 +772,8 @@ python3 jellyfin/missing-titles/install.py --remove   # take it out again
 - **Play downloads, searching doesn't.** Playing the same title twice adds it once; at most 10 new downloads and recordings an hour (`MaxPerHour`).
 - **🔴 shows:** pick the next airing or every new episode. At most 2 recordings at the same time (`MaxRecordingsAtOnce`). They are ordinary Jellyfin
   recordings: same folder and names, and the bot looks after them as before. Foreign shows on German channels stay downloads.
+- **German titles from LocalIndex:** once you're logged in to LocalIndex in the bot (`/trackers`), a German title that LocalIndex has gets a ⬇ too, next to the 🔴
+  when it's also on TV. It goes to the offsite box by LocalIndex' own rules and is copied home like any other download. Foreign titles stay with Radarr and Sonarr.
 - **Only administrators see them** until others are ticked in the plugin's settings. API keys (the bot, scripts) see the library as it is.
 - **Nothing is written to Jellyfin's database**, so clean-up, SmartLists and Kometa never see a missing title.
 - Details, tests and how to rebuild the DLL: `jellyfin/missing-titles/README.md`.
@@ -842,6 +846,8 @@ BKX / PX by hand → .torrent in the offsite box's qBittorrent → it downloads 
   | `px` | `/mnt/HDD/downloads/offsite` (sort by hand) |
   | `tv-sonarr` / `radarr` | `/storage/shows/.offsite-tv-sonarr` / `/storage/movies/.offsite-radarr`, then Sonarr/Radarr import it |
   | `sb-movies` / `sb-shows` / `sb-audiobooks` / `sb-other` | sent by the bot with `QBIT_OFFSITE=on`: the library folders, or `/mnt/HDD/downloads/offsite` |
+  | `li-movies` / `li-shows` / `li-audiobooks` / `li-other` | LocalIndex grabs from the bot: the same folders as `sb-*`. Nothing to add to `OFFSITE_DEST` |
+  | `li-seed` | **never copied**: LocalIndex, seed only |
   | `px-hunt` / `seed` | **never copied**: seed-only (`OFFSITE_SEED_ONLY`). 🏹 Hunt grabs use `px-hunt`, the bot's 🌱 Seed only answer uses `seed` |
 - **Only video comes home.** A movie, show or audiobook torrent that holds a program (`.exe`, `.scr`, `.msi`, …) is refused whole:
   stopped on the offsite box, never copied, and Telegram tells you. When Sonarr or Radarr grabbed it, the sync marks it as failed there
@@ -899,6 +905,15 @@ BKX / PX by hand → .torrent in the offsite box's qBittorrent → it downloads 
     the "synced" rule. The hit-and-run and age/disk rules still apply. Public seed-only torrents follow
     the same rules, but only when clearly public. Unclear ones (no tracker yet, a private indexer in the
     magnet) are kept, like private ones.
+- **LocalIndex has rules of its own** (`scripts/gsbot/localindex_rules.py`, categories `li-*` or its tracker), apart from PrivIndex's:
+  - A single torrent seeds 72 hours, a pack (a movie pack, a whole season or more, over 100 GB) 168 hours, or
+    either to 1:1. The sync adds 12 hours, because the site counts from the announces it gets. Only a torrent that is
+    downloaded whole collects hours; for a partial one only 1:1 counts.
+  - It leaves by the same steps as a PX torrent (Pi copy complete, 30 days old or the offsite box ≥ 80% full), but only
+    with that rule done **and** a ratio of its own of at least 0.8 (`OFFSITE_LI_MIN_RATIO`), or freeleech: the account
+    itself needs 0.80. A full offsite box doesn't change that.
+  - Every run lifts ratio and time limits on LocalIndex torrents (qBittorrent's own, or ones Sonarr or Radarr sent), and
+    starts one that was stopped too early. If it's stopped again, you get one message.
 - **Dry run first.** It starts with `OFFSITE_DELETE_DRY_RUN=true`: it only reports, in Telegram and
   in `~/.local/state/offsite-sync/deletions.log`. Set it to `false` once its picks look right.
 - **Public downloads leave once the Pi has them.** A public torrent (bot grabs, Sonarr/Radarr grabs) is
@@ -960,13 +975,13 @@ through it and upload it to the offsite box, which can't reach Jackett itself.
 3. **Seeding for PrivIndex:** in Sonarr/Radarr → Indexers → PrivIndex, set Seed Ratio and Seed Time
    to PrivIndex's current rules. Sonarr passes them to the offsite box's qBittorrent for each grab.
    Leave *Remove Completed* off unless every indexer has those set.
-   Anything that isn't PrivIndex or BookIndex (public trackers) doesn't seed: the sync stops it
+   Anything that isn't PrivIndex, BookIndex or LocalIndex (public trackers) doesn't seed: the sync stops it
    once it has finished downloading, keeping its files for the copy (`OFFSITE_STOP_PUBLIC=off` to keep it seeding).
    Seed-only categories (🌱 Seed only, `OFFSITE_SEED_ONLY`) are the exception: they keep seeding.
    Once the Pi has it, a public torrent is deleted from the offsite box, files included: a bot grab when its
    copy on the Pi is complete, a Sonarr/Radarr grab when their history says they imported it
    (`OFFSITE_PUBLIC_DELETE=on`, the default; `dry` only reports, `off` keeps them). PrivIndex and
-   BookIndex never go this way; PrivIndex has its own clean-up (`OFFSITE_DELETE_DRY_RUN`).
+   BookIndex never go this way, and neither does LocalIndex; PrivIndex and LocalIndex have their own clean-up (`OFFSITE_DELETE_DRY_RUN`).
 4. **Public trackers first, PrivIndex as the fallback (Sonarr and Radarr):** the bot sets each Jackett
    indexer's priority in both: public ones 10, private ones (PrivIndex) 40; lower wins. It checks on start and
    every 6 hours and changes only the priority (`ARR_PREFER_PUBLIC=sonarr,radarr`, the default;
@@ -2217,7 +2232,7 @@ Where everything lives in the repo.
 ├── cloudflared/              ← tunnel.env.example (Cloudflare Tunnel token for Jellyfin from anywhere)
 ├── watchsync/                ← setup.sh + watchsync.env.example: watch progress Jellyfin ⇄ Plex
 ├── livetv/                   ← free German channels for Jellyfin Live TV: germany.m3u + setup.py + guide.py (TV guide with pictures)
-├── jellyfin/                 ← Jellyfin's look: theme.css + apply-theme.py (on, --check, --undo); missing-titles/: search shows titles not in the library, Play downloads or records them, every page has a trailer
+├── jellyfin/                 ← Jellyfin's look: theme.css + apply-theme.py (on, --check, --undo); missing-titles/: search shows titles not in the library, Play downloads (German ones from LocalIndex too) or records them, every page has a trailer
 ├── qbittorrent/              ← VPN + qBittorrent files: vpn.env (git-ignored), vpn.env.example, start-up script (also Sonarr, Radarr, Bazarr)
 ├── config/kometa/            ← Kometa config template (real config.yml is not in git)
 ├── scripts/

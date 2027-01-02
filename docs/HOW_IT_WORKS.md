@@ -329,7 +329,7 @@ flowchart LR
   unless `/storage` is the big drive. If a pool isn't mounted, writes to it fall through to the SD
   card (see the boot race above and `mediamounts.py`).
 - **The offsite box.** Home is behind CGNAT and can't seed, so private-indexer downloads (PrivIndex,
-  BookIndex) happen on an offsite box. `scripts/offsite/offsite_sync.py` (the `offsite-watch`
+  BookIndex, LocalIndex) happen on an offsite box. `scripts/offsite/offsite_sync.py` (the `offsite-watch`
   service, within ~15 s of a download finishing; a timer every 15 min as the fallback) copies finished ones home and asks Sonarr/Radarr to import them (a rename: their grabs land in a
   hidden folder inside their library, never on the SD card). Root README → "Offsite box sync".
 - **Downloads from outside the bot.** The bot saves into `/storage/movies` and `/storage/shows`.

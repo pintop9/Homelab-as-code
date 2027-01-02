@@ -40,6 +40,9 @@ A Raspberry Pi home media server kept as code:
   `hermes/terraform/` (cluster part as code).
 - `scripts/gsbot/`: the Telegram bot (python-telegram-bot). `gsbot2.py` is the entry point.
   Its systemd unit comes from `install-service.sh` (`--unit-only`, `/steps` row `pi-bot-service`: just the unit, never restarts the bot).
+  LocalIndex is searched by `localindex.py` itself, from the home line: never through Jackett (it's behind the VPN, which the site forbids), and its torrents
+  only go to the offsite box, in `li-*` categories. Its seeding rules live in `localindex_rules.py` alone, which `offsite_sync.py` loads too.
+  `localindex_api.py` answers the Jellyfin plugin about LocalIndex on 127.0.0.1:8767 (key in `localindex_api_state.json`), so the cookie and the site's rules stay in the bot: nothing else may contact the site.
 - Health check-up: `scripts/health_sweep.py` (read-only: every container's state and grouped log errors,
   failed services, bot tracebacks, journal errors, pools, disks, the uplink's state and incidents; `--json` for tools). The bot
   runs it once a day and messages only what is new (`scripts/gsbot/checkup.py`). Known-harmless lines go
@@ -50,7 +53,7 @@ A Raspberry Pi home media server kept as code:
   A recording that breaks off (a dropped stream, a Jellyfin restart) is started again by the bot's `recguard.py`, into a second file;
   it tells that from one stopped by hand by Jellyfin's log lines, so check those when Jellyfin gets a new major version.
 - `jellyfin/`: our look for Jellyfin's web client: `theme.css` (loads nothing from other sites), set as its Custom CSS by `apply-theme.py` (`--check`, `--undo`); run it again after `theme.css` changes, a deploy doesn't.
-- `jellyfin/missing-titles/`: our Jellyfin plugin: search shows titles that aren't in the library, Play sends them to Radarr or Sonarr (a German show in the TV guide: to Jellyfin's own recordings), and every page gets a trailer link. The DLL is in git
+- `jellyfin/missing-titles/`: our Jellyfin plugin: search shows titles that aren't in the library, Play sends them to Radarr or Sonarr (a German show in the TV guide: to Jellyfin's own recordings; a German title that LocalIndex has: to the bot, which downloads it), and every page gets a trailer link. The DLL is in git
   and built from `src/` with `build.sh` (a PC, never the Pi; the test compares a hash), and only the owner installs it, with `install.py`; a deploy doesn't.
   It writes nothing to Jellyfin's database: keep it that way, so clean-up, watch sync and SmartLists never see a missing title. Try a change with `test/e2e.py`.
 - `picc/`: Pi Command Center, a Textual terminal dashboard (`picc/install.sh`, then `picc`; `picc --demo` anywhere;
